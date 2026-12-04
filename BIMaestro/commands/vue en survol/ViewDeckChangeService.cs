@@ -31,8 +31,43 @@ namespace BIMaestro.ViewHover
         private static Document _activeDocument;
         private static string _activeView;
 
+        private static bool IsAlive(Document document)
+        {
+            try { return document != null && document.IsValidObject; }
+            catch { return false; }
+        }
+
+        // A closed document must never be compared again: Revit can reuse its hash code for the
+        // next document (typically the next family opened), and Document.Equals on the closed
+        // one throws InvalidObjectException. Rebuild instead of Remove, which would call Equals.
+        private static void ForgetClosedDocuments()
+        {
+            if (_activeDocument != null && !IsAlive(_activeDocument)) { _activeDocument = null; _activeView = null; }
+            if (Documents.Keys.All(IsAlive)) return;
+            var alive = Documents.Where(pair => IsAlive(pair.Key)).ToList();
+            Documents.Clear();
+            foreach (var pair in alive) Documents.Add(pair.Key, pair.Value);
+        }
+
+        private static bool IsActiveDocument(Document document) =>
+            document != null && IsAlive(_activeDocument) && _activeDocument.Equals(document);
+
+        /// <summary>Called on DocumentClosing, while the document is still valid.</summary>
+        internal static void Forget(Document document)
+        {
+            if (document == null) return;
+            ForgetClosedDocuments();
+            if (IsActiveDocument(document))
+            {
+                _activeDocument = null;
+                _activeView = null;
+            }
+            Documents.Remove(document);
+        }
+
         private static DocumentState State(Document document)
         {
+            ForgetClosedDocuments();
             if (!Documents.TryGetValue(document, out DocumentState state))
                 Documents.Add(document, state = new DocumentState());
             return state;
@@ -106,7 +141,7 @@ namespace BIMaestro.ViewHover
             finally
             {
                 if (!modelChanged) state.Sequence--; // No collector refresh for mere camera/navigation events.
-                if (Equals(_activeDocument, document) && _activeView != null && state.Views.TryGetValue(_activeView, out ViewDeckChangeWindow visible))
+                if (IsActiveDocument(document) && _activeView != null && state.Views.TryGetValue(_activeView, out ViewDeckChangeWindow visible))
                 {
                     // Changes made while looking at this view have already been seen,
                     // even if its next deferred membership scan has not run yet.
@@ -154,9 +189,9 @@ namespace BIMaestro.ViewHover
 
         private static void ProcessCore(Document document, IEnumerable<View> openViews, View activeView)
         {
-            foreach (Document closed in Documents.Keys.Where(d => !d.IsValidObject).ToList()) Documents.Remove(closed);
+            ForgetClosedDocuments();
             if (document == null || !document.IsValidObject) return;
-            if (!Equals(_activeDocument, document) || _activeView != activeView?.UniqueId) Activate(document, activeView);
+            if (!IsActiveDocument(document) || _activeView != activeView?.UniqueId) Activate(document, activeView);
             DocumentState state = State(document);
             var views = openViews.ToDictionary(v => v.UniqueId);
             foreach (string closed in state.Views.Keys.Where(id => !views.ContainsKey(id)).ToList()) state.Views.Remove(closed);
@@ -212,7 +247,7 @@ namespace BIMaestro.ViewHover
                 !state.Views.TryGetValue(view.UniqueId, out ViewDeckChangeWindow target)) return null;
             // No status prose or false zero when there is nothing useful to show.
             if (target.Unsupported || target.Failed || !target.Initialized || target.Processed < state.Sequence ||
-                (Equals(_activeDocument, document) && _activeView == view.UniqueId)) return null;
+                (IsActiveDocument(document) && _activeView == view.UniqueId)) return null;
             return target.Journal.Counts();
         }
 

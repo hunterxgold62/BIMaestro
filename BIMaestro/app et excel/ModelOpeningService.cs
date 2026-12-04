@@ -510,6 +510,8 @@ namespace BIMaestro.ModelLoading
                 {
                     try
                     {
+                        // Closed sessions are committed to the workbook in the background.
+                        ExcelLogger.WaitForPendingWrites();
                         Directory.CreateDirectory(Root); var saved = ReadSavedHours(live);
                         foreach (var copy in copies)
                         {

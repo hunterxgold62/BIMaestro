@@ -8,6 +8,7 @@ using System.IO;
 using System.Reflection;
 using System.Diagnostics;
 using BIMaestro.Localization;
+using Perf = BIMaestro.Diagnostics.PerfJournal;
 
 
 public class BIMaestroApp : IExternalApplication
@@ -49,6 +50,11 @@ public class BIMaestroApp : IExternalApplication
         try
         {
             UIControlledApp = application;
+#if BIMAESTRO_PERFTEST
+            global::BIMaestro.Diagnostics.PerfTestRunner.Initialize(application);
+            // Baseline run: Revit alone, to tell its own cost from BIMaestro's.
+            if (global::BIMaestro.Diagnostics.PerfTestRunner.IsBaseline) return Result.Succeeded;
+#endif
             // Resolve migration before any module reads or caches a user-data path.
             var userDataRoot = global::BIMaestro.Storage.UserDataStorage.Root;
             var selectionDataRoot = global::BIMaestro.Storage.UserDataStorage.SelectionPreferencesRoot;
@@ -87,7 +93,17 @@ public class BIMaestroApp : IExternalApplication
             string userAgent = $"BIMaestro/{PluginVersion} Revit/{revitVersion} Install/{InstallId}";
 
             bool fromCache;
+#if BIMAESTRO_PERFTEST
+            // Test build only: measure the plugin even when the licence server refuses this machine.
+            try { LicenseJwt = LicenseManager.ValidateOrUseCache(licenseKey, MachineId, out fromCache, userAgent); }
+            catch (InvalidOperationException ex) when (global::BIMaestro.Diagnostics.PerfTestRunner.IsActive)
+            {
+                Perf.Record("I", Perf.NowMs, 0, "Licence refusée, ignorée pour le banc d'essai : " + ex.Message);
+                fromCache = false;
+            }
+#else
             LicenseJwt = LicenseManager.ValidateOrUseCache(licenseKey, MachineId, out fromCache, userAgent);
+#endif
             // Rend le JWT dispo partout (BaseTrackedCommand, Welcome, etc.)
             Licensing.LicenseSession.Set(licenseKey, LicenseJwt);
 
@@ -112,6 +128,9 @@ public class BIMaestroApp : IExternalApplication
             // --- TÉLÉMÉTRIE ---
             try
             {
+#if BIMAESTRO_PERFTEST
+                if (global::BIMaestro.Diagnostics.PerfTestRunner.IsActive) throw new OperationCanceledException("Télémétrie coupée pendant le banc d'essai.");
+#endif
                 string functionsBaseUrl = "https://xqovxfgghbqxwsadzhzl.functions.supabase.co";
                 Telemetry.Init(
                     edgeFunctionsBaseUrl: functionsBaseUrl,
@@ -152,7 +171,11 @@ public class BIMaestroApp : IExternalApplication
             Page.SecretGifShortcutManager.Initialize();
             BIMaestro.UI.RadialGlobalHotkeyService.Initialize();
 
-            // "//" à rajouté pour retiré le message de bienvenue 
+#if BIMAESTRO_PERFTEST
+            // Unattended run: no welcome, update or support windows over the test.
+            if (global::BIMaestro.Diagnostics.PerfTestRunner.IsActive) { Perf.Record("I", Perf.NowMs, 0, "BIMaestro démarré"); return Result.Succeeded; }
+#endif
+            // "//" à rajouté pour retiré le message de bienvenue
             BIMaestro.Welcome.WelcomeManager.Initialize(application);
             BIMaestro.Welcome.WelcomeManager.TrySyncPendingProfile(LicenseJwt);
             Page.UpdateNotificationManager.Initialize(application);
@@ -163,12 +186,14 @@ public class BIMaestroApp : IExternalApplication
         }
         catch (InvalidOperationException ex)
         {
+            Perf.Record("E", Perf.NowMs, 0, "OnStartup : " + ex.Message.Replace('\n', ' '));
             IssueReporter.ShowStartupError(ex);
             return Result.Failed;
         }
         catch (Exception ex)
         {
             AppendLog($"OnStartup : {ex.Message}\n{ex.StackTrace}");
+            Perf.Record("E", Perf.NowMs, 0, "OnStartup : " + ex.GetType().Name + " " + ex.Message.Replace('\n', ' '));
             IssueReporter.ShowStartupError(ex);
             return Result.Failed;
         }
@@ -224,16 +249,19 @@ public class BIMaestroApp : IExternalApplication
                 Environment.SetEnvironmentVariable("BIMAESTRO_FAMILY_DEDICATED", null, EnvironmentVariableTarget.Process);
             }
 
-            BIMaestro.MepBooster.MepBoosterService.RestorePersistedState(_uiApp);
-            BIMaestro.MepBooster.MepBoosterService.ProcessIdling(sender, e);
-            BIMaestro.PropertiesAppearance.PropertiesAppearanceService.ProcessIdling(sender as UIApplication ?? _uiApp);
+            Perf.Run("Idling.MepBooster", () =>
+            {
+                BIMaestro.MepBooster.MepBoosterService.RestorePersistedState(_uiApp);
+                BIMaestro.MepBooster.MepBoosterService.ProcessIdling(sender, e);
+            });
+            Perf.Run("Idling.Proprietes", () => BIMaestro.PropertiesAppearance.PropertiesAppearanceService.ProcessIdling(sender as UIApplication ?? _uiApp));
             Page.SecretGifShortcutManager.PollKeyboardState();
             BIMaestro.UI.RadialGlobalHotkeyService.ProcessPending(_uiApp);
-            Analyse.ElementHistoryTracker.ProcessDeferredPrime(_uiApp.ActiveUIDocument?.Document);
-            RefreshProjectBrowserActiveViewWhenNeeded();
-            BIMaestro.ViewHover.ViewHoverPreviewService.ProcessPending(_uiApp);
-            BIMaestro.ViewHover.ViewDeckService.ProcessIdling(_uiApp);
-            AppUI.UpdateDemoProjectButton(_uiApp);
+            Perf.Run("Idling.HistoriquePrime", () => Analyse.ElementHistoryTracker.ProcessDeferredPrime(_uiApp.ActiveUIDocument?.Document));
+            Perf.Run("Idling.ArborescenceVueActive", RefreshProjectBrowserActiveViewWhenNeeded);
+            Perf.Run("Idling.ApercuVues", () => BIMaestro.ViewHover.ViewHoverPreviewService.ProcessPending(_uiApp));
+            Perf.Run("Idling.ViewDeck", () => BIMaestro.ViewHover.ViewDeckService.ProcessIdling(_uiApp));
+            Perf.Run("Idling.BoutonDemo", () => AppUI.UpdateDemoProjectButton(_uiApp));
             BIMaestro.Tutorials.DemoTrainingInvitation.ProcessIdling(_uiApp);
 
             if (!Couleur.ColoringStateManager.IsColoringActive)
@@ -250,10 +278,10 @@ public class BIMaestroApp : IExternalApplication
             else
             {
                 _hasResetWhenOff = false;
-                RefreshRibbonColorsWhenNeeded();
+                Perf.Run("Idling.CouleursRuban", RefreshRibbonColorsWhenNeeded);
             }
 
-            ExcelLogger.OnIdling(_uiApp);
+            Perf.Run("Idling.SuiviTemps", () => ExcelLogger.OnIdling(_uiApp));
 
         }
         catch (Exception ex)
@@ -303,26 +331,27 @@ public class BIMaestroApp : IExternalApplication
     {
         try
         {
+            using var whole = Perf.Measure("ViewActivated.Total");
             BIMaestro.PropertiesAppearance.PropertiesAppearanceService.NotifyContextChanging();
             _uiApp ??= new UIApplication(args.Document.Application);
             if (Couleur.ProjectBrowserProjectStorage.Activate(args.Document))
             {
-                Couleur.ProjectBrowserColoring.Reset();
-                Couleur.ProjectBrowserColoring.Apply(
-                    _uiApp.MainWindowHandle);
+                Perf.Run("ViewActivated.ArborescenceReset", () => Couleur.ProjectBrowserColoring.Reset());
+                Perf.Run("ViewActivated.ArborescenceApply", () => Couleur.ProjectBrowserColoring.Apply(
+                    _uiApp.MainWindowHandle));
                 _pendingProjectBrowserAppearanceRefreshes = 3;
             }
             Analyse.ElementHistoryTracker.ScheduleDeferredPrime(args.Document);
-            ExcelLogger.OnViewActivated(args.Document, _uiApp);
+            Perf.Run("ViewActivated.SuiviTemps", () => ExcelLogger.OnViewActivated(args.Document, _uiApp));
             Couleur.ProjectBrowserColoring
                 .CompleteAutomaticFocusNavigation();
-            Couleur.ProjectBrowserColoring.TrackActiveView(
+            Perf.Run("ViewActivated.ArborescenceVueActive", () => Couleur.ProjectBrowserColoring.TrackActiveView(
                 args.Document,
-                args.CurrentActiveView);
-            BIMaestro.ViewHover.ViewHoverPreviewService.TrackActivatedView(
+                args.CurrentActiveView));
+            Perf.Run("ViewActivated.ApercuVues", () => BIMaestro.ViewHover.ViewHoverPreviewService.TrackActivatedView(
                 args.Document,
-                args.CurrentActiveView);
-            BIMaestro.ViewHover.ViewDeckChangeService.Activate(args.Document, args.CurrentActiveView);
+                args.CurrentActiveView));
+            Perf.Run("ViewActivated.ViewDeck", () => BIMaestro.ViewHover.ViewDeckChangeService.Activate(args.Document, args.CurrentActiveView));
             // Closing a view can recreate the remaining tab headers after the
             // previous color pass; refresh them on the next Idling callback.
             _lastRibbonApplyUtc = DateTime.MinValue;
@@ -367,14 +396,17 @@ public class BIMaestroApp : IExternalApplication
         {
             if (_pendingProjectBrowserAppearanceRefreshes > 0)
             {
-                Couleur.ProjectBrowserColoring.Reset();
-                Couleur.ProjectBrowserColoring.Apply(
-                    _uiApp.MainWindowHandle);
+                Perf.Run("Idling.ArborescenceResetApply", () =>
+                {
+                    Couleur.ProjectBrowserColoring.Reset();
+                    Couleur.ProjectBrowserColoring.Apply(
+                        _uiApp.MainWindowHandle);
+                });
                 _pendingProjectBrowserAppearanceRefreshes--;
             }
-            Couleur.ProjectBrowserColoring.TrackActiveView(
+            Perf.Run("Idling.ArborescenceTrackActiveView", () => Couleur.ProjectBrowserColoring.TrackActiveView(
                 document,
-                activeView);
+                activeView));
         }
 
         _pendingProjectBrowserViewRefreshes--;
@@ -389,6 +421,7 @@ public class BIMaestroApp : IExternalApplication
     {
         try
         {
+            using var whole = Perf.Measure("SelectionChanged.Total");
             BIMaestro.PropertiesAppearance.PropertiesAppearanceService.NotifyContextChanging();
             BIMaestro.ViewHover.ViewDeckChangeService.CaptureSelection(doc, selectedIds);
             Analyse.ElementHistoryTracker.CaptureSelectedElementDetails(doc, selectedIds);
@@ -423,15 +456,19 @@ public class BIMaestroApp : IExternalApplication
                     AppendLog($"Telemetry.Tutorial.ModelOpened : {ex.Message}");
                 }
             }
+            using var whole = Perf.Measure("DocumentOpened.Total");
             BIMaestro.Tutorials.DemoTrainingInvitation.OnDocumentOpened(e.Document);
             Analyse.ElementHistoryTracker.ScheduleDeferredPrime(e.Document);
-            Analyse.ElementHistoryHoverInfoService.OnDocumentOpened(e.Document);
-            ExcelLogger.OnDocumentOpened(e.Document, _uiApp);
-            Analyse.CollaborativeModelTrackerStore.TryAutoLog(e.Document, _uiApp);
-            BIMaestro.ViewHover.ViewHoverPreviewService
-                .LoadCachedPreviews(e.Document);
-            BIMaestro.ViewHover.ViewHoverPreviewService
-                .ScheduleCacheMaintenance(e.Document);
+            Perf.Run("DocumentOpened.InfoSurvol", () => Analyse.ElementHistoryHoverInfoService.OnDocumentOpened(e.Document));
+            Perf.Run("DocumentOpened.SuiviTemps", () => ExcelLogger.OnDocumentOpened(e.Document, _uiApp));
+            Perf.Run("DocumentOpened.SuiviCollaboratif", () => Analyse.CollaborativeModelTrackerStore.TryAutoLog(e.Document, _uiApp));
+            Perf.Run("DocumentOpened.ApercuVues", () =>
+            {
+                BIMaestro.ViewHover.ViewHoverPreviewService
+                    .LoadCachedPreviews(e.Document);
+                BIMaestro.ViewHover.ViewHoverPreviewService
+                    .ScheduleCacheMaintenance(e.Document);
+            });
         }
         catch (Exception ex)
         {
@@ -458,18 +495,20 @@ public class BIMaestroApp : IExternalApplication
     {
         try
         {
+            using var whole = Perf.Measure("DocumentClosing.Total");
             _uiApp ??= new UIApplication(e.Document.Application);
             if (Couleur.ProjectBrowserProjectStorage.Forget(e.Document))
             {
                 _pendingProjectBrowserAppearanceRefreshes = 0;
-                Couleur.ProjectBrowserColoring.Reset();
+                Perf.Run("DocumentClosing.ArborescenceReset", () => Couleur.ProjectBrowserColoring.Reset());
             }
             Couleur.ProjectBrowserColoring.ForgetViewTypeMap(e.Document);
+            BIMaestro.ViewHover.ViewDeckChangeService.Forget(e.Document);
             Analyse.ElementHistoryHoverInfoService.Hide();
-            BIMaestro.ViewHover.ViewHoverPreviewService.ForgetDocument(
-                e.Document);
-            ExcelLogger.OnDocumentClosing(e.Document, _uiApp);
-            Analyse.CollaborativeModelTrackerStore.TryAutoLog(e.Document, _uiApp);
+            Perf.Run("DocumentClosing.ApercuVues", () => BIMaestro.ViewHover.ViewHoverPreviewService.ForgetDocument(
+                e.Document));
+            Perf.Run("DocumentClosing.SuiviTemps", () => ExcelLogger.OnDocumentClosing(e.Document, _uiApp));
+            Perf.Run("DocumentClosing.SuiviCollaboratif", () => Analyse.CollaborativeModelTrackerStore.TryAutoLog(e.Document, _uiApp));
         }
         catch (Exception ex)
         {
@@ -480,17 +519,18 @@ public class BIMaestroApp : IExternalApplication
     private void OnDocumentChangedSafe(object sender, DocumentChangedEventArgs e)
     {
         Document document = null;
+        using var whole = Perf.Measure("DocumentChanged.Total");
         try
         {
             document = e.GetDocument();
             Couleur.ProjectBrowserColoring.InvalidateViewTypeMap(document);
-            BIMaestro.ViewHover.ViewDeckChangeService.Track(document, e);
+            Perf.Run("DocumentChanged.ViewDeck", () => BIMaestro.ViewHover.ViewDeckChangeService.Track(document, e));
         }
         catch (Exception ex) { AppendLog("ViewDeck change tracking: " + ex); }
         try
         {
             document = e.GetDocument();
-            Analyse.ElementHistoryTracker.CaptureDocumentChanges(document, e);
+            Perf.Run("DocumentChanged.Historique", () => Analyse.ElementHistoryTracker.CaptureDocumentChanges(document, e));
         }
         catch
         {
@@ -499,9 +539,9 @@ public class BIMaestroApp : IExternalApplication
         try
         {
             document ??= e.GetDocument();
-            BIMaestro.ViewHover.ViewHoverPreviewService.TrackDocumentChanges(
+            Perf.Run("DocumentChanged.ApercuVues", () => BIMaestro.ViewHover.ViewHoverPreviewService.TrackDocumentChanges(
                 document,
-                e);
+                e));
         }
         catch
         {

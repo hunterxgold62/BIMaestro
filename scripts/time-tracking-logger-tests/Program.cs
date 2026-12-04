@@ -76,8 +76,12 @@ class Program
             // Simulate Excel holding an exclusive file handle at the moment Revit closes the document.
             doc.PathName=@"D:\Verrouillé.rvt";ExcelLogger.OnDocumentOpened(doc,app);SetHours(doc,.25);
             using(var exclusive=new FileStream(Path.Combine(root,"Historique_Temps_Revit.xlsx"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            {
+                // The workbook is written in the background: keep the lock until that write ran.
                 ExcelLogger.OnDocumentClosing(doc,app);
-            Call("FlushPendingSnapshots");ExcelLogger.Shutdown();
+                Call("FlushPendingSnapshots");
+            }
+            ExcelLogger.Shutdown();
             Check(File.Exists(snapshot),"Failed workbook write leaves its final snapshot after shutdown");
             MarkSnapshotsDead();Call("RecoverSnapshotsToExcelCore");
             Check(Math.Abs(ExcelLogger.ReadTrackingHistory().Sum(x=>x.Hours)-4)<.00001,"Last session is recoverable once the workbook is unlocked");

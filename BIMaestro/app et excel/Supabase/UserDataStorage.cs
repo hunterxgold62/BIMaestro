@@ -14,6 +14,10 @@ namespace BIMaestro.Storage
     {
         private const string Marker = ".bimaestro-migration-v1";
         private static readonly Lazy<string> ActiveRoot = new Lazy<string>(() => ResolveRoot(
+#if BIMAESTRO_PERFTEST
+            // Perf test: a sandbox copy, so test sessions never reach the real time journal.
+            Environment.GetEnvironmentVariable("BIMAESTRO_PERFTEST_DOCUMENTS") is string perfRoot && perfRoot.Length > 0 ? perfRoot :
+#endif
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), true));
         public static string Root => ActiveRoot.Value;
         // Select Similar historically preferred OneDrive Documents even when Windows Documents

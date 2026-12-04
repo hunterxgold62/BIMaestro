@@ -1,6 +1,7 @@
 <Project>
   <ItemGroup><EmbeddedResource Include="Resources\OpeningLogo.png"><LogicalName>BIMaestro.Resources.OpeningLogo.png</LogicalName></EmbeddedResource></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningService.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="app et excel\Perf\*.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningHistory.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningTips.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\Supabase\UserDataStorage.cs" /><Compile Include="app et excel\Supabase\PreferenceStorage.cs" /></ItemGroup>
