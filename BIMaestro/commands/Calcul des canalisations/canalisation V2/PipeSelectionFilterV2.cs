@@ -34,6 +34,9 @@ namespace Analyse
             public Dictionary<double, double> PipeVolumes = new Dictionary<double, double>();
             public Dictionary<string, int> ElbowCounts = new Dictionary<string, int>();
             public Dictionary<string, int> TeeCounts = new Dictionary<string, int>();
+            public Dictionary<string, int> ReductionCounts = new Dictionary<string, int>();
+            public Dictionary<string, int> FlangeCounts = new Dictionary<string, int>();
+            public Dictionary<string, int> OtherFittingCounts = new Dictionary<string, int>();
             public Dictionary<double, (double DiametreInterieur, double DiametreExterieur)> DnToDiameters =
                 new Dictionary<double, (double, double)>();
         }
@@ -164,6 +167,8 @@ namespace Analyse
                 // === Accessoires de canalisation ===
                 
                 var pipeAccessoryCounts = new Dictionary<string, int>();
+                // Réductions, brides et autres raccords (bouchons, manchons…) : totaux globaux
+                var globalFittingCounts = new NetworkAggregation();
 
 
                 // Agrégation par réseau (clé = nom complet du réseau)
@@ -416,6 +421,26 @@ namespace Analyse
                                         netAgg.TeeCounts[fittingSize] = 1;
                                 }
                             }
+                            else if (fittingKind == FittingKind.Reduction)
+                            {
+                                Increment(globalFittingCounts.ReductionCounts, fittingSize);
+                                if (netAgg != null)
+                                    Increment(netAgg.ReductionCounts, fittingSize);
+                            }
+                            else if (fittingKind == FittingKind.Flange)
+                            {
+                                Increment(globalFittingCounts.FlangeCounts, fittingSize);
+                                if (netAgg != null)
+                                    Increment(netAgg.FlangeCounts, fittingSize);
+                            }
+                            else
+                            {
+                                // Bouchons, manchons, croix… : comptés par famille pour ne rien perdre.
+                                string otherKey = $"{fi.Symbol?.Family?.Name ?? fi.Name} – {fittingSize}";
+                                Increment(globalFittingCounts.OtherFittingCounts, otherKey);
+                                if (netAgg != null)
+                                    Increment(netAgg.OtherFittingCounts, otherKey);
+                            }
                         }
                         else if (fi.Category.Id.GetIdValue() == (int)BuiltInCategory.OST_PipeAccessory)
                                 {
@@ -540,6 +565,9 @@ namespace Analyse
                         sb.AppendLine($"{item.Key} : {item.Value}");
                     sb.AppendLine();
                 }
+                AppendCountSection(sb, "Nombre de réductions par diamètre :", globalFittingCounts.ReductionCounts);
+                AppendCountSection(sb, "Nombre de brides par diamètre :", globalFittingCounts.FlangeCounts);
+                AppendCountSection(sb, "Autres raccords de canalisation (famille – diamètre) :", globalFittingCounts.OtherFittingCounts);
                 if (includeDucts && ductLengths.Count > 0)
                 {
                     double totalDuctLength = 0;
@@ -597,7 +625,8 @@ namespace Analyse
                         singleSystemType,
                         networkAggregates,
                         pipeAccessoryCounts,
-                        networkColors);
+                        networkColors,
+                        globalFittingCounts);
 
                     // À la fin, proposer d'ouvrir le fichier
                     if (MessageBox.Show(
@@ -712,7 +741,25 @@ namespace Analyse
         {
             Other,
             Elbow,
-            Tee
+            Tee,
+            Reduction,
+            Flange
+        }
+
+        private static void Increment(Dictionary<string, int> counts, string key)
+        {
+            counts.TryGetValue(key, out int current);
+            counts[key] = current + 1;
+        }
+
+        private static void AppendCountSection(StringBuilder sb, string title, Dictionary<string, int> counts)
+        {
+            if (counts.Count == 0)
+                return;
+            sb.AppendLine(title);
+            foreach (var item in counts.OrderBy(kvp => kvp.Key))
+                sb.AppendLine($"{item.Key} : {item.Value}");
+            sb.AppendLine();
         }
 
         private sealed class FittingConnectorInfo
@@ -734,12 +781,23 @@ namespace Analyse
                     case PartType.Tee:
                     case PartType.LateralTee:
                         return FittingKind.Tee;
+                    case PartType.Transition:
+                        return FittingKind.Reduction;
                 }
+                // Selon la version de Revit, le type de pièce « bride » n'existe pas toujours dans l'énumération.
+                if (mechanicalFitting.PartType.ToString().IndexOf("Flange", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return FittingKind.Flange;
             }
 
-            // Secours pour les anciennes familles dont le type de pièce n'est pas renseigné.
+            // Secours d'après le nom (familles dont le type de pièce n'est pas renseigné).
+            // Brides et réductions d'abord : « fileté » contient « té ».
             string familyName = fitting.Symbol?.Family?.Name?.ToLowerInvariant() ?? string.Empty;
             string typeName = fitting.Name?.ToLowerInvariant() ?? string.Empty;
+            string names = familyName + " " + typeName;
+            if (names.Contains("bride") || names.Contains("flange"))
+                return FittingKind.Flange;
+            if (names.Contains("réduc") || names.Contains("reduc") || names.Contains("transition"))
+                return FittingKind.Reduction;
             if (familyName.Contains("coude") || familyName.Contains("elbow") ||
                 typeName.Contains("coude") || typeName.Contains("elbow"))
                 return FittingKind.Elbow;
@@ -1051,7 +1109,8 @@ namespace Analyse
             string singleSystemType,
             Dictionary<string, NetworkAggregation> networkAggregates,
             Dictionary<string, int> pipeAccessoryCounts,
-            Dictionary<string, System.Drawing.Color> networkColors)
+            Dictionary<string, System.Drawing.Color> networkColors,
+            NetworkAggregation globalFittingCounts)
         {
             return ExportToExcelNpoi(
                 projectName,
@@ -1067,7 +1126,8 @@ namespace Analyse
                 singleSystemType,
                 networkAggregates,
                 pipeAccessoryCounts,
-                networkColors);
+                networkColors,
+                globalFittingCounts);
         }
     }
 }
