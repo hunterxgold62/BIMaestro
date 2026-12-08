@@ -87,8 +87,12 @@ namespace BIMaestro.ModelLoading
                 Dispatcher.Run();
             }) { IsBackground = true, Name = "BIMaestro model opening" };
             thread.SetApartmentState(ApartmentState.STA); thread.Start();
+            ModelOpeningLinks.Initialize(Root);
+            ModelOpeningLinks.Changed += LinksChanged;
             app.ControlledApplication.DocumentOpening += Opening;
             app.ControlledApplication.DocumentOpened += Opened;
+            app.ControlledApplication.LinkedResourceOpening += LinkOpening;
+            app.ControlledApplication.LinkedResourceOpened += LinkOpened;
             app.ControlledApplication.DocumentClosing += Closing;
             app.ControlledApplication.DocumentSynchronizedWithCentral += Synchronized;
             app.ViewActivated += Activated; app.Idling += Idle;
@@ -98,6 +102,9 @@ namespace BIMaestro.ModelLoading
         {
             app.ControlledApplication.DocumentOpening -= Opening;
             app.ControlledApplication.DocumentOpened -= Opened;
+            app.ControlledApplication.LinkedResourceOpening -= LinkOpening;
+            app.ControlledApplication.LinkedResourceOpened -= LinkOpened;
+            ModelOpeningLinks.Changed -= LinksChanged;
             app.ControlledApplication.DocumentClosing -= Closing;
             app.ControlledApplication.DocumentSynchronizedWithCentral -= Synchronized;
             app.ViewActivated -= Activated; app.Idling -= Idle;
@@ -120,6 +127,11 @@ namespace BIMaestro.ModelLoading
                     : ReadCentralPathFromLocalFile(path);
                 Interlocked.Exchange(ref _opening, 1);
                 TraceOpening("opening " + Path.GetFileName(path));
+                long beginStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                _openingStartedAt = beginStart; _linksEventTicks = 0; _linksEventCount = 0;
+                try { ModelOpeningLinks.Begin(path, _requestedCentralPath ?? path, IsLocalFixedDisk(path)); }
+                catch (Exception ex) { TraceOpening("links-begin-failed " + ex.Message); }
+                _linksBeginTicks = System.Diagnostics.Stopwatch.GetTimestamp() - beginStart;
                 var d = _dispatcher;
                 if (d == null || d.HasShutdownStarted) { TraceOpening("queued-before-dispatcher"); return; }
                 d.BeginInvoke(new Action(() =>
@@ -162,6 +174,42 @@ namespace BIMaestro.ModelLoading
                 TraceOpening("shown generation=" + generation);
             }
             catch (Exception ex) { TraceOpening("show-failed " + ex); }
+        }
+        private static bool IsLocalFixedDisk(string path)
+        {
+            try
+            {
+                string drive = Path.GetPathRoot(path);
+                return drive != null && drive.Length == 3 && new DriveInfo(drive).DriveType == DriveType.Fixed;
+            }
+            catch { return false; }
+        }
+        private static void LinkOpening(object sender, LinkedResourceOpeningEventArgs e)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { ModelOpeningLinks.LinkOpening(e.LinkedResourcePathName); } catch { }
+            _linksEventTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start; _linksEventCount++;
+        }
+        private static void LinkOpened(object sender, LinkedResourceOpenedEventArgs e)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { ModelOpeningLinks.LinkOpened(e.LinkedResourcePathName, e.Status == RevitAPIEventStatus.Succeeded); } catch { }
+            _linksEventTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start; _linksEventCount++;
+        }
+        private static int _linksRefreshQueued;
+        // Time spent by the linked-files tracking on Revit's thread, written to opening-display.log.
+        private static long _openingStartedAt, _linksBeginTicks, _linksEventTicks, _linksEventCount;
+        private static string Ms(long ticks) => (ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0.0", CultureInfo.InvariantCulture) + "ms";
+        // Revit's thread only queues a refresh; the card redraws on its own dispatcher.
+        private static void LinksChanged()
+        {
+            var d = _dispatcher;
+            if (d == null || d.HasShutdownStarted || Interlocked.Exchange(ref _linksRefreshQueued, 1) == 1) return;
+            d.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                Interlocked.Exchange(ref _linksRefreshQueued, 0);
+                try { _window?.RefreshLinks(); } catch (Exception ex) { TraceOpening("links-refresh-failed " + ex.Message); }
+            }));
         }
         // File metadata is read on Revit's thread only for a local disk and only
         // when there is no known central. Network journal reads run separately.
@@ -378,6 +426,22 @@ namespace BIMaestro.ModelLoading
         private static void Opened(object sender, DocumentOpenedEventArgs e)
         {
             TraceOpening("document-opened status=" + e.Status);
+            try
+            {
+                var opened = e.Status.ToString() == "Succeeded" ? e.Document : null;
+                if (opened == null || !opened.IsLinked)
+                {
+                    long completeStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                    ModelOpeningLinks.Complete(opened != null && !opened.IsFamilyDocument ? opened : null, opened != null && !opened.IsFamilyDocument ? Key(opened) : null);
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp(), complete = now - completeStart;
+                    if (_openingStartedAt != 0)
+                        TraceOpening("links-cost total=" + Ms(_linksBeginTicks + _linksEventTicks + complete) + " begin=" + Ms(_linksBeginTicks)
+                            + " events=" + _linksEventCount + "/" + Ms(_linksEventTicks) + " complete=" + Ms(complete)
+                            + " opening=" + Ms(now - _openingStartedAt) + " links=" + ModelOpeningLinks.Current().Count);
+                    _openingStartedAt = 0;
+                }
+            }
+            catch (Exception ex) { TraceOpening("links-complete-failed " + ex.Message); }
             if (e.Status.ToString() != "Succeeded") { Hide(); return; }
             // Database loading can finish before the view/interface is ready. Keep the
             // card until Revit returns to Idling rather than exposing its blank canvas.
@@ -595,6 +659,11 @@ namespace BIMaestro.ModelLoading
             private readonly Grid _history;
             private readonly DateTime? _cachedSyncTime;
             private TextBlock _syncValue;
+            private readonly TextBlock _status;
+            private readonly Border _linksButton, _linksPanel;
+            private readonly TextBlock _linksButtonText, _linksSummary, _copyText;
+            private readonly StackPanel _linksRows;
+            private readonly DispatcherTimer _linksTimer;
 
             public OpeningWindow(Snapshot model, ModelOpeningTips.Tip openingTip = null)
             {
@@ -610,7 +679,8 @@ namespace BIMaestro.ModelLoading
                 var available = (model.Views ?? new List<Preview>()).Where(v => File.Exists(v.Path)).OrderByDescending(v => v.Seen).ToList();
                 var preview = available.FirstOrDefault(v => v.ViewType == "ThreeD") ?? available.FirstOrDefault();
 
-                var layout = new Grid { IsHitTestVisible = false, Focusable = false };
+                // Only the linked-files button and panel take clicks; the rest of the card stays passive.
+                var layout = new Grid { Focusable = false };
                 layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3) });
                 layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(69) });
                 layout.RowDefinitions.Add(new RowDefinition());
@@ -618,7 +688,7 @@ namespace BIMaestro.ModelLoading
                 Content = new Border { Background = Brush("#FFFFFF"), BorderBrush = Brush("#DFE7E9"), BorderThickness = new Thickness(1), Child = layout };
                 layout.Children.Add(new Border { Background = Brush("#26776E") });
 
-                var header = new Grid { Margin = new Thickness(26, 0, 26, 0) };
+                var header = new Grid { Margin = new Thickness(26, 0, 26, 0), IsHitTestVisible = false };
                 header.ColumnDefinitions.Add(new ColumnDefinition());
                 header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 Grid.SetRow(header, 1); layout.Children.Add(header);
@@ -627,7 +697,7 @@ namespace BIMaestro.ModelLoading
                 var name = Text("BIMaestro", 18, "#28534F", true); name.Margin = new Thickness(11, 0, 0, 0); name.VerticalAlignment = VerticalAlignment.Center; brand.Children.Add(name); header.Children.Add(brand);
                 var context = Text("OUVERTURE DE LA MAQUETTE", 10, "#7A8B94"); context.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(context, 1); header.Children.Add(context);
 
-                var main = new Grid { Margin = new Thickness(24, 0, 28, 20) };
+                var main = new Grid { Margin = new Thickness(24, 0, 28, 20), IsHitTestVisible = false };
                 main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.16, GridUnitType.Star) });
                 main.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetRow(main, 2); layout.Children.Add(main);
                 var left = new Grid { Margin = new Thickness(18, 16, 18, 16) };
@@ -672,19 +742,185 @@ namespace BIMaestro.ModelLoading
                 Grid.SetRow(tipPanel, 3); right.Children.Add(tipPanel);
 
                 var footer = new Grid { Margin = new Thickness(26, 0, 26, 0) };
-                footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var status = Text("Revit ouvre votre maquette…", 12, "#405A67", true); status.VerticalAlignment = VerticalAlignment.Center; footer.Children.Add(status);
-                var note = Text("Données des sessions précédentes", 11, "#8A9AA2"); note.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(note, 1); footer.Children.Add(note);
+                footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                _status = Text("Revit ouvre votre maquette…", 12, "#405A67", true); _status.VerticalAlignment = VerticalAlignment.Center;
+                _status.TextWrapping = TextWrapping.NoWrap; _status.TextTrimming = TextTrimming.CharacterEllipsis; _status.IsHitTestVisible = false; footer.Children.Add(_status);
+                _linksButtonText = Text("Fichiers liés", 12, "#26776E", true); _linksButtonText.TextWrapping = TextWrapping.NoWrap;
+                _linksButton = ClickableChip(_linksButtonText, ToggleLinks); _linksButton.Margin = new Thickness(16, 0, 16, 0); _linksButton.Visibility = System.Windows.Visibility.Collapsed;
+                Grid.SetColumn(_linksButton, 1); footer.Children.Add(_linksButton);
+                var note = Text("Données des sessions précédentes", 11, "#8A9AA2"); note.VerticalAlignment = VerticalAlignment.Center; note.IsHitTestVisible = false; Grid.SetColumn(note, 2); footer.Children.Add(note);
                 var footerBorder = new Border { BorderBrush = Brush("#EAF0F1"), BorderThickness = new Thickness(0, 1, 0, 0), Child = footer }; Grid.SetRow(footerBorder, 3); layout.Children.Add(footerBorder);
+
+                // Linked-files panel, drawn over the card body when the footer button is clicked.
+                var panel = new Grid();
+                panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                panel.RowDefinitions.Add(new RowDefinition());
+                var panelHeader = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+                panelHeader.ColumnDefinitions.Add(new ColumnDefinition()); panelHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); panelHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var titles = new StackPanel { IsHitTestVisible = false };
+                titles.Children.Add(Text("FICHIERS LIÉS À LA MAQUETTE", 10, "#26776E", true));
+                _linksSummary = Text("", 12, "#405A67"); _linksSummary.Margin = new Thickness(0, 5, 0, 0); titles.Children.Add(_linksSummary);
+                panelHeader.Children.Add(titles);
+                _copyText = Text("Copier la liste", 12, "#26776E", true); _copyText.TextWrapping = TextWrapping.NoWrap;
+                var copy = ClickableChip(_copyText, CopyLinks); copy.VerticalAlignment = VerticalAlignment.Top; copy.Margin = new Thickness(0, 0, 8, 0); Grid.SetColumn(copy, 1); panelHeader.Children.Add(copy);
+                var closeText = Text("Fermer", 12, "#405A67", true); closeText.TextWrapping = TextWrapping.NoWrap;
+                var close = ClickableChip(closeText, ToggleLinks); close.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(close, 2); panelHeader.Children.Add(close);
+                panel.Children.Add(panelHeader);
+                var columns = LinkRowGrid(); columns.Margin = new Thickness(0, 0, 14, 6); columns.IsHitTestVisible = false;
+                columns.Children.Add(Text("FICHIER", 10, "#7A8B94", true));
+                var wsHead = Text("SOUS-PROJET", 10, "#7A8B94", true); wsHead.Margin = new Thickness(10, 0, 0, 0); Grid.SetColumn(wsHead, 1); columns.Children.Add(wsHead);
+                var stateHead = Text("CHARGEMENT", 10, "#7A8B94", true); Grid.SetColumn(stateHead, 2); columns.Children.Add(stateHead);
+                Grid.SetRow(columns, 1); panel.Children.Add(columns);
+                _linksRows = new StackPanel();
+                var scroll = new ScrollViewer { Content = _linksRows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+                Grid.SetRow(scroll, 2); panel.Children.Add(scroll);
+                _linksPanel = new Border { Background = Brush("#FFFFFF"), Margin = new Thickness(24, 4, 28, 16), Padding = new Thickness(4, 8, 0, 0), Child = panel, Visibility = System.Windows.Visibility.Collapsed };
+                Grid.SetRow(_linksPanel, 2); layout.Children.Add(_linksPanel);
+                _linksTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+                _linksTimer.Tick += (_, __) => { if (_linksPanel.Visibility == System.Windows.Visibility.Visible) RefreshLinks(); };
+                _linksTimer.Start();
+                RefreshLinks();
                 ContentRendered += (_, __) => TraceOpening("content-rendered");
                 Closed += (_, __) =>
                 {
                     _presentationRequested = false;
+                    _linksTimer.Stop();
                     if (_nativeSource != null) Interlocked.CompareExchange(ref _displayHandle, IntPtr.Zero, _nativeSource.Handle);
                     if (_foregroundHook != IntPtr.Zero) { UnhookWinEvent(_foregroundHook); _foregroundHook = IntPtr.Zero; }
                     if (_nativeSource != null) _nativeSource.RemoveHook(PassiveHook);
                     _image.Source = null;
                 };
+            }
+            internal void RefreshLinks()
+            {
+                var links = ModelOpeningLinks.Current();
+                var loading = links.Where(l => l.State == ModelOpeningLinks.LinkState.Loading).OrderBy(l => l.Started).ToList();
+                int done = links.Count(l => l.State != ModelOpeningLinks.LinkState.Pending && l.State != ModelOpeningLinks.LinkState.Loading);
+                int problems = links.Count(l => l.State == ModelOpeningLinks.LinkState.Failed || l.State == ModelOpeningLinks.LinkState.NotFound);
+
+                _linksButton.Visibility = links.Count == 0 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+                _linksButtonText.Text = "Fichiers liés · " + (done < links.Count ? done + "/" + links.Count : links.Count.ToString())
+                    + (problems > 0 ? " · " + problems + " en erreur" : "");
+                _linksButtonText.Foreground = Brush(problems > 0 ? "#B23A2E" : "#26776E");
+                if (loading.Count > 0) _status.Text = "Revit charge le lien " + loading[0].Name + "…";
+
+                if (_linksPanel.Visibility != System.Windows.Visibility.Visible) return;
+                double total = links.Sum(l => l.Seconds ?? 0);
+                _linksSummary.Text = links.Count + (links.Count > 1 ? " fichiers" : " fichier") + " · " + done + " traité" + (done > 1 ? "s" : "")
+                    + (total > 0 ? " · " + Seconds(total) + " de chargement au total" : "");
+                _linksRows.Children.Clear();
+                foreach (var link in links.OrderBy(Rank).ThenByDescending(l => l.Seconds ?? l.PreviousSeconds ?? 0).ThenBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase))
+                    _linksRows.Children.Add(LinkRow(link));
+                if (links.Any(l => string.IsNullOrWhiteSpace(l.Workset)))
+                {
+                    var hint = Text("Le sous-projet d’un lien est lu une fois la maquette ouverte : il s’affiche ici dès la fin du chargement, puis dès le début des ouvertures suivantes.", 10.5, "#8A9AA2");
+                    hint.Margin = new Thickness(0, 10, 14, 6); _linksRows.Children.Add(hint);
+                }
+            }
+            private static int Rank(ModelOpeningLinks.LinkEntry link)
+            {
+                switch (link.State)
+                {
+                    case ModelOpeningLinks.LinkState.Loading: return 0;
+                    case ModelOpeningLinks.LinkState.Failed:
+                    case ModelOpeningLinks.LinkState.NotFound: return 1;
+                    case ModelOpeningLinks.LinkState.Loaded: return 2;
+                    case ModelOpeningLinks.LinkState.Pending: return 3;
+                    default: return 4;
+                }
+            }
+            private void ToggleLinks()
+            {
+                bool show = _linksPanel.Visibility != System.Windows.Visibility.Visible;
+                _linksPanel.Visibility = show ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+                RefreshLinks();
+            }
+            private void CopyLinks()
+            {
+                try
+                {
+                    var text = new StringBuilder("Fichier\tType\tEmplacement\tSous-projet\tÉtat\tDurée (s)\r\n");
+                    foreach (var link in ModelOpeningLinks.Current().OrderBy(Rank).ThenByDescending(l => l.Seconds ?? 0))
+                        text.Append(link.Name).Append('\t').Append(link.Kind).Append('\t').Append(link.Path).Append('\t').Append(link.Workset ?? "")
+                            .Append('\t').Append(StateLabel(link)).Append('\t').Append(link.Seconds?.ToString("0.0", CultureInfo.CurrentCulture) ?? "").Append("\r\n");
+                    Clipboard.SetText(text.ToString());
+                    _copyText.Text = "Liste copiée ✓";
+                }
+                catch { _copyText.Text = "Copie impossible"; }
+            }
+            private static Grid LinkRowGrid()
+            {
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(165) });
+                return grid;
+            }
+            private static FrameworkElement LinkRow(ModelOpeningLinks.LinkEntry link)
+            {
+                var grid = LinkRowGrid();
+                var file = new Grid();
+                file.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) }); file.ColumnDefinitions.Add(new ColumnDefinition());
+                var badgeText = Text(link.Kind ?? "", 9.5, "#26776E", true); badgeText.HorizontalAlignment = HorizontalAlignment.Center; badgeText.TextWrapping = TextWrapping.NoWrap;
+                file.Children.Add(new Border { Background = Brush("#E6F0EE"), CornerRadius = new CornerRadius(4), Padding = new Thickness(0, 2, 0, 2), Width = 38,
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = badgeText });
+                var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                var name = Text(link.Name, 12, "#223843", true); name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis; names.Children.Add(name);
+                string folder = null;
+                try { folder = Path.GetDirectoryName(link.Path); } catch { }
+                var place = Text(string.IsNullOrWhiteSpace(folder) ? link.Path ?? "" : folder, 10.5, "#8A9AA2"); place.TextWrapping = TextWrapping.NoWrap; place.TextTrimming = TextTrimming.CharacterEllipsis;
+                names.Children.Add(place); names.ToolTip = link.Path;
+                Grid.SetColumn(names, 1); file.Children.Add(names); grid.Children.Add(file);
+                var workset = Text(string.IsNullOrWhiteSpace(link.Workset) ? "—" : link.Workset, 11.5, "#405A67"); workset.VerticalAlignment = VerticalAlignment.Center;
+                workset.Margin = new Thickness(10, 0, 10, 0); workset.TextWrapping = TextWrapping.NoWrap; workset.TextTrimming = TextTrimming.CharacterEllipsis; workset.ToolTip = link.Workset;
+                Grid.SetColumn(workset, 1); grid.Children.Add(workset);
+                var state = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                var stateText = Text(StateLabel(link), 11.5, StateColor(link.State), link.State != ModelOpeningLinks.LinkState.Pending); stateText.TextWrapping = TextWrapping.NoWrap; state.Children.Add(stateText);
+                if (link.PreviousSeconds.HasValue) state.Children.Add(Text("Dernière fois : " + Seconds(link.PreviousSeconds.Value), 10.5, "#8A9AA2"));
+                Grid.SetColumn(state, 2); grid.Children.Add(state);
+                return new Border { BorderBrush = Brush("#EAF0F1"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 7, 14, 7), Child = grid,
+                    Background = link.State == ModelOpeningLinks.LinkState.Loading ? Brush("#F0F6F3") : Brushes.Transparent };
+            }
+            private static string StateLabel(ModelOpeningLinks.LinkEntry link)
+            {
+                switch (link.State)
+                {
+                    case ModelOpeningLinks.LinkState.Loading: return "Chargement… " + Seconds((DateTime.UtcNow - link.Started).TotalSeconds);
+                    case ModelOpeningLinks.LinkState.Loaded: return link.Seconds.HasValue ? "Chargé en " + Seconds(link.Seconds.Value) : "Chargé";
+                    case ModelOpeningLinks.LinkState.Failed: return "Échec du chargement";
+                    case ModelOpeningLinks.LinkState.NotFound: return "Fichier introuvable";
+                    case ModelOpeningLinks.LinkState.Unloaded: return "Déchargé";
+                    case ModelOpeningLinks.LinkState.ClosedWorkset: return "Sous-projet fermé";
+                    default: return "En attente";
+                }
+            }
+            private static string StateColor(ModelOpeningLinks.LinkState state)
+            {
+                switch (state)
+                {
+                    case ModelOpeningLinks.LinkState.Loading: return "#26776E";
+                    case ModelOpeningLinks.LinkState.Loaded: return "#344E5B";
+                    case ModelOpeningLinks.LinkState.Failed:
+                    case ModelOpeningLinks.LinkState.NotFound: return "#B23A2E";
+                    case ModelOpeningLinks.LinkState.Unloaded:
+                    case ModelOpeningLinks.LinkState.ClosedWorkset: return "#A8701A";
+                    default: return "#8A9AA2";
+                }
+            }
+            private static string Seconds(double seconds)
+            {
+                if (seconds >= 60) return ((int)(seconds / 60)) + " min " + ((int)(seconds % 60)).ToString("00") + " s";
+                return seconds.ToString(seconds < 10 ? "0.0" : "0", CultureInfo.CurrentCulture) + " s";
+            }
+            private static Border ClickableChip(TextBlock label, Action click)
+            {
+                var chip = new Border { Background = Brush("#F0F6F3"), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 5, 12, 5),
+                    VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand, Child = label, Focusable = false };
+                chip.MouseEnter += (_, __) => chip.Background = Brush("#E1EEEA");
+                chip.MouseLeave += (_, __) => chip.Background = Brush("#F0F6F3");
+                chip.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+                return chip;
             }
             internal void ShowCentralSync(CentralSync sync)
             {
@@ -742,7 +978,8 @@ namespace BIMaestro.ModelLoading
             }
             private static IntPtr PassiveHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
             {
-                if (message == 0x0021) { handled = true; return new IntPtr(4); } // WM_MOUSEACTIVATE: MA_NOACTIVATEANDEAT
+                // WM_MOUSEACTIVATE: MA_NOACTIVATE. Clicks reach the linked-files button, Revit keeps the focus.
+                if (message == 0x0021) { handled = true; return new IntPtr(3); }
                 return IntPtr.Zero;
             }
             [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
