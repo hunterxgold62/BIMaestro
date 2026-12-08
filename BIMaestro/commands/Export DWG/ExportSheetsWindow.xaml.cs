@@ -112,6 +112,13 @@ namespace Visualisation
                 Colors = ExportColorMode.TrueColorPerView
             };
 
+            if (SingleDwgCheckBox.IsChecked == true)
+            {
+                ExportAssembled(sheetSet, sheets, exportDir, options);
+                Close();
+                return;
+            }
+
             var pdfRule = TryGetActivePdfNamingRule(_doc);
 
             var sw = Stopwatch.StartNew();
@@ -150,6 +157,110 @@ namespace Visualisation
                 UiLanguage.Get("ExportSheetsWindow.xaml.Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
 
             Close();
+        }
+
+        /// <summary>
+        /// Exporte les feuilles dans un dossier temporaire puis les assemble côte à côte dans un
+        /// seul DWG nommé d'après le jeu de feuilles, avec AutoCAD en arrière-plan.
+        /// </summary>
+        private void ExportAssembled(ViewSheetSet sheetSet, List<ViewSheet> sheets, string exportDir, DWGExportOptions options)
+        {
+            string accore = DwgSheetAssembler.FindAccoreConsole();
+            if (accore == null)
+            {
+                MessageBox.Show(UiLanguage.Get("ExportSheetsWindow.xaml.AutoCADNotFound"), UiLanguage.Get("ExportSheetsWindow.xaml.Error"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var sw = Stopwatch.StartNew();
+            string sourceDir = Path.Combine(Path.GetTempPath(), "BIMaestro_DWG_src_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(sourceDir);
+            var previousCursor = System.Windows.Input.Mouse.OverrideCursor;
+            System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+
+            try
+            {
+                var inputs = new List<DwgSheetAssembler.SheetInput>();
+                int n = 0;
+                foreach (var vs in sheets)
+                {
+                    n++;
+                    string name = n.ToString("000");
+                    if (!TryExport(vs, sourceDir, name, options)) continue;
+                    inputs.Add(new DwgSheetAssembler.SheetInput
+                    {
+                        DwgPath = Path.Combine(sourceDir, name + ".dwg"),
+                        Label = $"{vs.SheetNumber} - {vs.Name}",
+                        LayoutName = vs.SheetNumber,
+                        Frame = GetTitleBlockFrameMeters(vs)
+                    });
+                }
+
+                int failed = sheets.Count - inputs.Count;
+                if (inputs.Count == 0)
+                {
+                    MessageBox.Show(UiLanguage.Get("ExportSheetsWindow.xaml.ThisSetContainsNoSheetsToExport"), UiLanguage.Get("ExportSheetsWindow.xaml.Error"),
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                string outName = EnsureUnique(exportDir, SanitizeFileName(sheetSet.Name), "dwg");
+                string outPath = Path.Combine(exportDir, outName + ".dwg");
+                var result = new DwgSheetAssembler(accore).Assemble(inputs, outPath);
+                sw.Stop();
+
+                OperationCounts = new Dictionary<string, int>
+                {
+                    ["files_exported"] = result.Success ? 1 : 0,
+                    ["sheets_exported"] = result.Success ? inputs.Count : 0,
+                    ["items_failed"] = result.Success ? failed : sheets.Count
+                };
+
+                System.Windows.Input.Mouse.OverrideCursor = previousCursor;
+                if (!result.Success)
+                {
+                    MessageBox.Show(UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyFailed01", (object)result.Error, (object)(result.WorkDirectory ?? "")),
+                        UiLanguage.Get("ExportSheetsWindow.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                string message = UiLanguage.Format("ExportSheetsWindow.xaml.Assembled012", (object)inputs.Count, (object)outPath, (object)sw.Elapsed);
+                if (result.ImageDirectory != null)
+                    message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyImages0", (object)Path.GetFileName(result.ImageDirectory));
+                if (failed > 0)
+                    message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblySkipped0", (object)failed);
+                if (result.Warnings.Count > 0)
+                    message += "\n\n" + string.Join("\n", result.Warnings.Distinct());
+                MessageBox.Show(message, UiLanguage.Get("ExportSheetsWindow.xaml.Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            finally
+            {
+                System.Windows.Input.Mouse.OverrideCursor = previousCursor;
+                try { Directory.Delete(sourceDir, true); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Emprise du cartouche sur la feuille, en mètres (unité de l'export DWG), ou null.
+        /// </summary>
+        private double[] GetTitleBlockFrameMeters(ViewSheet vs)
+        {
+            try
+            {
+                var titleBlock = new FilteredElementCollector(_doc, vs.Id)
+                    .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                    .WhereElementIsNotElementType()
+                    .FirstElement();
+                var bb = titleBlock?.get_BoundingBox(vs);
+                if (bb == null) return null;
+                const double feetToMeters = 0.3048;
+                return new[] { bb.Min.X * feetToMeters, bb.Min.Y * feetToMeters, bb.Max.X * feetToMeters, bb.Max.Y * feetToMeters };
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private bool TryExport(ViewSheet vs, string dir, string nameNoExt, DWGExportOptions options)
