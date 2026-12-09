@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.WindowsAPICodePack.Dialogs;
 using System.Collections.Generic;
@@ -96,8 +97,18 @@ namespace Visualisation
             ExportButton.IsEnabled = false;
             CancelButton.IsEnabled = false;
 
-            var sheets = sheetSet.Views.OfType<ViewSheet>().ToList();
-            if (sheets.Count == 0)
+            // Ordre du DWG assemblé et de ses présentations : feuilles par numéro (A2 avant A10),
+            // puis vues par nom. L'ordre interne du jeu Revit n'a pas de sens pour l'utilisateur.
+            var all = sheetSet.Views.OfType<View>().Where(v => !v.IsTemplate).ToList();
+            var sheets = all.OfType<ViewSheet>().OrderBy(s => s.SheetNumber, NaturalComparer.Instance).ThenBy(s => s.Name).ToList();
+            // Plans, coupes, élévations, vues de dessin… Les nomenclatures ne s'exportent pas seules en DWG.
+            var views = all.Where(v => !(v is ViewSheet) && !(v is ViewSchedule))
+                .OrderBy(v => v.Name, NaturalComparer.Instance).ToList();
+            if (views.Count > 0 && !ConfirmViews(views))
+                views.Clear();
+
+            var items = sheets.Cast<View>().Concat(views).ToList();
+            if (items.Count == 0)
             {
                 MessageBox.Show(UiLanguage.Get("ExportSheetsWindow.xaml.ThisSetContainsNoSheetsToExport"), UiLanguage.Get("ExportSheetsWindow.xaml.Information"),
                     MessageBoxButton.OK, MessageBoxImage.Information);
@@ -114,7 +125,7 @@ namespace Visualisation
 
             if (SingleDwgCheckBox.IsChecked == true)
             {
-                ExportAssembled(sheetSet, sheets, exportDir, options);
+                ExportAssembled(sheetSet, items, exportDir, options);
                 Close();
                 return;
             }
@@ -122,48 +133,104 @@ namespace Visualisation
             var pdfRule = TryGetActivePdfNamingRule(_doc);
 
             var sw = Stopwatch.StartNew();
-            int exported = 0;
-            foreach (var vs in sheets)
+            int exported = 0, sheetsExported = 0;
+            foreach (var view in items)
             {
-                string nameFromPdf = pdfRule != null
-                    ? BuildNameFromPdfRule(_doc, vs, pdfRule)
-                    : null;
-
-                string candidate = !string.IsNullOrWhiteSpace(nameFromPdf)
-                    ? nameFromPdf
-                    : BuildNameFromCmlParams(vs); // fallback CML_*
-
-                candidate = SanitizeFileName(candidate);
-                string unique = EnsureUnique(exportDir, candidate, "dwg");
-
-                bool success = TryExport(vs, exportDir, unique, options);
-                if (!success)
+                bool success;
+                if (view is ViewSheet vs)
                 {
-                    string fallback = EnsureUnique(
-                        exportDir,
-                        SanitizeFileName(vs.SheetNumber),
-                        "dwg");
+                    string nameFromPdf = pdfRule != null
+                        ? BuildNameFromPdfRule(_doc, vs, pdfRule)
+                        : null;
 
-                    success = TryExport(vs, exportDir, fallback, options);
+                    string candidate = !string.IsNullOrWhiteSpace(nameFromPdf)
+                        ? nameFromPdf
+                        : BuildNameFromCmlParams(vs); // fallback CML_*
+
+                    candidate = SanitizeFileName(candidate);
+                    string unique = EnsureUnique(exportDir, candidate, "dwg");
+
+                    success = TryExport(vs, exportDir, unique, options);
+                    if (!success)
+                    {
+                        string fallback = EnsureUnique(
+                            exportDir,
+                            SanitizeFileName(vs.SheetNumber),
+                            "dwg");
+
+                        success = TryExport(vs, exportDir, fallback, options);
+                    }
+                    if (success) sheetsExported++;
+                }
+                else
+                {
+                    // Vue seule : nommée d'après la vue (la règle de nommage PDF vise les feuilles).
+                    success = TryExport(view, exportDir, EnsureUnique(exportDir, SanitizeFileName(view.Name), "dwg"), options);
                 }
                 if (success) exported++;
             }
             sw.Stop();
             OperationCounts = new Dictionary<string, int> { ["files_exported"] = exported,
-                ["sheets_exported"] = exported, ["items_failed"] = sheets.Count - exported };
+                ["sheets_exported"] = sheetsExported, ["views_exported"] = exported - sheetsExported,
+                ["items_failed"] = items.Count - exported };
 
             MessageBox.Show(
-                UiLanguage.Format("ExportSheetsWindow.xaml.Exported01SheetsIn2MmSs", (object)exported, (object)sheets.Count, (object)sw.Elapsed),
+                UiLanguage.Format("ExportSheetsWindow.xaml.Exported01SheetsIn2MmSs", (object)exported, (object)items.Count, (object)sw.Elapsed),
                 UiLanguage.Get("ExportSheetsWindow.xaml.Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
 
             Close();
         }
 
         /// <summary>
-        /// Exporte les feuilles dans un dossier temporaire puis les assemble côte à côte dans un
-        /// seul DWG nommé d'après le jeu de feuilles, avec AutoCAD en arrière-plan.
+        /// Le jeu contient des vues qui ne sont pas des feuilles (souvent ajoutées par mégarde) :
+        /// on demande s'il faut aussi les exporter.
         /// </summary>
-        private void ExportAssembled(ViewSheetSet sheetSet, List<ViewSheet> sheets, string exportDir, DWGExportOptions options)
+        /// <summary>Tri « naturel » : les suites de chiffres sont comparées comme des nombres (2 avant 10).</summary>
+        private sealed class NaturalComparer : IComparer<string>
+        {
+            public static readonly NaturalComparer Instance = new NaturalComparer();
+            private static readonly Regex Chunks = new Regex(@"\d+|\D+");
+
+            public int Compare(string a, string b)
+            {
+                var x = Chunks.Matches(a ?? "");
+                var y = Chunks.Matches(b ?? "");
+                for (int i = 0; i < Math.Min(x.Count, y.Count); i++)
+                {
+                    string p = x[i].Value, q = y[i].Value;
+                    int c;
+                    if (char.IsDigit(p[0]) && char.IsDigit(q[0]))
+                    {
+                        string pn = p.TrimStart('0'), qn = q.TrimStart('0');
+                        c = pn.Length != qn.Length ? pn.Length.CompareTo(qn.Length) : string.CompareOrdinal(pn, qn);
+                    }
+                    else
+                    {
+                        c = string.Compare(p, q, StringComparison.CurrentCultureIgnoreCase);
+                    }
+                    if (c != 0) return c;
+                }
+                return x.Count.CompareTo(y.Count);
+            }
+        }
+
+        private static bool ConfirmViews(List<View> views)
+        {
+            const int shown = 10;
+            var lines = views.Take(shown).Select(v => "• " + v.Name).ToList();
+            if (views.Count > shown) lines.Add(UiLanguage.Format("ExportSheetsWindow.xaml.AndNMore0", (object)(views.Count - shown)));
+            return MessageBox.Show(
+                UiLanguage.Format("ExportSheetsWindow.xaml.ViewsDetected01", (object)views.Count, (object)string.Join("\n", lines)),
+                UiLanguage.Get("ExportSheetsWindow.xaml.Information"),
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) == MessageBoxResult.Yes;
+        }
+
+        /// <summary>
+        /// Exporte les feuilles et vues dans un dossier temporaire (Revit, avec une fenêtre
+        /// d'avancement qui permet d'annuler), puis lance l'assemblage AutoCAD en arrière-plan :
+        /// la commande se termine et Revit redevient utilisable pendant qu'AutoCAD travaille.
+        /// </summary>
+        private void ExportAssembled(ViewSheetSet sheetSet, List<View> items, string exportDir, DWGExportOptions options)
         {
             string accore = DwgSheetAssembler.FindAccoreConsole();
             if (accore == null)
@@ -176,69 +243,139 @@ namespace Visualisation
             var sw = Stopwatch.StartNew();
             string sourceDir = Path.Combine(Path.GetTempPath(), "BIMaestro_DWG_src_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(sourceDir);
-            var previousCursor = System.Windows.Input.Mouse.OverrideCursor;
-            System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+            bool assemblyStarted = false;
+
+            // Une vue 3D reste en 3D dans le DWG : elle ne se pose pas à plat à côté des feuilles.
+            var toExport = items.Where(v => !(v is View3D)).ToList();
+            int skipped3D = items.Count - toExport.Count;
+            var notes = new List<string>();
+            if (skipped3D > 0)
+                notes.Add(UiLanguage.Format("ExportSheetsWindow.xaml.Assembly3DSkipped0", (object)skipped3D));
+
+            // Étapes : un export Revit par élément, puis une préparation AutoCAD par élément et l'assemblage.
+            double totalSteps = toExport.Count * 2 + 1;
+            var progress = new DwgAssemblyProgressWindow(sheetSet.Name);
+            progress.Show();
 
             try
             {
                 var inputs = new List<DwgSheetAssembler.SheetInput>();
-                int n = 0;
-                foreach (var vs in sheets)
+                for (int i = 0; i < toExport.Count; i++)
                 {
-                    n++;
-                    string name = n.ToString("000");
-                    if (!TryExport(vs, sourceDir, name, options)) continue;
-                    inputs.Add(new DwgSheetAssembler.SheetInput
+                    var view = toExport[i];
+                    string label = view is ViewSheet sheet ? $"{sheet.SheetNumber} - {sheet.Name}" : view.Name;
+                    progress.Report(i / totalSteps, UiLanguage.T(
+                        $"Export Revit {i + 1}/{toExport.Count} : {label}",
+                        $"Revit export {i + 1}/{toExport.Count}: {label}"));
+                    progress.Pump();
+                    if (progress.IsCancelled) break;
+
+                    string name = (i + 1).ToString("000");
+                    if (!TryExport(view, sourceDir, name, options)) continue;
+                    var input = new DwgSheetAssembler.SheetInput { DwgPath = Path.Combine(sourceDir, name + ".dwg"), Label = label };
+                    if (view is ViewSheet vs)
                     {
-                        DwgPath = Path.Combine(sourceDir, name + ".dwg"),
-                        Label = $"{vs.SheetNumber} - {vs.Name}",
-                        LayoutName = vs.SheetNumber,
-                        Frame = GetTitleBlockFrameMeters(vs)
-                    });
+                        input.LayoutName = vs.SheetNumber;
+                        input.Frame = GetTitleBlockFrameMeters(vs);
+                    }
+                    else
+                    {
+                        input.LayoutName = view.Name;
+                        input.ViewScale = Math.Max(1, view.Scale);
+                    }
+                    inputs.Add(input);
                 }
 
-                int failed = sheets.Count - inputs.Count;
+                progress.Pump();
+                if (progress.IsCancelled)
+                {
+                    OperationCounts = new Dictionary<string, int> { ["files_exported"] = 0, ["cancelled"] = 1 };
+                    return;
+                }
+
+                int failed = toExport.Count - inputs.Count;
                 if (inputs.Count == 0)
                 {
-                    MessageBox.Show(UiLanguage.Get("ExportSheetsWindow.xaml.ThisSetContainsNoSheetsToExport"), UiLanguage.Get("ExportSheetsWindow.xaml.Error"),
-                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    progress.Finish();
+                    MessageBox.Show(string.Join("\n\n", new[] { UiLanguage.Get("ExportSheetsWindow.xaml.ThisSetContainsNoSheetsToExport") }.Concat(notes)),
+                        UiLanguage.Get("ExportSheetsWindow.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
                 string outName = EnsureUnique(exportDir, SanitizeFileName(sheetSet.Name), "dwg");
                 string outPath = Path.Combine(exportDir, outName + ".dwg");
-                var result = new DwgSheetAssembler(accore).Assemble(inputs, outPath);
-                sw.Stop();
 
+                // Résultat connu côté Revit ; l'assemblage AutoCAD se termine après la commande.
                 OperationCounts = new Dictionary<string, int>
                 {
-                    ["files_exported"] = result.Success ? 1 : 0,
-                    ["sheets_exported"] = result.Success ? inputs.Count : 0,
-                    ["items_failed"] = result.Success ? failed : sheets.Count
+                    ["files_exported"] = 1,
+                    ["sheets_exported"] = inputs.Count(x => x.ViewScale <= 0),
+                    ["views_exported"] = inputs.Count(x => x.ViewScale > 0),
+                    ["items_failed"] = failed
                 };
 
-                System.Windows.Input.Mouse.OverrideCursor = previousCursor;
-                if (!result.Success)
+                double revitDone = toExport.Count;
+                var assembler = new DwgSheetAssembler(accore);
+                var token = progress.Token;
+                assemblyStarted = true;
+                Task.Run(() =>
                 {
-                    MessageBox.Show(UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyFailed01", (object)result.Error, (object)(result.WorkDirectory ?? "")),
-                        UiLanguage.Get("ExportSheetsWindow.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-
-                string message = UiLanguage.Format("ExportSheetsWindow.xaml.Assembled012", (object)inputs.Count, (object)outPath, (object)sw.Elapsed);
-                if (result.ImageDirectory != null)
-                    message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyImages0", (object)Path.GetFileName(result.ImageDirectory));
-                if (failed > 0)
-                    message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblySkipped0", (object)failed);
-                if (result.Warnings.Count > 0)
-                    message += "\n\n" + string.Join("\n", result.Warnings.Distinct());
-                MessageBox.Show(message, UiLanguage.Get("ExportSheetsWindow.xaml.Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
+                    try
+                    {
+                        return assembler.Assemble(inputs, outPath, (done, total, label) =>
+                            progress.Report((revitDone + done) / totalSteps, label != null
+                                ? UiLanguage.T($"AutoCAD : préparation {done + 1}/{total - 1} : {label}",
+                                               $"AutoCAD: preparing {done + 1}/{total - 1}: {label}")
+                                : UiLanguage.T("AutoCAD : assemblage et présentations…", "AutoCAD: combining and creating layouts…")),
+                            token);
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(sourceDir, true); } catch { }
+                    }
+                }).ContinueWith(task =>
+                {
+                    sw.Stop();
+                    progress.Finish();
+                    if (task.IsFaulted)
+                    {
+                        MessageBox.Show(UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyFailed01", (object)task.Exception?.GetBaseException().Message, (object)""),
+                            UiLanguage.Get("ExportSheetsWindow.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+                        return;
+                    }
+                    ShowAssemblyResult(task.Result, inputs.Count, failed, notes, outPath, sw.Elapsed);
+                }, TaskScheduler.FromCurrentSynchronizationContext());
             }
             finally
             {
-                System.Windows.Input.Mouse.OverrideCursor = previousCursor;
-                try { Directory.Delete(sourceDir, true); } catch { }
+                if (!assemblyStarted)
+                {
+                    progress.Finish();
+                    try { Directory.Delete(sourceDir, true); } catch { }
+                }
             }
+        }
+
+        private static void ShowAssemblyResult(DwgSheetAssembler.AssemblyResult result, int count, int failed, List<string> notes, string outPath, TimeSpan elapsed)
+        {
+            if (result.Cancelled) return;
+            if (!result.Success)
+            {
+                MessageBox.Show(UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyFailed01", (object)result.Error, (object)(result.WorkDirectory ?? "")),
+                    UiLanguage.Get("ExportSheetsWindow.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            string message = UiLanguage.Format("ExportSheetsWindow.xaml.Assembled012", (object)count, (object)outPath, (object)elapsed);
+            if (result.ImageDirectory != null)
+                message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblyImages0", (object)Path.GetFileName(result.ImageDirectory));
+            if (failed > 0)
+                message += "\n\n" + UiLanguage.Format("ExportSheetsWindow.xaml.AssemblySkipped0", (object)failed);
+            foreach (var note in notes)
+                message += "\n\n" + note;
+            if (result.Warnings.Count > 0)
+                message += "\n\n" + string.Join("\n", result.Warnings.Distinct());
+            MessageBox.Show(message, UiLanguage.Get("ExportSheetsWindow.xaml.Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         /// <summary>
@@ -263,7 +400,7 @@ namespace Visualisation
             }
         }
 
-        private bool TryExport(ViewSheet vs, string dir, string nameNoExt, DWGExportOptions options)
+        private bool TryExport(View vs, string dir, string nameNoExt, DWGExportOptions options)
         {
             try
             {

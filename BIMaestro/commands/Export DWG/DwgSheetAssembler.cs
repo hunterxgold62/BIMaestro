@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace Visualisation
 {
@@ -42,11 +43,20 @@ namespace Visualisation
             /// en général l'emprise du cartouche. Null : on prend l'étendue de la présentation.
             /// </summary>
             public double[] Frame { get; set; }
+
+            /// <summary>
+            /// 0 pour une feuille. Pour une vue seule (plan, coupe…) : dénominateur de son échelle
+            /// (100 pour 1:100). Revit l'exporte dans l'espace objet à l'échelle réelle ; on la
+            /// réduit à la taille qu'elle aurait sur papier pour la poser à côté des feuilles.
+            /// </summary>
+            public double ViewScale { get; set; }
         }
 
         public sealed class AssemblyResult
         {
             public bool Success { get; internal set; }
+            /// <summary>Arrêté à la demande de l'utilisateur.</summary>
+            public bool Cancelled { get; internal set; }
             public string Error { get; internal set; }
             public string WorkDirectory { get; internal set; }
 
@@ -72,6 +82,9 @@ namespace Visualisation
             public double[] Frame;
             public string PaperDwg;
             public string ModelDwg;
+            /// <summary>Échelle de la vue seule ; 0 pour une feuille.</summary>
+            public double ViewScale;
+            public bool IsView => ViewScale > 0;
             public List<Viewport> Viewports = new List<Viewport>();
         }
 
@@ -130,24 +143,57 @@ namespace Visualisation
             return digits.Length >= 4 && int.TryParse(digits.Substring(0, 4), out int y) ? y : 0;
         }
 
-        public AssemblyResult Assemble(IList<SheetInput> sheets, string outputPath, Action<string> progress = null)
+        /// <summary>
+        /// Un seul assemblage à la fois dans le processus : chacun relève puis rétablit le réglage
+        /// FileDialog d'AutoCAD, deux en parallèle pourraient rétablir la valeur posée par l'autre.
+        /// </summary>
+        private static readonly object RunLock = new object();
+
+        /// <param name="progress">Étape terminée, nombre d'étapes (une par feuille, plus l'assemblage), libellé.</param>
+        public AssemblyResult Assemble(IList<SheetInput> sheets, string outputPath, Action<int, int, string> progress = null,
+            CancellationToken cancel = default)
+        {
+            lock (RunLock)
+                return AssembleCore(sheets, outputPath, progress, cancel);
+        }
+
+        private AssemblyResult AssembleCore(IList<SheetInput> sheets, string outputPath, Action<int, int, string> progress,
+            CancellationToken cancel)
         {
             var result = new AssemblyResult();
             string work = Path.Combine(Path.GetTempPath(), "BIMaestro_DWG_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(work);
             result.WorkDirectory = work;
             var fileDialogBefore = SnapshotFileDialog();
+            int steps = sheets.Count + 1;
+
+            bool Cancelled()
+            {
+                if (!cancel.IsCancellationRequested) return false;
+                result.Cancelled = true;
+                result.Error = "Annulé.";
+                TryDeleteDirectory(work);
+                result.WorkDirectory = null;
+                return true;
+            }
 
             try
             {
                 var prepared = new List<PreparedSheet>();
                 for (int i = 0; i < sheets.Count; i++)
                 {
+                    if (Cancelled()) return result;
                     var input = sheets[i];
-                    progress?.Invoke($"Préparation {i + 1}/{sheets.Count} : {input.Label}");
-                    var sheet = PrepareSheet(input, i + 1, work, result);
+                    progress?.Invoke(i, steps, input.Label);
+                    var sheet = PrepareSheet(input, i + 1, work, result, cancel);
+                    if (Cancelled()) return result;
                     if (sheet == null) return result;
-                    prepared.Add(sheet);
+                    if (sheet.Extents != null) prepared.Add(sheet);
+                }
+                if (prepared.Count == 0)
+                {
+                    result.Error = "Aucune feuille ni vue avec du contenu à assembler.";
+                    return result;
                 }
 
                 // Revit écrit les images (logos du cartouche…) en fichiers à côté de chaque DWG et
@@ -155,12 +201,13 @@ namespace Visualisation
                 var images = CollectImages(sheets);
                 string imageFolderName = Path.GetFileNameWithoutExtension(outputPath) + "_images";
 
-                progress?.Invoke("Assemblage des feuilles…");
+                progress?.Invoke(sheets.Count, steps, null);
                 string assembled = Path.Combine(work, "assemblage.dwg");
                 string script = BuildAssemblyScript(prepared, assembled, result.Warnings, images.Count > 0 ? imageFolderName : null, images.Keys);
                 string scr = Path.Combine(work, "assemblage.scr");
                 WriteScript(scr, script);
-                if (!RunConsole(null, scr, Path.Combine(work, "assemblage.log"), result)) return result;
+                bool ran = RunConsole(null, scr, Path.Combine(work, "assemblage.log"), result, cancel);
+                if (Cancelled() || !ran) return result;
                 if (!File.Exists(assembled))
                 {
                     result.Error = "AutoCAD n'a pas produit le DWG assemblé (voir assemblage.log).";
@@ -179,6 +226,7 @@ namespace Visualisation
                     result.ImageDirectory = imageDir;
                 }
                 result.Success = true;
+                progress?.Invoke(steps, steps, null);
                 if (!KeepWorkDirectory)
                 {
                     TryDeleteDirectory(work);
@@ -251,23 +299,27 @@ namespace Visualisation
 
         // ---------------------------------------------------------------- étape 1
 
-        private PreparedSheet PrepareSheet(SheetInput input, int index, string work, AssemblyResult result)
+        private PreparedSheet PrepareSheet(SheetInput input, int index, string work, AssemblyResult result, CancellationToken cancel)
         {
             string id = "F" + index.ToString("00", CultureInfo.InvariantCulture);
             string info = Path.Combine(work, id + ".txt");
             string paper = Path.Combine(work, id + "_papier.dwg");
             string model = Path.Combine(work, id + "_objet.dwg");
 
+            bool isView = input.ViewScale > 0;
             var sb = new StringBuilder();
             sb.Append(PrepLisp).Append("\r\n");
-            sb.Append("(bm-prep (bm-layout) ").Append(Q(info)).Append(' ').Append(Q(paper)).Append(' ')
-              .Append(Q("BM" + id + "_")).Append(")\r\n");
+            if (isView)
+                sb.Append("(bm-prepview ").Append(Q(info)).Append(' ').Append(Q("BM" + id + "_")).Append(")\r\n");
+            else
+                sb.Append("(bm-prep (bm-layout) ").Append(Q(info)).Append(' ').Append(Q(paper)).Append(' ')
+                  .Append(Q("BM" + id + "_")).Append(")\r\n");
             sb.Append("_.SAVEAS 2018 ").Append(Q(model)).Append("\r\n");
             sb.Append("_.QUIT _Y\r\n");
 
             string scr = Path.Combine(work, id + ".scr");
             WriteScript(scr, sb.ToString());
-            if (!RunConsole(input.DwgPath, scr, Path.Combine(work, id + ".log"), result)) return null;
+            if (!RunConsole(input.DwgPath, scr, Path.Combine(work, id + ".log"), result, cancel)) return null;
 
             if (!File.Exists(info) || !File.Exists(model))
             {
@@ -280,8 +332,9 @@ namespace Visualisation
                 Index = index,
                 Label = input.Label,
                 LayoutName = input.LayoutName,
-                PaperDwg = File.Exists(paper) ? paper : null,
-                ModelDwg = model
+                PaperDwg = !isView && File.Exists(paper) ? paper : null,
+                ModelDwg = model,
+                ViewScale = isView ? input.ViewScale : 0
             };
 
             foreach (var line in File.ReadAllLines(info))
@@ -314,6 +367,22 @@ namespace Visualisation
                         result.Warnings.Add($"{input.Label} : une vue n'est pas en vue de dessus dans le DWG, son placement est à contrôler.");
                     sheet.Viewports.Add(vp);
                 }
+            }
+
+            if (isView)
+            {
+                // Vue vide : EXTMIN reste à +1e20 et EXTMAX à -1e20.
+                var e = sheet.Extents;
+                if (e == null || e[2] <= e[0] || e[3] <= e[1] || Math.Abs(e[0]) > 1e12)
+                {
+                    result.Warnings.Add($"{input.Label} : vue vide dans le DWG, non assemblée.");
+                    sheet.Extents = null;
+                    return sheet;
+                }
+                // Cadre = étendue de la vue réduite à l'échelle papier, plus une marge de 5 mm.
+                double k = 1 / input.ViewScale, m = 0.005;
+                sheet.Frame = new[] { e[0] * k - m, e[1] * k - m, e[2] * k + m, e[3] * k + m };
+                return sheet;
             }
 
             if (sheet.Extents == null)
@@ -375,7 +444,10 @@ namespace Visualisation
         };
 
         /// <summary>Plus petit format qui contient la feuille ; exact si les dimensions coïncident à 2 mm près.</summary>
-        private static string ChoosePaper(double wmm, double hmm, out bool exact)
+        private static string ChoosePaper(double wmm, double hmm, out bool exact) => ChoosePaper(wmm, hmm, out exact, out _, out _);
+
+        /// <summary>Idem, avec les dimensions du format dans l'orientation de la feuille (paysage si wmm ≥ hmm).</summary>
+        private static string ChoosePaper(double wmm, double hmm, out bool exact, out double paperW, out double paperH)
         {
             double s = Math.Min(wmm, hmm), l = Math.Max(wmm, hmm), tol = 2;
             foreach (var p in Papers)
@@ -383,10 +455,14 @@ namespace Visualisation
                 if (p.Short + tol >= s && p.Long + tol >= l)
                 {
                     exact = Math.Abs(p.Short - s) <= tol && Math.Abs(p.Long - l) <= tol;
+                    paperW = wmm >= hmm ? p.Long : p.Short;
+                    paperH = wmm >= hmm ? p.Short : p.Long;
                     return p.Name;
                 }
             }
             exact = false;
+            paperW = wmm;
+            paperH = hmm;
             return null;
         }
 
@@ -439,6 +515,15 @@ namespace Visualisation
                 double dx = cursor - fr[0], dy = -fr[1];
                 placed.Add((s, cursor, fr[2] - fr[0], fr[3] - fr[1]));
                 string id = "F" + s.Index.ToString("00", CultureInfo.InvariantCulture);
+
+                if (s.IsView)
+                {
+                    // Vue seule : tout l'espace objet, réduit à l'échelle papier (le cadre est déjà
+                    // l'étendue réduite), sans cartouche ni découpe.
+                    Line($"(command \"_.-INSERT\" {Q("BIMAESTRO_" + id + "_VUE=" + s.ModelDwg)} {P(dx, dy)} {N(1 / s.ViewScale)} {N(1 / s.ViewScale)} 0)");
+                    cursor += fr[2] - fr[0] + Gap;
+                    continue;
+                }
 
                 if (s.PaperDwg != null)
                 {
@@ -497,10 +582,10 @@ namespace Visualisation
                 {
                     string name = UniqueLayoutName(p.Sheet.LayoutName ?? p.Sheet.Label ?? ("F" + p.Sheet.Index), used);
                     double wmm = p.Width * PaperUnitsPerDrawingUnit, hmm = p.Height * PaperUnitsPerDrawingUnit;
-                    string paper = ChoosePaper(wmm, hmm, out bool exact);
+                    string paper = ChoosePaper(wmm, hmm, out bool exact, out double paperW, out double paperH);
                     if (paper == null)
                         warnings.Add($"{p.Sheet.Label} : format {wmm:0} × {hmm:0} mm trop grand, présentation sans mise en page.");
-                    else if (!exact)
+                    else if (!exact && !p.Sheet.IsView)
                         warnings.Add($"{p.Sheet.Label} : format non standard ({wmm:0} × {hmm:0} mm), mis en page sur « {paper} ».");
 
                     Line($"(command \"_.-LAYOUT\" \"_N\" {LispString(name)})");
@@ -515,7 +600,10 @@ namespace Visualisation
                     // Une seule fenêtre, à la taille de la feuille, cadrée à l'échelle 1:1 sur la feuille
                     // posée dans l'espace objet, puis verrouillée.
                     Line($"(bm-clear-viewports {LispString(name)})");
-                    Line($"(command \"_.MVIEW\" {P(0, 0)} {P(wmm, hmm)})");
+                    // Une vue seule n'a pas de cartouche à la taille du papier : on la centre sur le format.
+                    double ox = p.Sheet.IsView ? Math.Max(0, (paperW - wmm) / 2) : 0;
+                    double oy = p.Sheet.IsView ? Math.Max(0, (paperH - hmm) / 2) : 0;
+                    Line($"(command \"_.MVIEW\" {P(ox, oy)} {P(ox + wmm, oy + hmm)})");
                     Line("(setq bm-vp (entlast))");
                     Line("(command \"_.MSPACE\")");
                     Line($"(command \"_.ZOOM\" \"_C\" {P(p.X0 + p.Width / 2, p.Height / 2)} \"{N(PaperUnitsPerDrawingUnit)}xp\")");
@@ -545,7 +633,7 @@ namespace Visualisation
 
         // ---------------------------------------------------------------- AutoCAD
 
-        private bool RunConsole(string dwg, string scr, string logPath, AssemblyResult result)
+        private bool RunConsole(string dwg, string scr, string logPath, AssemblyResult result, CancellationToken cancel)
         {
             var args = new StringBuilder();
             if (dwg != null) args.Append("/i \"").Append(dwg).Append("\" ");
@@ -571,10 +659,13 @@ namespace Visualisation
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
 
-                if (!process.WaitForExit((int)StepTimeout.TotalMilliseconds))
+                var started = Stopwatch.StartNew();
+                while (!process.WaitForExit(250))
                 {
-                    try { process.Kill(); } catch { }
-                    result.Error = "AutoCAD (accoreconsole) n'a pas répondu à temps.";
+                    bool cancelled = cancel.IsCancellationRequested;
+                    if (!cancelled && started.Elapsed < StepTimeout) continue;
+                    try { process.Kill(); process.WaitForExit(5000); } catch { }
+                    result.Error = cancelled ? "Annulé." : "AutoCAD (accoreconsole) n'a pas répondu à temps.";
                     WriteLog(logPath, output);
                     return false;
                 }
@@ -661,6 +752,18 @@ namespace Visualisation
             "(setq b (tblnext \"BLOCK\"))) " +
             "(foreach n names (command \"_.-RENAME\" \"_B\" n (strcat prefix n))) " +
             "(setq ss (ssget \"_X\" (list (cons 410 lay) '(-4 . \"<NOT\") '(0 . \"VIEWPORT\") '(-4 . \"NOT>\")))) " +
-            "(if ss (command \"_.-WBLOCK\" paper \"\" \"_non\" \"0,0\" ss \"\")))";
+            "(if ss (command \"_.-WBLOCK\" paper \"\" \"_non\" \"0,0\" ss \"\"))) " +
+            // Vue seule (plan, coupe…) : étendue de l'espace objet et blocs préfixés, sans papier.
+            "(defun bm-prepview (info prefix / f b n names) " +
+            "(setvar \"CMDECHO\" 0) (setvar \"EXPERT\" 5) " +
+            "(setvar \"CTAB\" \"Model\") (command \"_.ZOOM\" \"_E\") " +
+            "(setq f (open info \"w\")) " +
+            "(write-line (strcat \"EXT \" (bm-pt (getvar \"EXTMIN\")) \" \" (bm-pt (getvar \"EXTMAX\"))) f) " +
+            "(close f) " +
+            "(setq b (tblnext \"BLOCK\" T) names nil) " +
+            "(while b (setq n (cdr (assoc 2 b))) " +
+            "(if (and (= 0 (logand 5 (cdr (assoc 70 b)))) (/= (substr n 1 1) \"*\")) (setq names (cons n names))) " +
+            "(setq b (tblnext \"BLOCK\"))) " +
+            "(foreach n names (command \"_.-RENAME\" \"_B\" n (strcat prefix n))))";
     }
 }

@@ -88,7 +88,7 @@
                   Margin="0,14,0,0"
                   VerticalAlignment="Center"
                   Content="Assembler toutes les feuilles dans un seul DWG"
-                  ToolTip="Les feuilles sont posées côte à côte dans l’espace objet, avec une présentation par feuille prête à imprimer. Nécessite AutoCAD installé sur ce poste."/>
+                  ToolTip="Les feuilles et les vues sont posées côte à côte dans l’espace objet, à l’échelle du papier, avec une présentation prête à imprimer pour chacune. Nécessite AutoCAD installé sur ce poste."/>
 
         <!-- Ligne 3 : Boutons bas -->
         <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,20,0,0">

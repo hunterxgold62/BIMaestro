@@ -603,6 +603,7 @@
     <Compile Include="commands\ElementIdExtensions.cs" />
     <Compile Include="commands\Couleurs réseaux\PipeSystemColorsCommand.cs" />
     <Compile Include="commands\export de nomenclature\ExportScheduleAddinObfuscation.cs" />
+    <Compile Include="commands\export dwg\DwgAssemblyProgressWindow.cs" />
     <Compile Include="commands\export dwg\DwgSheetAssembler.cs" />
     <Compile Include="commands\export dwg\ExportSheetsCommand.cs" />
     <Compile Include="commands\export dwg\ExportSheetsWindow.xaml.cs">
