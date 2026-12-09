@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { findLandingFootY } from './mep-walk';
+import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory } from './mep-walk';
 
 function floor(x: number, y: number, z: number) {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(8, 8));
@@ -23,11 +23,31 @@ describe('leaving flight mode', () => {
     expect(findLandingFootY(new THREE.Vector3(0, 12, 0), floors, hit => hit.point.y < 5)).toBeCloseTo(2.04);
   });
 
-  it('returns no landing outside the model or above a steep face alone', () => {
+  it('uses a slope as a fallback and returns no landing outside the model', () => {
     const slope = floor(0, 1, 0);
     slope.rotateX(Math.PI * .42);
     slope.updateMatrixWorld();
-    expect(findLandingFootY(new THREE.Vector3(0, 12, 0), [slope], () => true)).toBeNull();
+    expect(findLandingFootY(new THREE.Vector3(0, 12, 0), [slope], () => true)).toBeCloseTo(1.04);
     expect(findLandingFootY(new THREE.Vector3(30, 12, 0), [floor(0, 0, 0)], () => true)).toBeNull();
   });
+});
+
+it('catches thin geometry crossed in a single falling step and skips clipped geometry', () => {
+  const ray = new THREE.Raycaster(new THREE.Vector3(0, 10, 0), new THREE.Vector3(0, -1, 0), 0, 12);
+  expect(findSupportFootY(ray, [floor(0, 5, 0), floor(0, 0, 0)], hit => hit.point.y < 3)).toBeCloseTo(.04);
+});
+
+it('respawns on a model object when the saved position has no support', () => {
+  const equipment = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+  equipment.position.set(14, -5, 23);
+  equipment.updateMatrixWorld();
+  const bounds = new THREE.Box3().setFromObject(equipment);
+  const result = findRespawnFoot(new THREE.Vector3(0, -8, 0), bounds, [equipment], () => true);
+  expect(result?.toArray()).toEqual([14, -3.96, 23]);
+  expect(findRespawnFoot(new THREE.Vector3(0, -8, 0), bounds, [equipment], () => false)).toBeNull();
+});
+
+it('recognizes floors without treating equipment or walls as floors', () => {
+  expect(['Sols', 'OST_Floors', 'IfcSlab'].every(isFloorCategory)).toBe(true);
+  expect(['Murs', 'Tuyaux', 'Équipements', ''].some(isFloorCategory)).toBe(false);
 });

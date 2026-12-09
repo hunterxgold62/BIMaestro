@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeft, PanelRight } from 'lucide-react';
-import { ArrowDown, ArrowUp, ArrowLeftRight, Scissors, MessageSquare, Box, ChevronRight, CircleGauge, Contrast, Eye, EyeOff, Footprints, Hand, Layers3, LoaderCircle, LockKeyhole, Pencil, Plane, RotateCcw, SunMedium, Users, Waves } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowLeftRight, Scissors, MessageSquare, Box, ChevronRight, CircleGauge, Contrast, Eye, EyeOff, Footprints, Hand, Layers3, LoaderCircle, LockKeyhole, Scan, LogIn, LogOut, MapPin, Network, Pencil, PersonStanding, Plane, RotateCcw, SquareDashed, SunMedium, Trash2, Users, Waves } from 'lucide-react';
 import * as THREE from 'three';
+import { advanceVisitDoor, findVisitDoor, toggleVisitDoor, type VisitDoor } from '@/lib/mep-door';
+import { ThirdPersonView } from '@/lib/third-person-view';
 import { MepVrVisit } from '@/lib/mep-vr';
 import { VrEntry } from './vr-entry';
 import { MepGamepad, MepWalkGamepad, maquetteXbox, readBrowserPads, xbox } from '@/lib/mep-gamepad';
@@ -27,17 +29,20 @@ import { SectionControls } from '@/components/section-controls';
 import { SectionOutline } from '@/lib/mep-section-outline';
 import { sectionFromFace, sectionPlanes, sectionContains, maximumSections, type FaceSection } from '@/lib/mep-section';
 import { BuildingVisibility, blocksView, isObjectVisible } from '@/lib/mep-visibility';
-import { ModelStream, tileBounds, disposeModel, usesProgressiveTiles } from '@/lib/mep-stream';
+import { ElementIsolation } from '@/lib/mep-isolation';
+import { canOpenStreamEarly, ModelStream, tileBounds, disposeModel } from '@/lib/mep-stream';
 import { isReservationHost, hostDepthCm } from '@/lib/mep-host';
 import { ModelPreparation } from '@/lib/mep-prepare';
 import { AsyncWallCutouts } from '@/lib/mep-cutouts-async';
-import { findLandingFootY, isWalkableHit } from '@/lib/mep-walk';
+import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory } from '@/lib/mep-walk';
+import { blocksWalkAtRail, isGuardrail } from '@/lib/mep-rail-collision';
 import { markupObject, disposeMarkups, reservationLot, reservationLabel, dimensionDistance, dimensionFoot, moveToDimension, editMarkupOnFace, type ReservationDimension, type Markup } from '@/lib/mep-markup';
 import { ReservationFields } from './reservation-fields';
 import { ReservationLotsPanel } from './reservation-lots';
 import { MeasureControls } from './measure-controls';
 import { lotDetails, reservationLots, type ReservationLot, type ReservationLots } from '@/lib/mep-lots';
-import { measureDistances, measureObject, horizontalDimension, measureEnd, type MeasureMode, type TemporaryMeasure, type MeasurePoint } from '@/lib/mep-measure';
+import { measureObject, measureReadings, type TemporaryMeasure, type MeasurePoint } from '@/lib/mep-measure';
+import { snapMeasurePoint } from '@/lib/mep-measure-snap';
 import { saveMarkup, readScenario, saveReservationLot } from '@/lib/mep-api';
 import { Badge } from '@/components/ui/badge';
 import type { MepGraph, MepSourceOverride, MepSystemColor, ResolvedShare, Scenario, ViewerPackage, WebProperty } from '@/lib/mep-contract';
@@ -100,6 +105,16 @@ type ModelMaterialState = {
   transparent: boolean;
   depthWrite: boolean;
 };
+function applyModelOpacity(state: ModelMaterialState, opacity: number) {
+  const transparent = opacity < .995 || state.transparent;
+  state.material.opacity = state.opacity * opacity;
+  state.material.depthWrite = opacity < .995 ? false : state.depthWrite;
+  if (state.material.transparent !== transparent) {
+    state.material.transparent = transparent;
+    state.material.needsUpdate = true;
+  }
+}
+
 type ViewActions = {
   traceSelectedFlow: () => void;
   followSelectedFlow: (elementKey?: string, reverse?: boolean, branchKey?: string) => void;
@@ -108,9 +123,11 @@ type ViewActions = {
   toggleLocalCut: () => void;
   isometric: () => void;
   frameSelected: () => void;
+  setIsolation: (indices: Set<number>, keys: ReadonlySet<string>) => boolean;
   frameMarkup: (mark: Markup) => void;
   captureMarkup: (mark: Markup) => Promise<BcfCapture>;
   enterSpectator: () => void;
+  teleport: (anchor: ContextMenuState) => void;
   setInput: (code: string, active: boolean) => void;
   toggleFlight: () => void;
   applyAppearance: () => void;
@@ -219,31 +236,6 @@ function sampleFlowPath(animation: Pick<AnimatedFlowArrow, 'points' | 'cumulativ
   return { position: start.clone().lerp(end, amount), direction: end.clone().sub(start).normalize() };
 }
 
-function repairLegacyNormals(geometry: THREE.BufferGeometry) {
-  const positions = geometry.getAttribute('position');
-  const normals = geometry.getAttribute('normal');
-  if (!positions) return false;
-  geometry.computeBoundingBox();
-  const size = geometry.boundingBox?.getSize(new THREE.Vector3()) || new THREE.Vector3();
-  const scale = Math.max(size.x, size.y, size.z, 1);
-  const isVolume = [size.x, size.y, size.z].filter((extent) => extent > scale * .001).length === 3;
-  let invalid = !normals || normals.count !== positions.count;
-  if (!invalid && isVolume && normals.count > 3) {
-    const first = new THREE.Vector3().fromBufferAttribute(normals, 0).normalize();
-    const stride = Math.max(1, Math.floor(normals.count / 96));
-    let different = false;
-    for (let index = stride; index < normals.count; index += stride) {
-      const sample = new THREE.Vector3().fromBufferAttribute(normals, index).normalize();
-      if (Math.abs(first.dot(sample)) < .995) { different = true; break; }
-    }
-    invalid = !different;
-  }
-  if (!invalid) return false;
-  geometry.computeVertexNormals();
-  geometry.normalizeNormals();
-  return true;
-}
-
 export function MepViewer() {
   const streamRef = useRef<ModelStream | null>(null);
   const [cutting, setCutting] = useState(false);
@@ -273,13 +265,13 @@ export function MepViewer() {
   const activeMarkupRef = useRef<string | null>(null);
   useEffect(() => { activeMarkupRef.current = activeMarkup; }, [activeMarkup]);
   const [measureOpen, setMeasureOpen] = useState(false);
-  const [measureMode, setMeasureMode] = useState<MeasureMode>('free');
-  const measureModeRef = useRef<MeasureMode>('free');
   const [measures, setMeasures] = useState<TemporaryMeasure[]>([]);
   const [pickingMeasure, setPickingMeasure] = useState(false);
   const [measureStart, setMeasureStart] = useState<MeasurePoint | null>(null);
   const measurePickRef = useRef<{ picking: boolean; start: MeasurePoint | null }>({ picking: false, start: null });
   const measureLabelsRef = useRef<HTMLDivElement>(null);
+  const measureSnapRef = useRef<HTMLSpanElement>(null);
+  const measurePreviewRef = useRef<HTMLSpanElement>(null);
   const measureStateRef = useRef({ open: measureOpen, measures, start: measureStart });
   useEffect(() => { measureStateRef.current = { open: measureOpen, measures, start: measureStart }; }, [measureOpen, measures, measureStart]);
   const cancelMeasure = () => { measurePickRef.current = { picking: false, start: null }; setPickingMeasure(false); setMeasureStart(null); };
@@ -361,14 +353,14 @@ export function MepViewer() {
   const [waterView, setWaterView] = useState(false);
   const [valveMarkersVisible, setValveMarkersVisible] = useState(false);
   const [flowRenderStats, setFlowRenderStats] = useState({ paths: 0, arrows: 0, fallbackPaths: 0 });
+  const thirdPersonRef = useRef(false);
+  const [thirdPerson, setThirdPerson] = useState(false);
   const [flightMode, setFlightMode] = useState(false);
-  const [landingUnavailable, setLandingUnavailable] = useState(false);
   const [modelOpacity, setModelOpacity] = useState(1);
   const [realisticLighting, setRealisticLighting] = useState(true);
   const [highContrast, setHighContrast] = useState(true);
   const [resolved, setResolved] = useState<ResolvedShare | null>(null);
   const [viewerPackage, setViewerPackage] = useState<ViewerPackage | null>(null);
-  const progressive = useMemo(() => usesProgressiveTiles(viewerPackage?.manifest.tiles), [viewerPackage]);
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const { graph, calculating, calculationError } = useMepCalculation(viewerPackage?.replay.graph, scenario);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -377,6 +369,7 @@ export function MepViewer() {
   useEffect(() => { selectedIndexRef.current = selectedIndex; }, [selectedIndex]);
   const [inspectionHistory, setInspectionHistory] = useState<number[]>([]);
   const [advancedPanelOpen, setAdvancedPanelOpen] = useState(false);
+  const [isolated, setIsolated] = useState<{ label: string; keys: ReadonlySet<string> } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hiddenSystems, setHiddenSystems] = useState<Set<string>>(new Set());
   const [demoValveClosed, setDemoValveClosed] = useState(false);
@@ -421,7 +414,7 @@ export function MepViewer() {
     });
   }, [resolved, viewerPackage]);
 
-  useEffect(() => { setMeasures([]); setMeasureOpen(false); cancelMeasure(); }, [viewerPackage]);
+  useEffect(() => { setMeasures([]); setMeasureOpen(false); cancelMeasure(); setIsolated(null); }, [viewerPackage]);
   const propertiesByIndex = useMemo(() => new Map(viewerPackage?.properties.map((item) => [item.index, item]) || []), [viewerPackage]);
   const propertiesByKey = useMemo(() => new Map(viewerPackage?.properties.map((item) => [item.key, item]) || []), [viewerPackage]);
   const allMarkups = useMemo(() => reconcileMarkups(Object.values(scenario?.state.markups || {}), viewerPackage?.properties || [], resolved?.publication.revision || 1), [scenario, resolved, viewerPackage]);
@@ -448,11 +441,11 @@ export function MepViewer() {
   const dimensionMarks = useMemo(() => draftMarkup ? [draftMarkup] : visibleMarkups.filter(mark => mark.id === activeMarkup), [visibleMarkups, draftMarkup, activeMarkup]);
   const hasDraftMarkup = !!draftMarkup;
   useEffect(() => {
-    const marks = visibleMarkups;
+    const marks = isolated ? visibleMarkups.filter(mark => isolated.keys.has(mark.elementKey)) : visibleMarkups;
     markupsRef.current = marks;
     const group = markupGroupRef.current;
     if (group) { disposeMarkups(group); marks.forEach(mark => group.add(markupObject(mark, { color: lotDetails(reservationLot(mark), lotSettings).color, showDimensions: mark.id === activeMarkup && !hasDraftMarkup }))); }
-  }, [visibleMarkups, viewerPackage, propertiesByKey, activeMarkup, hasDraftMarkup, lotSettings]);
+  }, [visibleMarkups, viewerPackage, propertiesByKey, activeMarkup, hasDraftMarkup, lotSettings, isolated]);
   useEffect(() => {
     cutoutMarkupsRef.current = cutoutMarkups;
     const timer = window.setTimeout(() => {
@@ -483,6 +476,7 @@ export function MepViewer() {
   }, [selectedMepElement]);
 
   const changeNavigationMode = useCallback((mode: NavigationMode) => {
+    if (mode === 'orbit') { thirdPersonRef.current = false; setThirdPerson(false); }
     navigationModeRef.current = mode; setNavigationMode(mode);
     setMiniMapVisible(mode === 'maquette');
     if (controlsRef.current) controlsRef.current.enabled = mode === 'orbit';
@@ -497,13 +491,7 @@ export function MepViewer() {
   const applyFlowFocus = useCallback((visible: boolean, force = false) => {
     if (!force && flowFocusAppliedRef.current === visible) return;
     for (const state of modelMaterialStatesRef.current) {
-      const opacity = state.opacity * modelOpacityRef.current;
-      // Afficher les flux ne doit plus modifier la maquette. Seul le réglage
-      // explicite de transparence peut changer son opacité.
-      state.material.opacity = opacity;
-      state.material.transparent = modelOpacityRef.current < 0.995 || state.transparent;
-      state.material.depthWrite = modelOpacityRef.current < 0.995 ? false : state.depthWrite;
-      state.material.needsUpdate = true;
+      applyModelOpacity(state, modelOpacityRef.current);
     }
     flowFocusAppliedRef.current = visible;
   }, []);
@@ -525,9 +513,9 @@ export function MepViewer() {
     const initialGraph = graphStateRef.current;
     const initialHiddenSystems = hiddenSystemsRef.current;
     let disposed = false;
-    const overviewParts = new Map<string, THREE.Object3D[]>();
     let sceneReady = !viewerPackage, geometryReady = !viewerPackage, cutsPending = false;
     let openingReleased = !viewerPackage;
+    let lastProgressUpdate = -Infinity;
     if (viewerPackage) queueMicrotask(() => { if (!disposed) { setOpening(true); setLoadedZones(0); } });
     let statsTimer: number | null = null;
     const scene = new THREE.Scene();
@@ -537,7 +525,10 @@ export function MepViewer() {
     let lastMeasureState: typeof measureStateRef.current | null = null;
     const overlayScene = new THREE.Scene();
     let buildingVisibility: BuildingVisibility | null = viewerPackage ? new BuildingVisibility([], propertiesByIndex) : null;
-    const preparation = viewerPackage ? new ModelPreparation([...propertiesByIndex].filter(([, prop]) => blocksView(prop)).map(([id]) => id)) : null;
+    const preparation = viewerPackage ? new ModelPreparation(
+      [...propertiesByIndex].filter(([, prop]) => blocksView(prop)).map(([id]) => id),
+      [...propertiesByIndex].filter(([, prop]) => isGuardrail(prop.category, prop.name)).map(([id]) => id),
+    ) : null;
     let stream: ModelStream | null = null;
     let geometryTimer: number | undefined;
     let lastSelection: number | null = null;
@@ -547,6 +538,9 @@ export function MepViewer() {
     const selection = new ElementSelection(); scene.add(selection.group);
     scene.background = new THREE.Color('#dfe8ee');
     const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 10000);
+    const visitor = new ThirdPersonView();
+    scene.add(visitor.body);
+    let viewCamera = camera;
     camera.position.set(11, 8, 13);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     let activeSection: THREE.Plane[] = [];
@@ -598,12 +592,29 @@ export function MepViewer() {
     const head = new THREE.DirectionalLight('#ffffff', .3); const headTarget = new THREE.Object3D(); scene.add(head, headTarget); head.target = headTarget;
 
     const pickables: THREE.Object3D[] = [];
-    const miniMap = new MepMiniMap();
+    const modelRoots = new Set<THREE.Object3D>();
+    const isolation = new ElementIsolation();
+    const railCollision = new ElementIsolation();
+    const railKeys = new Set([...propertiesByIndex.values()].filter(property => isGuardrail(property.category, property.name)).map(property => property.key));
+    railCollision.set(new Set([...propertiesByIndex.values()].filter(property =>
+      railKeys.has(property.key) || (property.selectionTargetKey && railKeys.has(property.selectionTargetKey))
+    ).map(property => property.index)));
+    scene.add(isolation.group);
+    let isolatedKeys: ReadonlySet<string> | null = null;
+    const visiblePickables = () => (isolatedKeys ? isolation.meshes : pickables).filter(isObjectVisible);
+    const renderWithout = (objects: Iterable<THREE.Object3D>, draw: () => void) => {
+      const hidden = [...objects].filter(object => object.visible);
+      hidden.forEach(object => { object.visible = false; });
+      try { draw(); }
+      finally { hidden.forEach(object => { object.visible = true; }); }
+    };
+    const miniMap = new MepMiniMap(preparation ? (band, x, z) => preparation.floorTile(band, x, z) : undefined);
     const flowGroup = new THREE.Group(); flowGroup.name = 'Flux MEP'; flowGroup.visible = flowsVisibleRef.current; overlayScene.add(flowGroup); flowGroupRef.current = flowGroup;
     const valveGroup = new THREE.Group(); valveGroup.name = 'Vannes MEP'; valveGroup.visible = valveMarkersVisibleRef.current; overlayScene.add(valveGroup); valveGroupRef.current = valveGroup;
     const flowLineMaterials: LineMaterial[] = [];
     const animatedFlowArrows: AnimatedFlowArrow[] = [];
     const flowVisuals: FlowVisual[] = [];
+    const measureAxes = new Map<string, { points: THREE.Vector3[]; radius: number }[]>();
     const valveVisuals: ValveVisual[] = [];
     let traceRoutes = new Map<string, { start: number; length: number; forward: boolean }>();
     let cameraRoutes = new Map<string, { start: number; length: number; forward: boolean }>();
@@ -651,6 +662,7 @@ export function MepViewer() {
         visual.haloMaterial.linewidth = visual.material.linewidth + 2.4;
         if (waterMode && visual.objects[0].visible && visual.radii && !visual.water && waterBuildBudget > 0 && waterVolumeCount < 1600 && visual.points.some(point => point.distanceToSquared(visual.points[0]) > .0004)) {
           visual.water = createWaterVolume(visual.points, visual.color, visual.radii.start, visual.radii.end);
+          visual.water.mesh.userData.isolationKey = visual.elementKey;
           flowGroup.add(visual.water.mesh); waterBuildBudget--; waterVolumeCount++;
         }
         if (visual.water) {
@@ -681,12 +693,16 @@ export function MepViewer() {
     setRoomLocation(null);
     let playerFootY = 0, currentEyeHeight = 5.28, verticalVelocity = 0, wheelMoveRemaining = 0;
     const lastSafeFoot = new THREE.Vector3();
-    let unsupportedSince: number | null = null;
+    const supportRay = new THREE.Raycaster(undefined, new THREE.Vector3(0, -1, 0));
+    const visibleSupport = (hit: THREE.Intersection) => sectionContains(activeSection, hit.point);
     let grounded = false, doubleTapSprint = false, lastForwardTap = -Infinity;
 
     let webFlightMode = false;
-    type DoorAnimation = { center: THREE.Vector3; meshes: THREE.Mesh[]; open: boolean; angle: number };
-    const doors = new Map<string, DoorAnimation>();
+    let pendingWalkEntry = false;
+    let virtualFloorY: number | null = null;
+    const floorMeshes = new Set<THREE.Mesh>();
+    const hasExportedFloor = [...propertiesByIndex.values()].some(property => isFloorCategory(property.category));
+    const doors = new Map<string, VisitDoor>();
     const frameModel = () => {
       const radius = Math.max(modelSphere.radius, .5);
       const distance = (radius / Math.sin(THREE.MathUtils.degToRad(camera.fov * .5))) * 1.18;
@@ -707,32 +723,84 @@ export function MepViewer() {
       sun.shadow.camera.updateProjectionMatrix();
       sunTarget.updateMatrixWorld(); fillTarget.updateMatrixWorld();
     };
+    const setFlightState = (enabled: boolean) => {
+      webFlightMode = enabled;
+      grounded = false;
+      verticalVelocity = 0;
+      wheelMoveRemaining = 0;
+      doubleTapSprint = false;
+      setFlightMode(enabled);
+    };
+    const hasModelFloor = () => hasExportedFloor || [...floorMeshes].some(isObjectVisible);
+    const standingDistance = () => currentEyeHeight * .65;
+    const setWalkingPosition = (foot: THREE.Vector3, virtualFloor: boolean) => {
+      setFlightState(false);
+      virtualFloorY = virtualFloor ? foot.y : null;
+      playerFootY = foot.y;
+      camera.position.copy(foot).add(new THREE.Vector3(0, currentEyeHeight, 0));
+      lastSafeFoot.copy(foot);
+      grounded = true;
+    };
+    const nearbyFoot = (foot: THREE.Vector3, supports: THREE.Object3D[]) => {
+      const probe = foot.clone();
+      probe.y += currentEyeHeight;
+      const y = findLandingFootY(probe, supports, visibleSupport, currentEyeHeight * 2);
+      return y === null ? null : new THREE.Vector3(foot.x, y, foot.z);
+    };
+    const aimNear = (point: THREE.Vector3, outward: THREE.Vector3) => {
+      const offset = outward.clone().setY(0);
+      if (offset.lengthSq() < 1e-4) offset.copy(camera.position).sub(point).setY(0);
+      if (offset.lengthSq() < 1e-4) offset.set(0, 0, 1);
+      return point.clone().addScaledVector(offset.normalize(), standingDistance());
+    };
     const enterSpectator = () => {
-      const configured = viewerPackage?.viewer;
-      const eyeHeight = configured?.eyeHeight || 5.28; currentEyeHeight = eyeHeight;
-      if (configured?.spawn?.length === 3) { playerFootY = configured.spawn[1]; camera.position.set(configured.spawn[0], playerFootY + eyeHeight, configured.spawn[2]); }
-      else {
-        const ray = new THREE.Raycaster(new THREE.Vector3(modelSphere.center.x, modelSphere.center.y + modelSphere.radius * 2, modelSphere.center.z), new THREE.Vector3(0, -1, 0));
-        const floor = ray.intersectObjects(pickables, false)[0]; playerFootY = floor?.point.y ?? modelSphere.center.y; camera.position.set(modelSphere.center.x, playerFootY + eyeHeight, modelSphere.center.z);
+      pendingWalkEntry = !sceneReady;
+      if (pendingWalkEntry) return;
+      currentEyeHeight = viewerPackage?.viewer?.eyeHeight || 5.28;
+      const supports = pickables.filter(isObjectVisible);
+      camera.updateMatrixWorld(true);
+      const ray = new THREE.Raycaster();
+      ray.firstHitOnly = activeSection.length === 0;
+      let hit: THREE.Intersection | undefined;
+      for (const [x, y] of [[0, 0], [0, -.32], [-.32, 0], [.32, 0], [0, .32]]) {
+        ray.setFromCamera(new THREE.Vector2(x, y), camera);
+        hit = ray.intersectObjects(supports, false).find(visibleSupport);
+        if (hit) break;
       }
-      const yaw = configured?.initialYaw || 0; camera.lookAt(camera.position.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw))));
-      lastSafeFoot.set(camera.position.x, playerFootY, camera.position.z); unsupportedSince = null;
-      webFlightMode = false; grounded = true; verticalVelocity = 0; wheelMoveRemaining = 0; doubleTapSprint = false; setFlightMode(false); setLandingUnavailable(false);
+      const spawn = viewerPackage?.viewer?.spawn;
+      const configured = spawn?.length === 3 ? new THREE.Vector3(...spawn) : null;
+      const fallback = configured && sectionBounds.distanceToPoint(configured) <= currentEyeHeight
+        ? configured : modelSphere.center;
+      const point = hit?.point ?? findRespawnFoot(fallback, sectionBounds, supports, visibleSupport) ?? sectionBounds.clampPoint(fallback, new THREE.Vector3());
+      // Keep several steps of context and approach along the same unobstructed ray.
+      const arrival = hit ? point.clone().addScaledVector(ray.ray.direction, -Math.min(hit.distance, currentEyeHeight * 2.5)) : point.clone().add(new THREE.Vector3(0, currentEyeHeight, 0));
+      const preferred = arrival.clone().add(new THREE.Vector3(0, -currentEyeHeight, 0));
+      const support = nearbyFoot(preferred, supports) ?? nearbyFoot(point, supports);
+      virtualFloorY = null;
+      if (hasModelFloor() && support) setWalkingPosition(support, false);
+      else {
+        playerFootY = preferred.y;
+        camera.position.copy(arrival);
+        setFlightState(true);
+      }
+      const direction = point.clone().sub(camera.position);
+      if (new THREE.Vector2(direction.x, direction.z).lengthSq() < 1e-4) {
+        const yaw = viewerPackage?.viewer?.initialYaw || 0;
+        direction.set(Math.cos(yaw), 0, -Math.sin(yaw));
+      }
+      camera.lookAt(camera.position.clone().add(direction));
     };
     const pressed = new Set<string>();
     const setFlight = (enabled: boolean) => {
-      if (enabled === webFlightMode) return;
-      if (!enabled) {
-        const footY = findLandingFootY(camera.position, pickables.filter(isObjectVisible),
-          hit => sectionContains(activeSection, hit.point));
-        if (footY === null) { setLandingUnavailable(true); return; }
-        playerFootY = footY;
-        lastSafeFoot.set(camera.position.x, footY, camera.position.z);
-        camera.position.y = footY + currentEyeHeight;
+      if (enabled === webFlightMode || !sceneReady) return;
+      if (enabled) {
+        virtualFloorY = null;
+        setFlightState(true);
+      } else {
+        const preferred = camera.position.clone().add(new THREE.Vector3(0, -currentEyeHeight, 0));
+        const support = nearbyFoot(preferred, pickables.filter(isObjectVisible));
+        setWalkingPosition(support ?? preferred, !support || !hasModelFloor());
       }
-      webFlightMode = enabled; grounded = !enabled; verticalVelocity = 0; wheelMoveRemaining = 0;
-      unsupportedSince = null; doubleTapSprint = false;
-      setLandingUnavailable(false); setFlightMode(enabled);
     };
     const applyAppearance = () => {
       ambient.color.set('#ffffff');
@@ -893,6 +961,17 @@ export function MepViewer() {
         camera.position.copy(center).addScaledVector(direction, Math.max(5, mark.widthCm / 30.48 * 4, mark.heightCm / 30.48 * 4));
         controls.target.copy(center); controls.update();
       },
+      setIsolation: (indices, keys) => {
+        stopFollowing();
+        isolation.set(indices);
+        isolation.sync(pickables);
+        isolatedKeys = isolation.meshes.length ? keys : null;
+        selection.set([], new Set());
+        selectedIndexRef.current = null;
+        setSelectedIndex(null);
+        renderer.shadowMap.needsUpdate = true;
+        return !!isolatedKeys;
+      },
       frameSelected: () => {
         if (selection.bounds.isEmpty()) return;
         
@@ -904,6 +983,30 @@ export function MepViewer() {
       isometric: () => {  frameModel(); },
 
       enterSpectator,
+      teleport: anchor => {
+        stopFollowing();
+        pressed.clear();
+        const point = new THREE.Vector3(...anchor.position);
+        const normal = new THREE.Vector3(...anchor.normal);
+        if (navigationModeRef.current === 'orbit') {
+          camera.position.copy(point).addScaledVector(normal, currentEyeHeight);
+          if (Math.abs(normal.y) > .85) camera.position.copy(aimNear(point, normal)).addScaledVector(normal, currentEyeHeight);
+          controls.target.copy(point);
+          controls.update();
+        } else {
+          const preferred = aimNear(point, normal);
+          if (webFlightMode) {
+            camera.position.copy(preferred).add(new THREE.Vector3(0, (normal.y < -.85 ? -1 : 1) * currentEyeHeight * .6, 0));
+            playerFootY = camera.position.y - currentEyeHeight;
+            setFlightState(true);
+          } else {
+            const support = nearbyFoot(preferred, pickables.filter(isObjectVisible));
+            setWalkingPosition(support ?? preferred, !support || !hasModelFloor());
+          }
+          if (camera.position.distanceToSquared(point) > .01) camera.lookAt(point);
+        }
+        renderer.domElement.focus({ preventScroll: true });
+      },
       setInput: (code, active) => { if (active) pressed.add(code); else pressed.delete(code); },
       toggleFlight: () => setFlight(!webFlightMode),
       applyAppearance,
@@ -920,13 +1023,20 @@ export function MepViewer() {
       [-4, 0, 4].forEach((x) => { pipe(.14, 4.4, materials[0], [x, 4.75, 0], [0, 0, 0]); pipe(.13, 4.4, materials[1], [x + .55, 3.7, -1.45], [0, 0, 0]); });
       const valveMaterial = new THREE.MeshPhongMaterial({ color: '#f59e0b', shininess: 18, specular: new THREE.Color(.1, .1, .1) });
       modelMaterialStatesRef.current.push({ material: valveMaterial, opacity: valveMaterial.opacity, transparent: valveMaterial.transparent, depthWrite: valveMaterial.depthWrite });
-      const valve = new THREE.Mesh(new THREE.IcosahedronGeometry(.48, 2), valveMaterial); valve.position.set(0, 2.7, 0); scene.add(valve); pickables.push(valve); placeModelLights(); applyAppearance(); frameModel();
+      const valve = new THREE.Mesh(new THREE.IcosahedronGeometry(.48, 2), valveMaterial); valve.position.set(0, 2.7, 0); scene.add(valve); pickables.push(valve); scene.updateMatrixWorld(true);
+      sectionBounds.makeEmpty();
+      pickables.forEach(mesh => sectionBounds.expandByObject(mesh));
+      placeModelLights(); applyAppearance(); frameModel();
     };
     if (viewerPackage) {
       const resetGeometry = () => {
         cutoutsRef.current?.dispose(); cutoutsRef.current = null;
       };
-      const finishOpening = () => { if (!disposed && geometryReady && !cutsPending) sceneReady = true; };
+      const finishOpening = () => {
+        if (disposed || sceneReady || (!(stream && canOpenStreamEarly(stream.tiles.length) && stream.count > 0) && (!geometryReady || cutsPending))) return;
+        sceneReady = true;
+        if (pendingWalkEntry && navigationModeRef.current === 'maquette') enterSpectator();
+      };
       const cutBusy = (busy: boolean) => { if (disposed) return; cutsPending = busy; setCutting(busy); finishOpening(); };
       const updateCuts = () => {
         if (!geometryReady) return;
@@ -937,22 +1047,19 @@ export function MepViewer() {
       updateCutoutsRef.current = updateCuts;
       const refreshGeometry = () => {
         if (disposed) return;
-        setLoadedZones(stream?.count || 0);
-        if (progressive) {
-          for (const [name, parts] of overviewParts) {
-            for (const part of parts) part.visible = !stream?.has(name);
-          }
-          if (geometryReady) {
-            buildingVisibility?.setMeshes(pickables.filter((mesh): mesh is THREE.Mesh => mesh instanceof THREE.Mesh));
-          }
+        const count = stream?.count ?? 0;
+        const now = performance.now();
+        if (count === 1 || !stream?.loading || now - lastProgressUpdate > 200) {
+          setLoadedZones(count);
+          lastProgressUpdate = now;
         }
-        if (!progressive && (stream?.loading || geometryReady)) return;
+        finishOpening();
+        if (stream?.loading || geometryReady) return;
         if (geometryTimer !== undefined) return;
         geometryTimer = window.setTimeout(() => {
           geometryTimer = undefined;
           if (disposed) return;
-          if (!progressive && (stream?.loading || geometryReady)) return;
-          if (progressive && geometryReady) resetGeometry();
+          if (stream?.loading || geometryReady) return;
           geometryReady = true;
           const meshes = pickables.filter((mesh): mesh is THREE.Mesh => mesh instanceof THREE.Mesh);
           if (buildingVisibility) buildingVisibility.setMeshes(meshes);
@@ -990,7 +1097,6 @@ export function MepViewer() {
         const modelMeshes: THREE.Mesh[] = [];
         model.traverse(child => { if (child instanceof THREE.Mesh) modelMeshes.push(child); });
         for (const child of modelMeshes) {
-          repairLegacyNormals(child.geometry);
           child.material = Array.isArray(child.material) ? child.material.map((material) => adaptMaterial(material, child)) : adaptMaterial(child.material, child);
           const positionCount = child.geometry.getAttribute('position').count;
           child.castShadow = positionCount < 320000; child.receiveShadow = true;
@@ -998,28 +1104,36 @@ export function MepViewer() {
           materials.forEach((material) => {
             if (!recordedMaterials.has(material)) {
               recordedMaterials.add(material);
-              modelMaterialStatesRef.current.push({ material, opacity: material.opacity, transparent: material.transparent, depthWrite: material.depthWrite });
+              const state = { material, opacity: material.opacity, transparent: material.transparent, depthWrite: material.depthWrite };
+              modelMaterialStatesRef.current.push(state);
+              applyModelOpacity(state, modelOpacityRef.current);
             }
           });
           const doorKey = typeof child.userData.doorKey === 'string' ? child.userData.doorKey : null;
           if (doorKey) {
             const metadata = viewerPackage.viewer?.doors.find((door) => door.key === doorKey);
             if (metadata) {
-              const current = doors.get(doorKey) || { center: new THREE.Vector3(...metadata.center as [number, number, number]), meshes: [], open: false, angle: 0 };
+              const current = doors.get(doorKey) || { center: new THREE.Vector3(...metadata.center as [number, number, number]), hinge: new THREE.Vector3(...metadata.hinge as [number, number, number]), meshes: [], open: false, angle: 0, swing: 1 };
               current.meshes.push(child); doors.set(doorKey, current);
               const hinge = new THREE.Vector3(...metadata.hinge as [number, number, number]);
-              child.geometry.translate(-hinge.x, -hinge.y, -hinge.z); child.position.copy(hinge);
+              child.geometry.translate(-hinge.x, -hinge.y, -hinge.z); child.position.copy(hinge); child.rotation.y = current.angle;
             }
           }
           const edgeRole = visualRoleOf(child, materials[0]);
+          if (edgeRole === 'floor') floorMeshes.add(child);
           const architectural = edgeRole === 'floor' || edgeRole === 'wall' || edgeRole === 'base' || edgeRole === 'ceiling';
-          const prepared = await preparation!.prepare(child.geometry, positionCount < (architectural ? 3000000 : 1500000) ? (architectural ? 22 : 30) : null);
+          child.updateWorldMatrix(true, false);
+          const prepared = await preparation!.prepare(
+            child.geometry,
+            positionCount < (architectural ? 3000000 : 1500000) ? (architectural ? 22 : 30) : null,
+            doorKey ? undefined : Array.from(child.matrixWorld.elements),
+          );
           if (disposed) {
             for (const geometry of [prepared.geometry, prepared.proxy, prepared.edges]) { geometry?.disposeBoundsTree(); geometry?.dispose(); }
             return;
           }
           child.geometry.dispose(); child.geometry = prepared.geometry;
-          collisionGeometries.add(child.geometry); pickables.push(child);
+          collisionGeometries.add(child.geometry);
           if (prepared.proxy) buildingVisibility!.replace(child, prepared.proxy);
           // Les arêtes architecturales marquent les jonctions sans transformer les
           // réseaux denses en traits noirs. Le seuil plus élevé supprime le bruit.
@@ -1031,19 +1145,18 @@ export function MepViewer() {
           }
         }
         originalPluginMaterials.forEach((original) => original.dispose());
-        scene.add(model);
+        scene.add(model); modelRoots.add(model);
         model.updateMatrixWorld(true);
-        applyFlowFocus(flowsVisibleRef.current, true);
+        modelMeshes.forEach(mesh => pickables.push(mesh));
         if (!viewerPackage.manifest.tiles) {
           sectionBounds.setFromObject(model); setSectionExtent(Math.max(1, sectionBounds.getSize(new THREE.Vector3()).length() * .3048));
           modelSphere = sectionBounds.getBoundingSphere(new THREE.Sphere());
           setupView(); refreshGeometry();
         }
-        applyAppearance();
       };
       const setupView = () => {
         if (!Number.isFinite(modelSphere.radius) || modelSphere.radius <= 0) modelSphere.radius = 8;
-        placeModelLights();
+        placeModelLights(); applyAppearance();
         camera.near = Math.max(.01, modelSphere.radius / 4000); camera.far = Math.max(1000, modelSphere.radius * 80); camera.updateProjectionMatrix(); frameModel();
         if (navigationModeRef.current === 'maquette') enterSpectator();
       };
@@ -1058,31 +1171,17 @@ export function MepViewer() {
             removed.add(object);
             const mesh = object as THREE.Mesh;
             if (mesh.geometry) collisionGeometries.delete(mesh.geometry);
+            floorMeshes.delete(mesh);
             if (mesh.material) (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).forEach(material => materials.add(material));
           });
           for (let i = pickables.length - 1; i >= 0; i--) if (removed.has(pickables[i])) pickables.splice(i, 1);
           for (let i = edgeMaterials.length - 1; i >= 0; i--) if (materials.has(edgeMaterials[i])) edgeMaterials.splice(i, 1);
           modelMaterialStatesRef.current = modelMaterialStatesRef.current.filter(state => !materials.has(state.material));
           for (const [key, door] of doors) { door.meshes = door.meshes.filter(mesh => !removed.has(mesh)); if (!door.meshes.length) doors.delete(key); }
-          scene.remove(model);
+          scene.remove(model); modelRoots.delete(model);
           buildingVisibility?.setMeshes(pickables.filter((mesh): mesh is THREE.Mesh => mesh instanceof THREE.Mesh));
-        }, refreshGeometry, setError, useR2Storage(resolved!.publication.id, resolved!.storageBackend), progressive);
+        }, refreshGeometry, setError, useR2Storage(resolved!.publication.id, resolved!.storageBackend));
         streamRef.current = stream;
-        if (progressive) {
-          refreshGeometry();
-          if (viewerPackage.overviewUrl) new GLTFLoader().load(viewerPackage.overviewUrl, ({ scene: overview }) => {
-            if (disposed) { disposeModel(overview); return; }
-            overview.traverse(part => {
-              const name = part.userData.lodTileName;
-              if (typeof name !== 'string') return;
-              const parts = overviewParts.get(name) || [];
-              parts.push(part);
-              overviewParts.set(name, parts);
-              part.visible = !stream?.has(name);
-            });
-            scene.add(overview);
-          }, undefined, () => { if (!disposed) setError('L’aperçu global est indisponible. Les zones détaillées restent accessibles.'); });
-        }
       } else new GLTFLoader().load(viewerPackage.modelUrl, ({ scene: model }) => { void addModel(model).catch(caught => { if (!disposed) setError(caught instanceof Error ? caught.message : 'Préparation impossible'); }); }, undefined, () => { if (!disposed) setError('La géométrie 3D ne peut pas être ouverte.'); });
       let renderedPathCount = 0, fallbackPathCount = 0;
       const connectorsByIndex = new Map(initialGraph?.connectors.map((connector) => [connector.index, connector]) || []);
@@ -1118,7 +1217,7 @@ export function MepViewer() {
           const haloGeometry = new LineGeometry(); haloGeometry.setPositions(positions);
           const haloMaterial = new LineMaterial({ color, linewidth: 7, transparent: true, opacity: .12, depthTest: true, depthWrite: false, toneMapped: false });
           haloMaterial.resolution.set(Math.max(mount.clientWidth, 1), Math.max(mount.clientHeight, 1)); flowLineMaterials.push(haloMaterial);
-          const halo = new Line2(haloGeometry, haloMaterial); halo.computeLineDistances(); halo.renderOrder = 3000; halo.frustumCulled = false; halo.raycast = () => {}; flowGroup.add(halo);
+          const halo = new Line2(haloGeometry, haloMaterial); halo.computeLineDistances(); halo.renderOrder = 3000; halo.frustumCulled = false; halo.raycast = () => {}; halo.userData.isolationKey = element.key; flowGroup.add(halo);
           const geometry = new LineGeometry(); geometry.setPositions(positions);
           attachFlowDistances(geometry, points);
           const current = createFlowMaterial(color);
@@ -1126,9 +1225,15 @@ export function MepViewer() {
           current.direction.value = path.flowForward === false ? -1 : 1;
           const material = current.material;
           material.resolution.set(Math.max(mount.clientWidth, 1), Math.max(mount.clientHeight, 1)); flowLineMaterials.push(material);
-          const line = new Line2(geometry, material); line.computeLineDistances(); line.renderOrder = 3001; line.frustumCulled = false; line.raycast = () => {}; flowGroup.add(line); renderedPathCount++;
+          const line = new Line2(geometry, material); line.computeLineDistances(); line.renderOrder = 3001; line.frustumCulled = false; line.raycast = () => {}; line.userData.isolationKey = element.key; flowGroup.add(line); renderedPathCount++;
           const center = points.reduce((sum, point) => sum.add(point), new THREE.Vector3()).multiplyScalar(1 / points.length);
-          const radii = waterPathRadii(path as { startConnector: number; endConnector: number }, connectorsByIndex, propertiesByKey.get(element.key));
+          const property = propertiesByKey.get(element.key);
+          const radii = waterPathRadii(path as { startConnector: number; endConnector: number }, connectorsByIndex, property);
+          if (/pipe|tuyau|conduit|canalisation|gaine circulaire|round duct/i.test(property?.category ?? '')) {
+            const paths = measureAxes.get(element.key) ?? [];
+            paths.push({ points, radius: radii ? Math.max(radii.start, radii.end) : 0 });
+            measureAxes.set(element.key, paths);
+          }
           flowVisuals.push({ objects: [halo, line], material, haloMaterial, elementKey: element.key, pathOrdinal, systemKey: element.systemKey, center, stateOpacity: opacity, targetActive: current.active.value, current, points, color, radii });
           const cumulative = [0];
           for (let index = 1; index < points.length; index++) cumulative.push(cumulative[index - 1] + points[index].distanceTo(points[index - 1]));
@@ -1140,7 +1245,7 @@ export function MepViewer() {
               const outline = new THREE.Mesh(arrow.geometry, new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(.3), side: THREE.DoubleSide, transparent: true, opacity: .8, depthTest: true, depthWrite: false, toneMapped: false }));
               outline.scale.setScalar(1.32); outline.renderOrder = 3001.5; arrow.add(outline);
               arrow.visible = canAnimate(path);
-              arrow.renderOrder = 3002; arrow.frustumCulled = false; flowGroup.add(arrow);
+              arrow.renderOrder = 3002; arrow.frustumCulled = false; arrow.userData.isolationKey = element.key; flowGroup.add(arrow);
               animatedFlowArrows.push({ mesh: arrow, elementKey: element.key, pathOrdinal, systemKey: element.systemKey, points, cumulative, length, slot: index, flowStart: 0, spacing: 6, enabled: canAnimate(path), forward: path.flowForward !== false, waterRadius: radii ? Math.min(radii.start, radii.end) : null });
             }
           }
@@ -1164,7 +1269,7 @@ export function MepViewer() {
         handle.geometry.rotateZ(-Math.PI / 2); handle.position.z = .12;
         handle.rotation.z = valve.isClosed ? Math.PI / 2 : 0;
         marker.renderOrder = 22; handle.renderOrder = 23;
-        assembly.add(marker, handle); valveGroup.add(assembly);
+        assembly.add(marker, handle); assembly.userData.isolationKey = valve.elementKey; valveGroup.add(assembly);
         valveVisuals.push({ marker, handle, targetAngle: handle.rotation.z, available: true, elementKey: valve.elementKey, systemKey: element!.systemKey });
       }
       updateMepState(initialGraph, initialHiddenSystems);
@@ -1190,9 +1295,9 @@ export function MepViewer() {
       const planes = sectionPlanes(sectionRef.current);
       raycaster.firstHitOnly = planes.length === 0;
       pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
-      raycaster.setFromCamera(pointer, camera);
+      raycaster.setFromCamera(pointer, viewCamera);
       let system: string | null = null;
-      for (const hit of raycaster.intersectObjects(pickables.filter(isObjectVisible), false)) {
+      for (const hit of raycaster.intersectObjects(visiblePickables(), false)) {
         if (hit.faceIndex == null || !sectionContains(planes, hit.point)) continue;
         const geometry = (hit.object as THREE.Mesh).geometry;
         const attribute = geometry.getAttribute('_ELEMENT') || geometry.getAttribute('_element');
@@ -1205,27 +1310,85 @@ export function MepViewer() {
       }
       if (system !== hoveredSystemKeyRef.current) { hoveredSystemKeyRef.current = system; applyFlowPresentation(); }
     };
+    const snapAt = (hit: THREE.Intersection, rect: DOMRect, planes: THREE.Plane[]) => {
+      const geometry = (hit.object as THREE.Mesh).geometry;
+      const attribute = geometry.getAttribute('_ELEMENT') || geometry.getAttribute('_element');
+      const triangle = hit.faceIndex == null ? null : hit.faceIndex * 3;
+      const vertex = triangle === null ? null : geometry.index?.getX(triangle) ?? triangle;
+      const property = vertex === null || !attribute ? undefined : propertiesByIndex.get(Math.round(attribute.getX(vertex)));
+      const paths = property ? measureAxes.get(property.selectionTargetKey ?? property.key) : undefined;
+      return snapMeasurePoint(hit, viewCamera, pointer, rect.width, rect.height, point => sectionContains(planes, point), paths);
+    };
+    let measurePointer: { clientX: number; clientY: number } | null = null;
+    let lastSnapUpdate = -Infinity;
+    const measureRay = new THREE.Raycaster();
+    const updateSnapMarker = (now: number) => {
+      const marker = measureSnapRef.current;
+      const preview = measurePreviewRef.current;
+      if (!marker || !preview) return;
+      const target = inputDeviceRef.current === 'gamepad' ? centerPoint() : measurePointer;
+      if (!measurePickRef.current.picking || !target || pointerStart || draggingEdit || renderer.xr.isPresenting) {
+        marker.hidden = true;
+        preview.hidden = true;
+        return;
+      }
+      if (now - lastSnapUpdate < 40) return;
+      lastSnapUpdate = now;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.set((target.clientX - rect.left) / rect.width * 2 - 1, 1 - (target.clientY - rect.top) / rect.height * 2);
+      camera.updateMatrixWorld(true);
+      measureRay.setFromCamera(pointer, viewCamera);
+      measureRay.firstHitOnly = activeSection.length === 0;
+      const hit = measureRay.intersectObjects(visiblePickables(), false)
+        .find(item => item.faceIndex != null && sectionContains(activeSection, item.point));
+      marker.hidden = !hit;
+      preview.hidden = true;
+      if (!hit) return;
+      const snap = snapAt(hit, rect, activeSection);
+      const screen = snap.point.clone().project(viewCamera);
+      marker.style.left = `${(screen.x + 1) * rect.width / 2}px`;
+      marker.style.top = `${(1 - screen.y) * rect.height / 2}px`;
+      marker.dataset.kind = snap.kind;
+      const label = { axis: 'Axe', edge: 'Arête', corner: 'Coin', face: '' }[snap.kind];
+      if (marker.textContent !== label) marker.textContent = label;
+
+      const start = measurePickRef.current.start;
+      if (!start) return;
+      const origin = new THREE.Vector3(...start);
+      if (!sectionContains(activeSection, origin) || origin.distanceToSquared(snap.point) < 1e-8) return;
+      const from = origin.project(viewCamera);
+      if (from.z < -1 || from.z > 1) return;
+      const dx = (screen.x - from.x) * rect.width / 2;
+      const dy = (from.y - screen.y) * rect.height / 2;
+      const [reading] = measureReadings({ id: '', start, end: snap.point.toArray() });
+      preview.style.left = `${(screen.x + from.x + 2) * rect.width / 4}px`;
+      preview.style.top = `${(2 - screen.y - from.y) * rect.height / 4}px`;
+      preview.style.setProperty('--measure-preview-length', `${Math.hypot(dx, dy)}px`);
+      preview.style.setProperty('--measure-preview-angle', `${Math.atan2(dy, dx)}rad`);
+      preview.dataset.value = `${reading.metres.toFixed(3)} m`;
+      preview.hidden = false;
+    };
+    const leaveScene = () => { measurePointer = null; clearFlowHover(); };
     const selectAt = (event: { clientX: number; clientY: number }, contextOnly = false, worldRay?: THREE.Ray) => {
       pickedAnchor = null;
-      const selectable = pickables.filter(isObjectVisible);
+      const selectable = visiblePickables();
       if (!selectable.length) return null;
       const rect = renderer.domElement.getBoundingClientRect();
       const planes = sectionPlanes(sectionRef.current);
       raycaster.firstHitOnly = planes.length === 0;
       if (worldRay) raycaster.ray.copy(worldRay);
-      else { pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1); raycaster.setFromCamera(pointer, camera); }
+      else { pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1); raycaster.setFromCamera(pointer, viewCamera); }
       for (const hit of raycaster.intersectObjects(selectable, false)) {
         if (!sectionContains(planes, hit.point)) continue;
         if (hit.faceIndex == null) continue;
         if (!contextOnly && measurePickRef.current.picking) {
-          const rawPoint = hit.point.toArray() as MeasurePoint;
-          const point = measurePickRef.current.start ? measureEnd(measurePickRef.current.start, rawPoint, measureModeRef.current, new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)) : rawPoint;
+          const measured = worldRay ? hit.point : snapAt(hit, rect, planes).point;
+          const point = measured.toArray() as MeasurePoint;
           const start = measurePickRef.current.start;
           if (!start) { measurePickRef.current.start = point; setMeasureStart(point); }
           else {
-            if (new THREE.Vector3(...start).distanceTo(new THREE.Vector3(...point)) < .0001) { setError('Choisissez un second point différent du premier.'); return null; }
-
-            setMeasures(current => current.length < 20 ? [...current, { id: crypto.randomUUID(), start, end: point, mode: measureModeRef.current }] : current);
+            if (new THREE.Vector3(...start).distanceToSquared(measured) < 1e-8) return null;
+            setMeasures(current => current.length < 20 ? [...current, { id: crypto.randomUUID(), start, end: point }] : current);
             cancelMeasure();
           }
           return null;
@@ -1288,6 +1451,15 @@ export function MepViewer() {
       selectedIndexRef.current = null; setSelectedIndex(null);
       return null;
     };
+    const orbitPivotAt = (event: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
+      raycaster.setFromCamera(pointer, viewCamera);
+      raycaster.firstHitOnly = activeSection.length === 0;
+      const hit = raycaster.intersectObjects(visiblePickables(), false)
+        .find(item => sectionContains(activeSection, item.point));
+      return hit?.point ?? camera.position;
+    };
     const onPointerDown = (event: PointerEvent) => {
       if (followRoute.length) lastFollowInput = performance.now();
       renderer.domElement.focus({ preventScroll: true });
@@ -1296,18 +1468,21 @@ export function MepViewer() {
       suppressContextMenu = false;
       if (pickingSectionRef.current) return;
       const measurePivot = measurePickRef.current.picking && measurePickRef.current.start ? new THREE.Vector3(...measurePickRef.current.start) : null;
-      const pivot = followRoute.length ? controls.target.clone() : measurePickRef.current.picking ? measurePivot : selectedIndexRef.current !== null ? selectedPivot : null;
-      if (!pickingDimensionRef.current && event.button === 0 && (navigationModeRef.current === 'orbit' || measurePivot) && pivot && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-        if (navigationModeRef.current === 'maquette') controls.target.copy(camera.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), Math.max(1, camera.position.distanceTo(pivot)));
-        orbitPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, pivot: pivot.clone() };
-        renderer.domElement.setPointerCapture(event.pointerId);
-        setContextMenu(null); event.preventDefault(); event.stopImmediatePropagation(); return;
+      if (!pickingDimensionRef.current && event.button === 0 && navigationModeRef.current === 'orbit' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        const fixedPivot = followRoute.length ? controls.target : measurePivot ?? (selectedIndexRef.current !== null ? selectedPivot : null);
+        const pivot = fixedPivot ?? (event.pointerType === 'mouse' ? orbitPivotAt(event) : null);
+        if (pivot) {
+          orbitPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, pivot: pivot.clone() };
+          renderer.domElement.setPointerCapture(event.pointerId);
+          setContextMenu(null); event.preventDefault(); event.stopImmediatePropagation(); return;
+        }
       }
       if (event.button === 0) setContextMenu(null);
       if (navigationModeRef.current === 'maquette' && event.button === 0) { looking = true; renderer.domElement.setPointerCapture(event.pointerId); }
     };
     const onPointerMove = (event: PointerEvent) => {
       if (!sceneReady) return;
+      measurePointer = event;
       hoverFlowAt(event);
       if (pointerStart && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) >= 5) pointerStart.dragged = true;
       if (pointerStart && !pointerStart.dragged) { event.stopImmediatePropagation(); return; }
@@ -1340,13 +1515,15 @@ export function MepViewer() {
       const index = selectAt(event, true);
       if (index === null || !pickedAnchor) { setContextMenu(null); return; }
       const rect = renderer.domElement.getBoundingClientRect();
-      setContextMenu({ x: Math.min(event.clientX - rect.left, Math.max(8, rect.width - 236)), y: Math.min(event.clientY - rect.top, Math.max(8, rect.height - 330)), index, ...pickedAnchor });
+      setContextMenu({ x: Math.min(event.clientX - rect.left, Math.max(8, rect.width - 236)), y: Math.min(event.clientY - rect.top, Math.max(8, rect.height - 410)), index, ...pickedAnchor });
     };
     const interactDoor = () => {
-      let nearest: DoorAnimation | null = null; let nearestDistance = 8;
-      doors.forEach(door => { const distance = door.center.distanceTo(camera.position); if (distance < nearestDistance) { nearest = door; nearestDistance = distance; } });
-      if (nearest) (nearest as DoorAnimation).open = !(nearest as DoorAnimation).open;
-      else setError(viewerPackage?.viewer ? 'Aucune porte assez proche.' : 'Republiez cette maquette avec la nouvelle version du plugin pour rendre les portes interactives.');
+      const door = findVisitDoor(doors.values(), camera, pickables);
+      if (door) {
+        toggleVisitDoor(door, camera.position);
+        if (thirdPersonRef.current) visitor.reachForDoor();
+      }
+      else setError(viewerPackage?.viewer ? 'Approchez-vous de la porte et regardez-la pour actionner le battant.' : 'Republiez cette maquette avec la nouvelle version du plugin pour rendre les portes interactives.');
     };
     const gamepad = new MepGamepad();
     const walkGamepad = new MepWalkGamepad();
@@ -1421,9 +1598,9 @@ export function MepViewer() {
       const unitsAtDepth = 2 * depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / (bounds.height * camera.zoom);
       if (!Number.isFinite(unitsAtDepth) || unitsAtDepth <= 0) return;
       const sample = unitsAtDepth * 50;
-      const projected = point.clone().project(camera);
+      const projected = point.clone().project(viewCamera);
       const normal = new THREE.Vector3(...cut.normal);
-      const shifted = point.addScaledVector(normal, sample).project(camera);
+      const shifted = point.addScaledVector(normal, sample).project(viewCamera);
       const dx = (shifted.x - projected.x) * bounds.width / 2;
       const dy = (projected.y - shifted.y) * bounds.height / 2;
       const length = Math.hypot(dx, dy);
@@ -1464,7 +1641,7 @@ export function MepViewer() {
       for (const button of sectionHandles.querySelectorAll<HTMLButtonElement>('[data-section-handle]')) {
         const cut = sectionRef.current.find(item => item.id === button.dataset.sectionHandle);
         if (!cut) continue;
-        projected.copy(handlePoint(cut)).project(camera);
+        projected.copy(handlePoint(cut)).project(viewCamera);
         const dragging = sectionDrag?.button === button;
         const visible = projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
         button.style.visibility = visible || dragging ? 'visible' : 'hidden';
@@ -1522,9 +1699,9 @@ export function MepViewer() {
         event.preventDefault(); event.stopImmediatePropagation();
         if (draggingEdit) return;
         const rect = renderer.domElement.getBoundingClientRect();
-        pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1); raycaster.setFromCamera(pointer, camera);
+        pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1); raycaster.setFromCamera(pointer, viewCamera);
         raycaster.firstHitOnly = activeSection.length === 0;
-        const hit = raycaster.intersectObjects(pickables.filter(isObjectVisible), false).find(item => sectionContains(activeSection, item.point));
+        const hit = raycaster.intersectObjects(visiblePickables(), false).find(item => sectionContains(activeSection, item.point));
         const distance = hit?.distance ?? Math.max(camera.position.distanceTo(controls.target), modelSphere.radius * .1);
         const step = raycaster.ray.direction.clone().multiplyScalar(zoomStep(distance, event.deltaY, event.deltaMode));
         camera.position.add(step);
@@ -1536,8 +1713,8 @@ export function MepViewer() {
       }
       event.preventDefault(); wheelMoveRemaining = THREE.MathUtils.clamp(wheelMoveRemaining - Math.sign(event.deltaY) * 3.2, -12, 12);
     };
-    const onDoubleClick = (event: MouseEvent) => { if (draftRef.current || !sceneReady || measureStateRef.current.open) return; const id = selectAt(event); if (id !== null) { selection.set(pickables.filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), new Set([id])); viewActionsRef.current?.frameSelected(); } };
-    renderer.domElement.addEventListener('pointerleave', clearFlowHover);
+    const onDoubleClick = (event: MouseEvent) => { if (draftRef.current || !sceneReady || measureStateRef.current.open) return; const id = selectAt(event); if (id !== null) { selection.set(visiblePickables().filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), new Set([id])); viewActionsRef.current?.frameSelected(); } };
+    renderer.domElement.addEventListener('pointerleave', leaveScene);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
     renderer.domElement.addEventListener('pointerdown', onPointerDown, true); renderer.domElement.addEventListener('pointermove', onPointerMove, true); renderer.domElement.addEventListener('pointerup', onPointerUp); renderer.domElement.addEventListener('contextmenu', onContextMenu); renderer.domElement.addEventListener('wheel', onWheel, { passive: false, capture: true });
     const labelLayer = markupLabelsRef.current;
@@ -1577,11 +1754,11 @@ export function MepViewer() {
         }
         controls.enabled = navigationModeRef.current === 'orbit'; resetInput(); resize();
       },
-      objects: () => pickables.filter(isObjectVisible),
+      objects: visiblePickables,
       ready: point => !stream || stream.readyAt(point),
       pick: ray => {
         const index = selectAt(centerPoint(), false, ray);
-        selection.set(pickables.filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), new Set(index === null ? [] : [index]));
+        selection.set(visiblePickables().filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), new Set(index === null ? [] : [index]));
         const property = index === null ? null : propertiesByIndex.get(index);
         return property ? `${property.name} · ${property.category || ''} · #${property.elementId}` : 'Aucun objet sélectionné';
       },
@@ -1595,7 +1772,8 @@ export function MepViewer() {
       if (draftOpenRef.current) { pressed.clear(); wheelMoveRemaining = 0; }
       const now = performance.now(); const delta = Math.min((now - previousFrameTime) / 1000, .05); previousFrameTime = now;
       if (vrVisit.active) {
-        stream?.update(now, camera.position); vrVisit.step(delta); selection.sync();
+        visitor.body.visible = false; viewCamera = camera;
+        stream?.update(now, navigationModeRef.current === 'maquette' ? camera.position : controls.target); vrVisit.step(delta); selection.sync();
         for (const visual of flowVisuals) {
           visual.current.time.value = now / 1000;
           visual.current.active.value = THREE.MathUtils.damp(visual.current.active.value, visual.targetActive, 8, delta);
@@ -1603,11 +1781,11 @@ export function MepViewer() {
         }
         camera.getWorldPosition(head.position);
         headTarget.position.copy(head.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 10); headTarget.updateMatrixWorld();
-        renderer.autoClear = false; renderer.clear(); renderer.render(scene, camera);
+        renderer.autoClear = false; renderer.clear(); renderer.render(scene, viewCamera);
         if (flowGroup.visible || valveGroup.visible) {
           renderer.clearDepth();
-          if (buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, camera);
-          renderer.render(overlayScene, camera);
+          if (geometryReady && buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, viewCamera);
+          renderer.render(overlayScene, viewCamera);
         }
         vrVisit.renderOverlay(); return;
       }
@@ -1622,7 +1800,7 @@ export function MepViewer() {
         }
         qualityFrames = 0; qualityStart = now;
       }
-      stream?.update(now, navigationModeRef.current === 'orbit' ? controls.target : camera.position);
+      stream?.update(now);
       // React commits the clicked tool between frames. Return to aiming after
       // selecting a measure, section face, relocation or dimension target.
       if (menuActivationPending) {
@@ -1694,7 +1872,7 @@ export function MepViewer() {
           const point = centerPoint(); const index = selectAt(point, true);
           if (index !== null && pickedAnchor) {
             const rect = renderer.domElement.getBoundingClientRect();
-            setContextMenu({ x: Math.max(8, Math.min(rect.width / 2, rect.width - 236)), y: Math.max(8, Math.min(rect.height / 2, rect.height - 330)), index, ...pickedAnchor });
+            setContextMenu({ x: Math.max(8, Math.min(rect.width / 2, rect.width - 236)), y: Math.max(8, Math.min(rect.height / 2, rect.height - 410)), index, ...pickedAnchor });
             menuMode = true; globalMenuFocus = false; setGamepadMenu(true);
             // Focus after React commits the menu, without creating an uncancelled timer.
           }
@@ -1768,6 +1946,7 @@ export function MepViewer() {
         else { renderer.shadowMap.enabled = shadowsBeforeSection; renderer.shadowMap.needsUpdate = true; }
         sectionWasEnabled = activeSection.length > 0;
       }
+      if (isolatedKeys) isolation.sync(pickables);
       raycaster.firstHitOnly = activeSection.length === 0;
       controls.enableRotate = true;
       controls.enableDamping = !measurePickRef.current.picking;
@@ -1777,7 +1956,7 @@ export function MepViewer() {
         const property = lastSelection === null ? null : propertiesByIndex.get(lastSelection);
         const ids = new Set<number>(lastSelection === null ? [] : [lastSelection]);
         if (property) for (const p of propertiesByIndex.values()) if (p.selectionTargetKey === property.key) ids.add(p.index);
-        selection.set(pickables.filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), ids);
+        selection.set(visiblePickables().filter((m): m is THREE.Mesh => m instanceof THREE.Mesh), ids);
         selectedPivot = lastSelection === null || selection.bounds.isEmpty() ? null : selection.bounds.getCenter(new THREE.Vector3());
         traceSelection();
         lastPulseRequest = flowPulseRequestRef.current;
@@ -1817,12 +1996,15 @@ export function MepViewer() {
           if (movement.lengthSq() > 1) movement.normalize(); const step = movement.multiplyScalar(speed * delta);
           if (webFlightMode) camera.position.add(step);
           else {
+            const obstacles = pickables.filter(isObjectVisible);
+            railCollision.sync(pickables);
             const canMove = (candidateStep: THREE.Vector3) => {
               if (stream && !stream.readyAt(camera.position.clone().add(candidateStep))) return false;
               const distance = candidateStep.length(); if (distance < .000001) return true;
               const direction = candidateStep.clone().normalize();
               const rightOffset = new THREE.Vector3(-direction.z, 0, direction.x).multiplyScalar(.56);
               const foot = camera.position.y - currentEyeHeight;
+              if (blocksWalkAtRail(railCollision.meshes, camera.position, candidateStep, foot, currentEyeHeight, point => sectionContains(activeSection, point))) return false;
               const origins = [
                 new THREE.Vector3(camera.position.x, foot + .3, camera.position.z),
                 new THREE.Vector3(camera.position.x, foot + currentEyeHeight * .52, camera.position.z),
@@ -1831,7 +2013,8 @@ export function MepViewer() {
               return origins.every((origin) => [-1, 0, 1].every((side) => {
                 collisionRaycaster.set(origin.clone().addScaledVector(rightOffset, side), direction);
                 collisionRaycaster.near = 0; collisionRaycaster.far = distance + .2;
-                return collisionRaycaster.intersectObjects(pickables, false).length === 0;
+                collisionRaycaster.firstHitOnly = activeSection.length === 0;
+                return !collisionRaycaster.intersectObjects(obstacles, false).some(visibleSupport);
               }));
             };
             const horizontalStep = new THREE.Vector3(step.x, 0, step.z);
@@ -1850,19 +2033,39 @@ export function MepViewer() {
         if (webFlightMode) playerFootY = camera.position.y - currentEyeHeight;
         else {
           const crouching = padCrouch || pressed.has('ControlLeft') || pressed.has('ControlRight'); const targetEyeHeight = crouching ? 2.72 : 5.28; currentEyeHeight = THREE.MathUtils.damp(currentEyeHeight, targetEyeHeight, 10, delta);
+          const previousFootY = playerFootY;
           if (!grounded) { verticalVelocity -= 28 * delta; playerFootY += verticalVelocity * delta; }
-          collisionRaycaster.set(new THREE.Vector3(camera.position.x, playerFootY + .86, camera.position.z), new THREE.Vector3(0, -1, 0));
-          collisionRaycaster.near = 0; collisionRaycaster.far = 3.26;
-          const ground = collisionRaycaster.intersectObjects(pickables, false).find(isWalkableHit);
-          if (ground && verticalVelocity <= 0 && playerFootY <= ground.point.y + .12) { playerFootY = ground.point.y + .04; verticalVelocity = 0; grounded = true; }
-          else grounded = false;
-          if (grounded && ground) {
-            lastSafeFoot.set(camera.position.x, playerFootY, camera.position.z); unsupportedSince = null;
-          } else {
-            unsupportedSince ??= now;
-            if (playerFootY < lastSafeFoot.y - 12 || now - unsupportedSince > 2500) {
-              camera.position.copy(lastSafeFoot); playerFootY = lastSafeFoot.y;
-              verticalVelocity = 0; grounded = false; unsupportedSince = null; wheelMoveRemaining = 0;
+          const supports = pickables.filter(isObjectVisible);
+          // Sweep the entire falling step so thin objects can stop even a fast fall.
+          const probeTop = Math.max(previousFootY, playerFootY) + .86;
+          supportRay.ray.origin.set(camera.position.x, probeTop, camera.position.z);
+          supportRay.far = probeTop - playerFootY + .12;
+          supportRay.firstHitOnly = false;
+          const realSupportY = verticalVelocity <= 0 ? findSupportFootY(supportRay, supports, visibleSupport) : null;
+          const withinModel = camera.position.x >= sectionBounds.min.x - currentEyeHeight * 2 && camera.position.x <= sectionBounds.max.x + currentEyeHeight * 2
+            && camera.position.z >= sectionBounds.min.z - currentEyeHeight * 2 && camera.position.z <= sectionBounds.max.z + currentEyeHeight * 2;
+          const floor = virtualFloorY !== null && withinModel && verticalVelocity <= 0 && playerFootY <= virtualFloorY + .12 && virtualFloorY <= probeTop
+            ? virtualFloorY : null;
+          const supportY = floor === null ? realSupportY : Math.max(floor, realSupportY ?? floor);
+          grounded = supportY !== null;
+          if (supportY !== null) {
+            playerFootY = supportY;
+            verticalVelocity = 0;
+            lastSafeFoot.set(camera.position.x, playerFootY, camera.position.z);
+          } else if (playerFootY < sectionBounds.min.y - .12) {
+            playerFootY = sectionBounds.min.y - .13;
+            verticalVelocity = 0;
+            const respawn = findRespawnFoot(lastSafeFoot, sectionBounds, supports, visibleSupport);
+            if (respawn) {
+              camera.position.copy(respawn);
+              playerFootY = respawn.y;
+              lastSafeFoot.copy(respawn);
+              grounded = true;
+              wheelMoveRemaining = 0;
+            } else if (!stream?.loading) {
+              camera.position.set(modelSphere.center.x, sectionBounds.max.y + currentEyeHeight, modelSphere.center.z);
+              playerFootY = sectionBounds.max.y;
+              setFlight(true);
             }
           }
           camera.position.y = playerFootY + currentEyeHeight;
@@ -2018,15 +2221,17 @@ export function MepViewer() {
         }
       }
       if (flowGroup.visible && ++presentationFrame % 8 === 0) applyFlowPresentation();
-      doors.forEach((door) => {
-        const target = door.open ? Math.PI * .51 : 0; door.angle = THREE.MathUtils.damp(door.angle, target, 8, delta); door.meshes.forEach((mesh) => { mesh.rotation.y = door.angle; });
-      });
+      doors.forEach(door => advanceVisitDoor(door, delta));
       if (realisticLightingRef.current) {
         const look = new THREE.Vector3(); camera.getWorldDirection(look);
         head.position.copy(camera.position); headTarget.position.copy(camera.position).addScaledVector(look, 10); headTarget.updateMatrixWorld();
       }
       applyFlowFocus(flowGroup.visible);
       buildingVisibility?.sync();
+      if (sceneReady && thirdPersonRef.current && navigationModeRef.current === 'maquette' && !followRoute.length) {
+        viewCamera = visitor.update(camera, playerFootY, pickables, grounded && !webFlightMode);
+      } else { visitor.body.visible = false; viewCamera = camera; }
+      gizmo.camera = viewCamera;
       const refreshVisibility = now - lastLabelVisibility >= 100;
       if (refreshVisibility) lastLabelVisibility = now;
       for (const label of Array.from(markupLabelsRef.current?.children || [])) {
@@ -2035,16 +2240,17 @@ export function MepViewer() {
         if (!mark) continue;
         const dimension = mark.dimensions?.find(item => item.id === element.dataset.dimension);
         const labelPoint = dimension ? dimensionFoot(mark, dimension).lerp(new THREE.Vector3(...mark.position), .5) : new THREE.Vector3(...mark.position);
-        const projected = labelPoint.clone().project(camera);
-        const visible = sectionContains(activeSection, labelPoint) && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
+        const projected = labelPoint.clone().project(viewCamera);
+        const visible = (!isolatedKeys || isolatedKeys.has(mark.elementKey)) && sectionContains(activeSection, labelPoint) && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
         if (visible && refreshVisibility) {
-          const hidden = buildingVisibility?.obscured(camera.position, new THREE.Vector3(...mark.position), activeSection);
+          const hidden = !isolatedKeys && buildingVisibility?.obscured(viewCamera.position, new THREE.Vector3(...mark.position), activeSection);
           element.style.opacity = hidden && !mark.needsReview ? '0.2' : '1';
         }
         element.style.display = visible ? '' : 'none';
         element.style.left = `${(projected.x + 1) * mount.clientWidth / 2}px`;
         element.style.top = `${(1 - projected.y) * mount.clientHeight / 2}px`;
       }
+      updateSnapMarker(now);
       const measureState = measureStateRef.current;
       if (measureState !== lastMeasureState) {
         disposeMarkups(measureGroup); lastMeasureState = measureState;
@@ -2058,20 +2264,23 @@ export function MepViewer() {
       }
       for (const label of Array.from(measureLabelsRef.current?.children || [])) {
         const element = label as HTMLElement;
+        if (element === measureSnapRef.current || element === measurePreviewRef.current) continue;
         const measure = measureState.measures.find(item => item.id === element.dataset.measure);
-        const horizontal = measure ? horizontalDimension(measure) : null;
-        const position = measure ? (measure.mode === 'horizontal' ? horizontal!.from.lerp(horizontal!.to, .5) : new THREE.Vector3(...measure.start).lerp(new THREE.Vector3(...measure.end), .5)) : measureState.start ? new THREE.Vector3(...measureState.start) : null;
+        const position = measure ? new THREE.Vector3(...measure.start).lerp(new THREE.Vector3(...measure.end), .5) : measureState.start ? new THREE.Vector3(...measureState.start) : null;
         if (!position) { element.style.display = 'none'; continue; }
-        const projected = position.clone().project(camera);
+        const projected = position.clone().project(viewCamera);
         const visible = measureState.open && sectionContains(activeSection, position) && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
         element.style.display = visible ? '' : 'none';
         element.style.left = Math.max(0, Math.min((projected.x + 1) * mount.clientWidth / 2, mount.clientWidth - element.offsetWidth - 12)) + 'px';
         element.style.top = Math.max(element.offsetHeight + 4, (1 - projected.y) * mount.clientHeight / 2) + 'px';
       }
       positionSectionHandles();
-      sectionOutline.update(pickables, activeSection, now);
-      renderer.autoClear = false; renderer.clear(); renderer.render(scene, camera);
-      renderSectionOutline(camera);
+      sectionOutline.update(isolatedKeys ? isolation.meshes : pickables, activeSection, now);
+      renderer.autoClear = false;
+      renderer.clear();
+      if (isolatedKeys) renderWithout(modelRoots, () => renderer.render(scene, viewCamera));
+      else renderer.render(scene, viewCamera);
+      renderSectionOutline(viewCamera);
       if (sceneReady && now - lastRoomCheck >= 200) {
         lastRoomCheck = now;
         const walking = navigationModeRef.current === 'maquette' && !webFlightMode;
@@ -2084,18 +2293,24 @@ export function MepViewer() {
       }
       if (sceneReady && navigationModeRef.current === 'maquette' && miniMapVisibleRef.current && miniMapRef.current) {
         miniMap.draw(miniMapRef.current, camera, pickables, now,
-          currentRoom ? currentRoom.room.baseElevation + 4 : camera.position.y, currentRoom?.room);
+          currentRoom ? currentRoom.room.baseElevation + 4 : camera.position.y, currentRoom?.room,
+          !webFlightMode && grounded && !activeSection.length && !stream?.loading ? playerFootY : undefined);
       }
       if (flowGroup.visible || valveGroup.visible) {
         renderer.clearDepth();
-        if (buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, camera);
-        renderer.render(overlayScene, camera);
+        if (isolatedKeys) {
+          const outside = [...flowGroup.children, ...valveGroup.children].filter(object => !isolatedKeys?.has(object.userData.isolationKey));
+          renderWithout(outside, () => renderer.render(overlayScene, viewCamera));
+        } else {
+          if (geometryReady && buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, viewCamera);
+          renderer.render(overlayScene, viewCamera);
+        }
       }
       if (!openingReleased) { openingReleased = true; setOpening(false); }
     };
     renderer.setAnimationLoop(animate);
     return () => {
-      disposed = true; renderer.setAnimationLoop(null); vrVisit.dispose();
+      disposed = true; renderer.setAnimationLoop(null); vrVisit.dispose(); visitor.dispose();
       if (vrVisitRef.current === vrVisit) vrVisitRef.current = null;
       preparation?.dispose();
       stream?.dispose(); streamRef.current = null; updateCutoutsRef.current = null; window.clearTimeout(geometryTimer);
@@ -2108,12 +2323,12 @@ export function MepViewer() {
       sectionHandles?.removeEventListener('pointerup', finishSectionDrag);
       sectionHandles?.removeEventListener('pointercancel', finishSectionDrag);
       sectionHandles?.removeEventListener('lostpointercapture', finishSectionDrag);
-      sectionOutline.dispose();
+      sectionOutline.dispose(); isolation.clear(); railCollision.clear();
       gizmo.dispose(); disposeMarkups(editRoot); selection.dispose(); renderer.domElement.removeEventListener('dblclick', onDoubleClick);
 
       disposed = true; observer.disconnect();
       hoveredSystemKeyRef.current = null;
-      renderer.domElement.removeEventListener('pointerleave', clearFlowHover);
+      renderer.domElement.removeEventListener('pointerleave', leaveScene);
       if (statsTimer !== null) window.clearTimeout(statsTimer);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown, true); renderer.domElement.removeEventListener('pointermove', onPointerMove, true); renderer.domElement.removeEventListener('pointerup', onPointerUp); renderer.domElement.removeEventListener('contextmenu', onContextMenu); renderer.domElement.removeEventListener('wheel', onWheel, true);
       labelLayer?.removeEventListener('wheel', onWheel, true);
@@ -2145,7 +2360,7 @@ export function MepViewer() {
         if (renderable.material) (Array.isArray(renderable.material) ? renderable.material : [renderable.material]).forEach((material) => material.dispose());
       });
     };
-  }, [viewerPackage, progressive, propertiesByIndex, propertiesByKey, applyFlowFocus, resolved, changeNavigationMode]);
+  }, [viewerPackage, propertiesByIndex, propertiesByKey, applyFlowFocus, resolved, changeNavigationMode]);
 
   useEffect(() => {
     viewActionsRef.current?.updateMepState(graph, hiddenSystems);
@@ -2229,8 +2444,34 @@ export function MepViewer() {
   };
   const openLots = () => { setLotsOpen(true); setMarkupListOpen(false); setSectionOpen(false); setPickingSection(false); setPickingDimension(false); cancelMeasure(); setMeasureOpen(false); };
   const startMeasure = () => { setPickingDimension(false); setPickingSection(false); setActiveMarkup(null); setContextMenu(null); setRelocating(null); measurePickRef.current = { picking: true, start: null }; setMeasureStart(null); setPickingMeasure(true); };
+  const openMeasure = () => {
+    setMeasureOpen(true); setSectionOpen(false); setLotsOpen(false); setMarkupListOpen(false);
+    viewActionsRef.current?.stopFollowing();
+    startMeasure();
+  };
   const contextProperty = contextMenu ? propertiesByIndex.get(contextMenu.index) || null : null;
   const contextMepElement = contextProperty && graph ? graph.elements.find((element) => element.key === contextProperty.key) || null : null;
+  const isolateContext = (systemKey?: string) => {
+    if (!contextProperty) return;
+    const keys = new Set(systemKey
+      ? graph?.elements.filter(element => element.systemKey === systemKey).map(element => element.key)
+      : [contextProperty.key]);
+    if (!keys.size) return;
+    const indices = new Set<number>();
+    for (const property of propertiesByIndex.values()) {
+      if (keys.has(property.key) || (property.selectionTargetKey && keys.has(property.selectionTargetKey))) indices.add(property.index);
+    }
+    const label = systemKey ? graph?.systems.find(system => system.key === systemKey)?.name || 'Réseau' : contextProperty.name;
+    if (viewActionsRef.current?.setIsolation(indices, keys)) {
+      setIsolated({ label, keys });
+      setActiveMarkup(null);
+      setContextMenu(null);
+    } else setIsolated(null);
+  };
+  const clearIsolation = () => {
+    viewActionsRef.current?.setIsolation(new Set(), new Set());
+    setIsolated(null); setContextMenu(null);
+  };
   const contextValve = contextMepElement && graph ? graph.valves.find((valve) => valve.elementKey === contextMepElement.key && valve.isEnabledAsValve) || null : null;
   const contextSource = contextMepElement && graph ? graph.sources.find((source) => source.elementKey === contextMepElement.key && source.isActive) || null : null;
   const contextSourceKind = contextSource && (contextSource.boundaryKind === 1 || String(contextSource.boundaryKind).toLowerCase() === 'outlet') ? 'outlet' : contextSource ? 'inlet' : null;
@@ -2288,7 +2529,7 @@ export function MepViewer() {
         </form>}
       </section>}
     <header className="topbar"><div className="brand-mark"><Waves size={19}/><span>BIMaestro</span><b>Maquette 3D</b></div><div className="model-title"><span>{resolved?.publication.name || 'Démonstration · Local technique'}</span><Badge variant="outline">Révision {resolved?.publication.revision || 'démo'}</Badge></div><div className={`access-badge ${isEditor ? 'editor' : 'reader'}`}>{isEditor ? <Pencil size={15}/> : <LockKeyhole size={15}/>}<span><small>MODE DU LIEN</small>{isEditor ? 'ÉDITION COLLABORATIVE' : 'CONSULTATION · LECTURE SEULE'}</span></div></header>
-    <section className="viewport">{sectionOpen && <SectionControls gamepad={inputDevice === 'gamepad'} gamepadMode={navigationMode} value={section} onChange={setSection} selected={selectedSection} onSelect={setSelectedSection} picking={pickingSection} onPick={value => { cancelMeasure(); setPickingDimension(false); setPickingSection(value); }} extent={sectionExtent}/>}<div ref={mountRef} className="three-mount">
+    <section className="viewport">{sectionOpen && <SectionControls gamepad={inputDevice === 'gamepad'} gamepadMode={navigationMode} value={section} onChange={setSection} selected={selectedSection} onSelect={setSelectedSection} picking={pickingSection} onPick={value => { cancelMeasure(); setPickingDimension(false); setPickingSection(value); }} onClose={() => { setSectionOpen(false); setPickingSection(false); }} extent={sectionExtent}/>}<div ref={mountRef} className="three-mount">
       <div ref={sectionHandlesRef} className="section-handles" hidden={pickingSection || opening || vrActive || !!draftMarkup || !!relocating || measureOpen}>
         {section.filter(cut => cut.enabled).map(cut => <button key={cut.id} type="button" className="section-handle"
           data-section-handle={cut.id} aria-label={cut.name + ' · Déplacer le plan'} aria-pressed={cut.id === selectedSection}
@@ -2296,12 +2537,12 @@ export function MepViewer() {
           <Scissors size={19} aria-hidden="true"/>
         </button>)}
       </div>
-    </div><div className="view-toolbar" aria-label="Outils de la maquette"><VrEntry active={vrActive} disabled={opening || !!draftMarkup || !!relocating || saving} enter={async () => { await vrVisitRef.current?.enter(); }} exit={async () => { await vrVisitRef.current?.exit(); }}/><Button size="sm" variant="secondary" onClick={() => viewActionsRef.current?.isometric()}><Box/> Isométrique</Button><Button size="sm" variant="secondary" aria-expanded={sectionOpen} onClick={() => { setLotsOpen(false); setMarkupListOpen(false); setMeasureOpen(false); cancelMeasure(); setPickingDimension(false); setSectionOpen(value => !value); if (!sectionOpen && section.length === 0) setPickingSection(true); else setPickingSection(false); }}><Scissors/> Coupe{section.length ? ' · ' + section.length : ''}</Button><Button size="sm" variant="secondary" disabled={!!draftMarkup} aria-expanded={measureOpen} onClick={() => { setMeasureOpen(value => !value); setSectionOpen(false); setPickingSection(false); setLotsOpen(false); setMarkupListOpen(false); if (!measureOpen) startMeasure(); else cancelMeasure(); }}><ArrowLeftRight/> Mesurer</Button><Button size="sm" variant="secondary" onClick={() => { setMarkupListOpen(v => !v); setLotsOpen(false); setSectionOpen(false); setPickingSection(false); setMeasureOpen(false); cancelMeasure(); }}><MessageSquare/> Annotation et Résa ({allMarkups.length}){reviewCount > 0 ? ` · ⚠ ${reviewCount} à vérifier` : ''}</Button></div><div className={`viewer-left-column${navigationMode === 'maquette' ? ' with-mini-map' : ''}`}>{navigationMode === 'maquette' && <div className="viewer-mini-map-tools">
+    </div><div className="view-toolbar" aria-label="Outils de la maquette"><VrEntry active={vrActive} disabled={opening || !!draftMarkup || !!relocating || saving} enter={async () => { await vrVisitRef.current?.enter(); }} exit={async () => { await vrVisitRef.current?.exit(); }}/><Button size="sm" variant="secondary" onClick={() => viewActionsRef.current?.isometric()}><Box/> Isométrique</Button><Button size="sm" variant="secondary" aria-expanded={sectionOpen} onClick={() => { setLotsOpen(false); setMarkupListOpen(false); setMeasureOpen(false); cancelMeasure(); setPickingDimension(false); setSectionOpen(value => !value); if (!sectionOpen && section.length === 0) setPickingSection(true); else setPickingSection(false); }}><Scissors/> Coupe{section.length ? ' · ' + section.length : ''}</Button><Button size="sm" variant="secondary" disabled={!!draftMarkup} aria-expanded={measureOpen} onClick={() => { if (!measureOpen) openMeasure(); else { setMeasureOpen(false); cancelMeasure(); } }}><ArrowLeftRight/> Mesurer</Button><Button size="sm" variant="secondary" onClick={() => { setMarkupListOpen(v => !v); setLotsOpen(false); setSectionOpen(false); setPickingSection(false); setMeasureOpen(false); cancelMeasure(); }}><MessageSquare/> Annotation et Résa ({allMarkups.length}){reviewCount > 0 ? ` · ⚠ ${reviewCount} à vérifier` : ''}</Button></div><div className={`viewer-left-column${navigationMode === 'maquette' ? ' with-mini-map' : ''}`}>{navigationMode === 'maquette' && <div className="viewer-mini-map-tools">
       {!miniMapVisible && <button className="viewer-map-show" aria-controls="viewer-mini-map" onClick={() => setMiniMapVisible(true)} title={inputDevice === 'gamepad' ? 'Afficher la mini-carte (croix ↑)' : 'Afficher la mini-carte (M)'}>Mini-carte <kbd>{inputDevice === 'gamepad' ? '↑' : 'M'}</kbd></button>}
       <div id="viewer-mini-map" className="viewer-mini-map" hidden={!miniMapVisible}><header><strong title={roomLocation ? `${roomLocation.room.levelName} · ${roomLocation.room.number}` : undefined}>{roomLocation?.room.name || 'Plan local'}</strong><button onClick={() => setMiniMapVisible(false)} aria-label="Fermer la mini-carte" title={inputDevice === 'gamepad' ? 'Fermer la mini-carte (croix ↑)' : 'Fermer la mini-carte (M)'}>×</button></header><canvas ref={miniMapRef} width={280} height={280} aria-label="Plan local de 30 mètres, position et direction de la caméra"/></div>
-      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div><div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de déplacement vertical"><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}>Faire une coupe</button>{isEditor && <><button onClick={() => beginMarkup('note')}>Annoter ici</button><button onClick={() => beginMarkup('reservation')}>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => setContextMenu(null)}>Fermer</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
+      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div><div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de visite"><button aria-label="Vue à la troisième personne" aria-pressed={thirdPerson} className={thirdPerson ? 'active' : ''} title="Suivre le personnage à la troisième personne" onClick={() => { thirdPersonRef.current = !thirdPersonRef.current; setThirdPerson(thirdPersonRef.current); mountRef.current?.querySelector('canvas')?.focus({ preventScroll: true }); }}><PersonStanding/><span>Personnage</span></button><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}><Scissors size={16} aria-hidden="true"/>Faire une coupe</button><button disabled={!!draftMarkup} onClick={openMeasure}><ArrowLeftRight size={16} aria-hidden="true"/>Mesurer</button><button onClick={() => isolateContext()}><Scan size={16} aria-hidden="true"/>Isoler l’objet</button>{contextMepElement?.systemKey && <button onClick={() => isolateContext(contextMepElement.systemKey)}><Network size={16} aria-hidden="true"/>Isoler le réseau</button>}{isEditor && <><button onClick={() => beginMarkup('note')}><MessageSquare size={16} aria-hidden="true"/>Annoter ici</button><button onClick={() => beginMarkup('reservation')}><SquareDashed size={16} aria-hidden="true"/>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}><CircleGauge size={16} aria-hidden="true"/>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}><LogIn size={16} aria-hidden="true"/>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}><LogOut size={16} aria-hidden="true"/>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}><Trash2 size={16} aria-hidden="true"/>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => { viewActionsRef.current?.teleport(contextMenu); setContextMenu(null); }}><MapPin size={16} aria-hidden="true"/>Téléporter ici</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
     {markupListOpen && <aside className="markup-list" aria-label="Annotations et réservations"><strong>Annotations et réservations</strong><h2 className="export-heading">Exporter les réservations</h2>{viewerPackage && !viewerPackage.manifest.sharedCoordinates && <p role="status">Pour exporter un IFC en coordonnées partagées, republiez cette maquette depuis Revit avec le plugin corrigé.</p>}<label className="export-lot">Lots à exporter<select value={exportLot} onChange={event => setExportLot(event.target.value)}><option value="">Tous les lots</option>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(true)}>{exporting ? 'Export en cours…' : 'Exporter IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(false)}>Exporter vers Revit</Button></div><p>IFC : coordonnées partagées du site actif Revit. Export vers Revit : repère interne. Les points à vérifier sont exclus. Le choix des lots à exporter est indépendant des lots masqués.</p><h2 className="export-heading">Exporter les annotations</h2><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview)} onClick={() => exportReservations(true, true)}>{exporting ? 'Export en cours…' : 'Exporter annotations IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview) || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf()}>{exporting ? 'Export en cours…' : 'Exporter annotations BCF'}</Button></div><p>Les annotations confirmées sont exportées en coordonnées partagées, avec leur texte et leur élément associé. Cet export est indépendant du filtre par lot des réservations.</p><Button size="sm" variant="ghost" onClick={() => setMarkupListOpen(false)}>Fermer</Button>{!allMarkups.length && <p>Aucune annotation enregistrée.</p>}{listedMarkups.map(mark => <button className="markup-list-item" style={{ color: lotDetails(reservationLot(mark), lotSettings).color, borderLeftColor: lotDetails(reservationLot(mark), lotSettings).color }} key={mark.id} onClick={() => { setActiveMarkup(mark.id); setMarkupListOpen(false); if (mark.needsReview) viewActionsRef.current?.frameMarkup(mark); }}><b>{(mark.kind === 'note' ? 'A.' : 'R.') + ' ' + lotDetails(reservationLot(mark), lotSettings).name} · {mark.elementName}</b><span>{mark.needsReview ? `⚠ À vérifier · ${mark.text || reservationLabel(mark)}` : mark.text || reservationLabel(mark)}</span></button>)}</aside>}
-    <div className="viewer-context-bar" aria-label="Contexte de la maquette">{navigationMode === 'maquette' && landingUnavailable && <span role="status">Aucun sol sous vous. Survolez une surface pour quitter le vol.</span>}{roomLocation && <span className="room-location" title={roomLocation.approximate ? 'Repérage par emprise et niveau, au-dessus de la hauteur déclarée Revit' : 'Pièce ou espace MEP exporté depuis Revit'}>{roomLocation.room.name}<small>{roomLocation.room.levelName}{roomLocation.approximate ? ' · ≈' : ''}</small></span>}<details className="context-lot"><summary aria-label="Choisir le lot actif"><i className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><span>{lots.find(lot => lot.id === currentLot)?.name || currentLot}</span><ChevronRight size={13}/></summary><div className="reservation-lot-toolbar"><label>Lot actif <select aria-label="Lot actif" value={currentLot} onChange={event => { setCurrentLot(event.target.value); setActiveMarkup(null); }}>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><span className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><label><input type="checkbox" checked={onlyCurrentLot} onChange={event => { setOnlyCurrentLot(event.target.checked); setActiveMarkup(null); }}/> Masquer les autres lots</label><button aria-expanded={lotsOpen} onClick={() => lotsOpen ? setLotsOpen(false) : openLots()}>Lots</button></div></details><details className="navigation-help"><summary aria-label="Aide de navigation">?</summary><div className={`view-hint${inputDevice === 'gamepad' ? ' gamepad-hint' : ''}`}>{inputDevice === 'gamepad' ? <>
+    <div className="viewer-context-bar" aria-label="Contexte de la maquette">{isolated && <button className="isolation-reset" title={isolated.label} onClick={clearIsolation}><Eye size={16} aria-hidden="true"/> Tout réafficher</button>}{roomLocation && <span className="room-location" title={roomLocation.approximate ? 'Repérage par emprise et niveau, au-dessus de la hauteur déclarée Revit' : 'Pièce ou espace MEP exporté depuis Revit'}>{roomLocation.room.name}<small>{roomLocation.room.levelName}{roomLocation.approximate ? ' · ≈' : ''}</small></span>}<details className="context-lot"><summary aria-label="Choisir le lot actif"><i className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><span>{lots.find(lot => lot.id === currentLot)?.name || currentLot}</span><ChevronRight size={13}/></summary><div className="reservation-lot-toolbar"><label>Lot actif <select aria-label="Lot actif" value={currentLot} onChange={event => { setCurrentLot(event.target.value); setActiveMarkup(null); }}>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><span className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><label><input type="checkbox" checked={onlyCurrentLot} onChange={event => { setOnlyCurrentLot(event.target.checked); setActiveMarkup(null); }}/> Masquer les autres lots</label><button aria-expanded={lotsOpen} onClick={() => lotsOpen ? setLotsOpen(false) : openLots()}>Lots</button></div></details><details className="navigation-help"><summary aria-label="Aide de navigation">?</summary><div className={`view-hint${inputDevice === 'gamepad' ? ' gamepad-hint' : ''}`}>{inputDevice === 'gamepad' ? <>
       {gamepadMenu ? <><kbd>↑ ↓</kbd> Parcourir les champs · <kbd>← →</kbd> Régler · <kbd>LB</kbd> ×10 · <kbd className="xbox-a">A</kbd> Ouvrir / valider · <kbd>View ⧉</kbd> Tous les panneaux · <kbd className="xbox-b">B</kbd> Retour</> : draftMarkup && !pickingDimension ? <>
         <kbd>LS</kbd> {editMode === 'translate' ? 'Déplacer sur la face' : 'Largeur / hauteur'} · <kbd>↑ ↓ ← →</kbd> Ajuster de 1 cm · <kbd>LT</kbd> Précision (1 mm) · <kbd>RS</kbd> Tourner la vue · {draftMarkup.kind === 'reservation' && <><kbd>X</kbd> Déplacer / redimensionner · </>}<kbd>Menu ☰</kbd> Champs et enregistrement
       </> : <>
@@ -2321,10 +2562,14 @@ export function MepViewer() {
 </div>
     {followEnd && <div className="flow-end-result" role="status"><strong>{followEnd.title}</strong><p>{followEnd.description}</p><small>{graph?.elements.find(element => element.key === followEnd.elementKey)?.name || followEnd.elementKey}</small><div><button disabled={!propertiesByKey.has(followEnd.elementKey)} onClick={() => { const property = propertiesByKey.get(followEnd.elementKey); if (property) { setSelectedIndex(property.index); setPanelCollapsed(false); } }}>Voir l’élément</button><button onClick={() => setFollowEnd(null)}>Fermer</button></div></div>}
     {lotsOpen && <ReservationLotsPanel lots={lots} editable={isEditor} onSave={persistLot} onClose={() => setLotsOpen(false)} onSaved={(id, created) => { if (!created) return; setCurrentLot(id); setDraftMarkup(current => current?.kind === 'reservation' ? { ...current, lot: id } : current); }}/>}
-    {measureOpen && <MeasureControls gamepad={inputDevice === 'gamepad'} gamepadMode={navigationMode} mode={measureMode} onMode={mode => { setMeasureMode(mode); measureModeRef.current = mode; startMeasure(); }} measures={measures} picking={pickingMeasure} hasStart={!!measureStart} onStart={startMeasure} onCancel={cancelMeasure} onRemove={id => setMeasures(current => current.filter(item => item.id !== id))} onClear={() => { setMeasures([]); cancelMeasure(); }} onClose={() => { setMeasureOpen(false); cancelMeasure(); }}/> }
-    <div ref={measureLabelsRef} className="markup-labels measure-labels">{measureOpen && measures.map((measure, index) => { const values = measureDistances(measure.start, measure.end); return <span key={measure.id} data-measure={measure.id} data-dimension="horizontal" className="measure-label"><b>Mesure {index + 1}</b><span>Directe {values.direct.toFixed(3)} m</span><span>Horiz. {values.horizontal.toFixed(3)} m · Vert. {values.vertical.toFixed(3)} m</span></span>; })}{measureOpen && measureStart && <span className="measure-label">Point A</span>}</div>
+    {measureOpen && <MeasureControls gamepad={inputDevice === 'gamepad'} gamepadMode={navigationMode} measures={measures} picking={pickingMeasure} hasStart={!!measureStart} onStart={startMeasure} onCancel={cancelMeasure} onRemove={id => setMeasures(current => current.filter(item => item.id !== id))} onClear={() => { setMeasures([]); cancelMeasure(); }} onClose={() => { setMeasureOpen(false); cancelMeasure(); }}/> }
+    <div ref={measureLabelsRef} className="markup-labels measure-labels">{measureOpen && <><span ref={measurePreviewRef} className="measure-preview" aria-hidden="true" hidden/><span ref={measureSnapRef} className="measure-snap" aria-hidden="true" hidden/></>}{measureOpen && measures.map(measure => <span key={measure.id} data-measure={measure.id} className="measure-label">{measureReadings(measure).map(({ label, metres }) => <span key={label}>{label} {metres.toFixed(3)} m</span>)}</span>)}{measureOpen && measureStart && <span className="measure-label">Point A</span>}</div>
     {connectedPad && <div className="gamepad-status" role="status" title={connectedPad}>Manette connectée{inputDevice === 'keyboard' ? ' · Appuyez sur une touche de la manette' : gamepadMenu ? ' · Menu : croix pour naviguer, A pour valider, B pour revenir' : ' · Xbox'}</div>}
     {inputDevice === 'gamepad' && !gamepadMenu && <div className="gamepad-reticle" aria-hidden="true"/>}
+    {!opening && viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length && <div className="model-stream-progress">
+      <span>Chargement des zones <b>{loadedZones} / {viewerPackage.manifest.tiles.length}</b></span>
+      <progress aria-label="Zones de la maquette chargées" value={loadedZones} max={viewerPackage.manifest.tiles.length}/>
+    </div>}
     {loading && <div className="viewer-message"><LoaderCircle className="spin"/>Ouverture du partage…</div>}{error && <button className="viewer-message error" onClick={() => setError(null)}>{error}<small>Cliquer pour fermer</small></button>}</section>
     <aside className={`mep-panel ${panelCollapsed ? 'panel-collapsed' : ''} ${selectedProperty ? 'inspection-panel' : ''}`}>
       <button className="panel-minimize" title={panelCollapsed ? 'Développer le panneau MEP' : 'Réduire le panneau MEP'} aria-label={panelCollapsed ? 'Développer le panneau MEP' : 'Réduire le panneau MEP'} aria-expanded={!panelCollapsed} onClick={() => setPanelCollapsed(value => !value)}>{panelCollapsed ? <PanelLeft size={19} aria-hidden="true"/> : <PanelRight size={19} aria-hidden="true"/>}</button>
@@ -2366,12 +2611,12 @@ export function MepViewer() {
         <p className="selection-instruction">{inputDevice === 'gamepad' ? `Vise un objet au centre de l’écran puis appuie sur ${navigationMode === 'maquette' ? 'RT' : 'A'} pour ouvrir sa fiche.` : 'Pointe un objet puis effectue un clic gauche pour ouvrir sa fiche complète.'}</p>
       </>}
     </aside>
-    <footer className="statusbar"><output>{calculating ? "Recalcul des flux…" : calculationError || "Flux indicatifs · aucun débit ni pression calculés"}</output>{cutting && <output>Découpe en cours… vous pouvez continuer à naviguer</output>}<div><Waves size={14}/><span>Fluides</span><b className={flowsVisible ? '' : 'off'}>{flowsVisible ? 'ACTIFS' : 'ARRÊTÉS'}</b></div><div>{flightMode && navigationMode === 'maquette' ? <Plane size={14}/> : <Footprints size={14}/>}<span>MODE</span><b>{navigationMode === 'orbit' ? 'NAVIGATION WEB' : flightMode ? 'VOL LIBRE' : 'MARCHE'}</b></div><div><Users size={14}/><span>{viewerPackage?.manifest.tiles ? progressive ? loadedZones + ' zones détaillées en mémoire' : loadedZones + ' / ' + viewerPackage.manifest.tiles.length + ' zones chargées' : resolved ? 'Scénario synchronisé' : 'Aperçu local'}</span><i/></div></footer>
+    <footer className="statusbar"><output>{calculating ? "Recalcul des flux…" : calculationError || "Flux indicatifs · aucun débit ni pression calculés"}</output>{cutting && <output>Découpe en cours… vous pouvez continuer à naviguer</output>}<div><Waves size={14}/><span>Fluides</span><b className={flowsVisible ? '' : 'off'}>{flowsVisible ? 'ACTIFS' : 'ARRÊTÉS'}</b></div><div>{flightMode && navigationMode === 'maquette' ? <Plane size={14}/> : <Footprints size={14}/>}<span>MODE</span><b>{navigationMode === 'orbit' ? 'NAVIGATION WEB' : flightMode ? 'VOL LIBRE' : 'MARCHE'}</b></div><div><Users size={14}/><span>{viewerPackage?.manifest.tiles ? loadedZones + ' / ' + viewerPackage.manifest.tiles.length + ' zones chargées' : resolved ? 'Scénario synchronisé' : 'Aperçu local'}</span><i/></div></footer>
   </main>{opening && <div className="model-opening" aria-live="polite" aria-busy="true">
     <div className="model-opening-card"><LoaderCircle className="spin" aria-hidden="true"/>
-      <h1>{loading ? 'Ouverture du partage…' : cutting ? 'Préparation des réservations…' : progressive ? 'Ouverture de la maquette…' : 'Chargement complet de la maquette…'}</h1>
-      <p>{progressive ? 'Les zones détaillées se chargent autour de la vue.' : 'La navigation sera disponible lorsque toute la maquette sera prête.'}</p>
-      {!loading && viewerPackage?.manifest.tiles && !progressive && <><progress aria-label="Géométrie préparée" value={loadedZones} max={viewerPackage.manifest.tiles.length}/><span>{loadedZones} / {viewerPackage.manifest.tiles.length} zones préparées</span></>}
+      <h1>{loading ? 'Ouverture du partage…' : cutting ? 'Préparation des réservations…' : canOpenStreamEarly(viewerPackage?.manifest.tiles?.length ?? 0) ? 'Chargement des premières zones…' : 'Chargement de la maquette…'}</h1>
+      <p>{canOpenStreamEarly(viewerPackage?.manifest.tiles?.length ?? 0) ? "Les autres zones continueront de charger pendant la navigation." : "La navigation sera disponible lorsque la maquette sera prête."}</p>
+      {!loading && viewerPackage?.manifest.tiles && <><progress aria-label="Géométrie préparée" value={loadedZones} max={viewerPackage.manifest.tiles.length}/><span>{loadedZones} / {viewerPackage.manifest.tiles.length} zones préparées</span></>}
       {error && <div className="opening-error" role="alert"><p>{error}</p><Button onClick={() => window.location.reload()}>Recharger la page</Button></div>}
     </div>
   </div>}</>;
