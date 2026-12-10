@@ -23,6 +23,7 @@ public static class ExcelLogger
     private static string _excelFilePath;
     private static readonly object _storageLock = new object();
     private static readonly object _stateLock = new object();
+    private static readonly object _queueLock = new object();
     private static Task _pendingSnapshotWrite = Task.CompletedTask;
 
     private static readonly Dictionary<string, WorkSession> _sessions =
@@ -46,6 +47,10 @@ public static class ExcelLogger
         Path.Combine(global::BIMaestro.Storage.UserDataStorage.Root, "TimeSnapshots.dat");
 
     private static readonly string SnapshotTempDirectory =
+#if BIMAESTRO_PERFTEST
+        Environment.GetEnvironmentVariable("BIMAESTRO_PERFTEST_DOCUMENTS") is string perfRoot && perfRoot.Length > 0
+            ? Path.Combine(perfRoot, "Temp") :
+#endif
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BIMaestro", "RevitLogs", "Temp");
 
     public static void Initialize()
@@ -201,6 +206,8 @@ public static class ExcelLogger
     // Full history for the recognition question, independent of dashboard date/version filters.
     internal static List<TimeDashboardEntry> ReadTrackingHistory()
     {
+        // Closed sessions are committed in the background: read after them.
+        FlushPendingSnapshots();
         var rows = new List<TimeDashboardEntry>();
         bool read = false;
         WithStorageLock(() =>
@@ -514,7 +521,8 @@ public static class ExcelLogger
                 Classification = classification
             };
 
-            AppendLogEntries(new[] { entry });
+            // The workbook is rewritten in full: never make Revit wait for it.
+            QueueStorageWrite(() => AppendLogEntries(new[] { entry }));
         }
         catch { }
     }
@@ -522,9 +530,44 @@ public static class ExcelLogger
     private static void PersistFinishedSession(string key, WorkSession session)
     {
         UpsertSnapshot(key, session, true);
-        if (LogClosedSession(key, session.DocumentName, session.RevitVersion, session.GetActiveSlices(), session.GetTotalActiveDuration(), session.Classification))
-            RemoveSnapshot(key);
+        // Capture the closed slices now, while Revit owns the session, then write
+        // the workbook in the background. Closing a document (family or project)
+        // must not wait for the full XLSX load/rewrite. The snapshot written above
+        // stays on disk until the row is committed, so a crash remains recoverable.
+        var entries = BuildClosedLogEntries(key, session.DocumentName, session.RevitVersion,
+            session.GetActiveSlices(), session.GetTotalActiveDuration(), session.Classification);
+        var storageKey = BuildSnapshotStorageKey(key, CurrentProcessId);
+        QueueStorageWrite(() =>
+        {
+            bool committed = WithStorageLock(() => { AppendLogEntriesCore(entries); return true; });
+            if (!committed) return;
+            WithStorageLock(() =>
+            {
+                var map = LoadSnapshotsCore();
+                if (map.Remove(storageKey))
+                    SaveSnapshotsCore(map);
+            });
+        });
     }
+
+    // Same ordered background chain as the snapshots: a session's snapshot is
+    // always written before its closing row, and its removal after it.
+    private static void QueueStorageWrite(Action write)
+    {
+        lock (_queueLock)
+        {
+            _pendingSnapshotWrite = _pendingSnapshotWrite.ContinueWith(previous =>
+            {
+                if (previous.IsFaulted)
+                    Debug.WriteLine(previous.Exception);
+                try { write(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+            }, TaskScheduler.Default);
+        }
+    }
+
+    // For background readers of the workbook (never call on Revit's thread).
+    internal static void WaitForPendingWrites() => FlushPendingSnapshots();
 
     private static bool LogClosedSession(
         string documentKey,
@@ -848,19 +891,13 @@ public static class ExcelLogger
             Classification = session.Classification ?? TimeLogMetadataExtractor.ClassifyFromLog(docKey, session.DocumentName, null, null, null, null)
         };
 
-        var previousWrite = _pendingSnapshotWrite;
-        _pendingSnapshotWrite = previousWrite.ContinueWith(previous =>
+        // A failed earlier write must not prevent later snapshots.
+        QueueStorageWrite(() => WithStorageLock(() =>
         {
-            // A failed earlier write must not prevent later snapshots.
-            if (previous.IsFaulted)
-                Debug.WriteLine(previous.Exception);
-            WithStorageLock(() =>
-            {
-                var map = LoadSnapshotsCore();
-                map[storageKey] = snapshot;
-                SaveSnapshotsCore(map);
-            });
-        }, TaskScheduler.Default);
+            var map = LoadSnapshotsCore();
+            map[storageKey] = snapshot;
+            SaveSnapshotsCore(map);
+        }));
         _lastSnapshotWriteUtc = DateTime.UtcNow;
     }
 

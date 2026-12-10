@@ -149,7 +149,7 @@ else:
     E(0, INTRO, r'{\an7\pos(0,0)\p1\1c&H1A1A1A&\1a&H40&\fad(0,400)}' + rr(OUTW, OUTH, 0), 5)
     E(0, INTRO, rf'{{\an5\pos({OUTW/2:.0f},{500*sc:.0f})\fs{64*sc:.0f}\b1\1c&HFFFFFF&\fad(200,400)}}' + C['title'], 6)
     E(0, INTRO, rf'{{\an5\pos({OUTW/2:.0f},{580*sc:.0f})\fs{34*sc:.0f}\1c&H8BDDB4&\fad(300,400)}}'
-      + f"{C.get('subtitle', 'BIMaestro')} · {N} étapes · {round(TOTAL)} s", 6)
+      + (C['subtitle'] if C.get('intro_sans_compteur') else f"{C.get('subtitle', 'BIMaestro')} · {N} étapes · {round(TOTAL)} s"), 6)
     gap = 6 * sc
     bw = (OUTW - 80 * sc - (N - 1) * gap) / N
     by = OUTH - 28 * sc

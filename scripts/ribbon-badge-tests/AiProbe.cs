@@ -14,7 +14,7 @@ public class RibbonAiProbe : IExternalApplication
     static bool started;
     static FileStream runLock;
     static string Folder => Path.GetDirectoryName(typeof(RibbonAiProbe).Assembly.Location);
-    static readonly string[] Ids = { "CodexChat", "CommunityFamilies", "GPTBotWindowButton", "TextCorrectionButton", "ScanText", "RealisticViewImage" };
+    static readonly string[] Ids = { "CodexChat", "CommunityFamilies", "ScanText", "RealisticViewImage" };
     public Result OnStartup(UIControlledApplication app) { if (File.Exists(Path.Combine(Folder, "ai.flag"))) app.Idling += Run; return Result.Succeeded; }
     public Result OnShutdown(UIControlledApplication app) { app.Idling -= Run; return Result.Succeeded; }
     static void Log(string value) => File.AppendAllText(Path.Combine(Folder, "ai.log"), value + Environment.NewLine);

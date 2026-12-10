@@ -80,12 +80,18 @@ serve(async (req) => {
     const payload = body as {
       license_key?: unknown;
       machine_id?: unknown;
+      legacy_machine_id?: unknown;
     };
     const licenseKey = typeof payload?.license_key === "string"
       ? payload.license_key.trim()
       : "";
     const machineId = typeof payload?.machine_id === "string"
       ? payload.machine_id.trim()
+      : "";
+    // Ancien identifiant (nom + MAC) envoyé par les clients récents pour
+    // migrer l'appareil vers le nouvel identifiant sans consommer de place.
+    const legacyMachineId = typeof payload?.legacy_machine_id === "string"
+      ? payload.legacy_machine_id.trim()
       : "";
 
     console.log("validate payload", {
@@ -170,6 +176,29 @@ serve(async (req) => {
       return json({
         token,
         device_count: devices.length,
+        max_devices: MAX_DEVICES,
+      });
+    }
+
+    if (legacyMachineId && legacyMachineId !== machineId &&
+      devices.includes(legacyMachineId)) {
+      const migratedDevices = Array.from(
+        new Set(devices.map((d) => d === legacyMachineId ? machineId : d)),
+      );
+      const { error: migrateError } = await supabase
+        .from("licenses")
+        .update({ machine_ids: migratedDevices })
+        .eq("license_key", licenseKey);
+
+      if (migrateError) {
+        console.error("update license migrate device error:", migrateError);
+        return json({ message: "cannot migrate device" }, 500);
+      }
+
+      const token = await issueJwt(licenseKey, machineId, license.expires_at);
+      return json({
+        token,
+        device_count: migratedDevices.length,
         max_devices: MAX_DEVICES,
       });
     }

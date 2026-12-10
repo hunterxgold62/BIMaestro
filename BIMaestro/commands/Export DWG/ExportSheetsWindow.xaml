@@ -36,6 +36,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Col 0: labels | Col 1: champs | Col 2: bouton "Parcourir" -->
@@ -81,8 +82,16 @@
                 Click="BrowseButton_Click"
                 Style="{DynamicResource SecondaryButton}"/>
 
-        <!-- Ligne 2 : Boutons bas -->
-        <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,20,0,0">
+        <!-- Ligne 2 : Assemblage en un seul DWG (via AutoCAD) -->
+        <CheckBox x:Name="SingleDwgCheckBox"
+                  Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
+                  Margin="0,14,0,0"
+                  VerticalAlignment="Center"
+                  Content="Assembler toutes les feuilles dans un seul DWG"
+                  ToolTip="Les feuilles et les vues sont posées côte à côte dans l’espace objet, à l’échelle du papier, avec une présentation prête à imprimer pour chacune. Nécessite AutoCAD installé sur ce poste."/>
+
+        <!-- Ligne 3 : Boutons bas -->
+        <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,20,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>

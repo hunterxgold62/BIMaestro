@@ -24,6 +24,20 @@ namespace ScanTextRevit
             // Récupère le JWT de licence pour les appels IA
             string jwt = BIMaestroApp.LicenseJwt;
 
+            // Mode « sélection » : des textes / étiquettes sont déjà sélectionnés → on ne relit qu'eux
+            // (remplace l'ancien bouton « Corr. IA »). Sinon, choix des vues et feuilles.
+            UIDocument uiDoc = uiApp.ActiveUIDocument;
+            ICollection<ElementId> preselection = uiDoc.Selection.GetElementIds();
+            if (preselection != null && preselection.Count > 0)
+            {
+                var selectionResults = new ScanService().ScanSelectedAnnotations(doc, uiDoc.ActiveView, preselection);
+                if (selectionResults.Count > 0)
+                {
+                    StartAnalysis(uiApp, jwt, selectionResults);
+                    return Result.Succeeded;
+                }
+            }
+
             // 1) Récupération de toutes les vues (hors feuilles) et toutes les feuilles
             var allViews = new FilteredElementCollector(doc)
                 .OfClass(typeof(View))
@@ -100,8 +114,14 @@ namespace ScanTextRevit
                 return Result.Cancelled;
             }
 
+            StartAnalysis(uiApp, jwt, scanResults);
+            return Result.Succeeded;
+        }
+
+        private static void StartAnalysis(UIApplication uiApp, string jwt, Dictionary<string, List<ScannedTextItem>> scanResults)
+        {
             // 5) Affichage de la fenêtre de résultat
-            CorrectionResultWindow resultWindow = new CorrectionResultWindow(uiApp.ActiveUIDocument);
+            CorrectionResultWindow resultWindow = new CorrectionResultWindow(uiApp.ActiveUIDocument, jwt);
             var helper2 = new System.Windows.Interop.WindowInteropHelper(resultWindow);
             helper2.Owner = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
             resultWindow.Show();
@@ -156,8 +176,6 @@ namespace ScanTextRevit
                     });
                 }
             });
-
-            return Result.Succeeded;
         }
     }
 }

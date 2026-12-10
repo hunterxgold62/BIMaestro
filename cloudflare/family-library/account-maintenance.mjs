@@ -4,7 +4,7 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {METRICS,FREE_LIMITS} from './quota.js';
+import {METRICS,FREE_LIMITS,R2_STORAGE_CEILING} from './quota.js';
 const account='fafe3694a73c1a868a3d02097f0d6448',database='1918916c-c5cb-4165-8db2-0532291d859c';
 const names=['bimaestro-family-library','bimaestro-maquette-pilot'];
 const root=new URL('../../',import.meta.url);
@@ -56,9 +56,11 @@ if(mode==='backup'){
  added.r2_a+=100;added.r2_b+=100;added.worker_requests+=100;
  added.d1_reads+=4096;added.d1_writes+=64;added.d1_bytes+=65536;
  for(const metric of METRICS){
+  const limit=policy[metric+'_limit'];
+  const paidStorage=metric==='r2_bytes' && limit===R2_STORAGE_CEILING;
   if(!Number.isSafeInteger(added[metric])||added[metric]<0||!Number.isSafeInteger(state[metric])||state[metric]<0||
-    !Number.isSafeInteger(policy[metric+'_limit'])||policy[metric+'_limit']>FREE_LIMITS[metric]||policy[metric+'_limit']<1||
-    state[metric]+added[metric]>Math.floor(policy[metric+'_limit']*.8))throw new Error('Unsafe reconciliation: '+metric);
+    !Number.isSafeInteger(policy[metric+'_limit'])||(!paidStorage && limit>FREE_LIMITS[metric])||policy[metric+'_limit']<1||
+    state[metric]+added[metric]>Math.floor(limit * (paidStorage ? 1 : .8)))throw new Error('Unsafe reconciliation: '+metric);
  }
  const conditions=METRICS.map(k=>`${k}=${state[k]}`).join(' AND ');
  const update=`UPDATE quota_state SET ${METRICS.map(k=>`${k}=${k}+${added[k]}`).join(',')} WHERE id=1 AND ${conditions} AND EXISTS(SELECT 1 FROM quota_policy WHERE id=1 AND enabled=1 AND threshold_percent=80 AND scope='unverified') RETURNING *;`;

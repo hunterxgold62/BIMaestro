@@ -312,8 +312,8 @@ namespace Couleur
                     break;
                 case 15:
                     AppearanceTabs.SelectedItem = PropertiesTab;
-                    if (_propertiesEditor?.GroupExpander != null) _propertiesEditor.GroupExpander.IsExpanded = true;
-                    target = (FrameworkElement)_propertiesEditor?.GroupExpander ?? PropertiesEditorHost;
+                    _propertiesEditor?.OpenGroupCreation();
+                    target = _propertiesEditor?.GroupCreator ?? PropertiesEditorHost;
                     title = "Créer ton groupe";
                     description = "Saisis le nom de ton groupe de raccourcis, par exemple « Mes raccourcis », puis clique sur « + Créer un groupe ». Il apparaît en haut de « Votre personnalisation ».";
                     break;

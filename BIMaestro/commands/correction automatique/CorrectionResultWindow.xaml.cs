@@ -24,6 +24,10 @@ namespace ScanTextRevit
         public UIDocument UiDoc { get; private set; }
         private readonly ShowCorrectionElementHandler _showElementHandler;
         private readonly ExternalEvent _showElementEvent;
+        private readonly ApplyTextCorrectionHandler _applyHandler;
+        private readonly ExternalEvent _applyEvent;
+        private readonly string _jwt;
+        private bool _applyPending;
 
         // Stocke les corrections regroupées par clé (ex. "Feuille : …" ou "Vue : …")
         private Dictionary<string, List<CorrectionItem>> _allResults = new Dictionary<string, List<CorrectionItem>>();
@@ -46,19 +50,22 @@ namespace ScanTextRevit
         }
 
         public CorrectionResultWindow()
-            : this(null)
+            : this(null, null)
         {
         }
 
-        public CorrectionResultWindow(UIDocument uiDoc)
+        public CorrectionResultWindow(UIDocument uiDoc, string jwt = null)
         {
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
             UiDoc = uiDoc;
+            _jwt = jwt;
             if (uiDoc != null)
             {
                 _showElementHandler = new ShowCorrectionElementHandler(uiDoc.Document);
                 _showElementEvent = ExternalEvent.Create(_showElementHandler);
+                _applyHandler = new ApplyTextCorrectionHandler(uiDoc.Document);
+                _applyEvent = ExternalEvent.Create(_applyHandler);
             }
             Closed += CorrectionResultWindow_Closed;
             LoadPreferences();
@@ -67,6 +74,7 @@ namespace ScanTextRevit
         private void CorrectionResultWindow_Closed(object sender, EventArgs e)
         {
             try { _showElementEvent?.Dispose(); } catch { }
+            try { _applyEvent?.Dispose(); } catch { }
         }
 
         private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -148,7 +156,8 @@ namespace ScanTextRevit
         /// </summary>
         public void OnAllChunksCompleted()
         {
-            ProgressBarPanel.Visibility = System.Windows.Visibility.Collapsed;
+            // Toute la carte disparaît, pas seulement la barre : sinon il reste un cadre blanc vide.
+            ProgressCard.Visibility = System.Windows.Visibility.Collapsed;
             TextBlock done = new TextBlock
             {
                 Text = UiLanguage.Get("CorrectionResultWindow.xaml.AllCorrectionsAreComplete"),
@@ -273,6 +282,8 @@ namespace ScanTextRevit
                     text = "View:" + text.Substring("Vue :".Length);
                 else if (text.StartsWith("Nomenclature :", StringComparison.CurrentCultureIgnoreCase))
                     text = "Schedule:" + text.Substring("Nomenclature :".Length);
+                else if (text.StartsWith("Sélection :", StringComparison.CurrentCultureIgnoreCase))
+                    text = "Selection:" + text.Substring("Sélection :".Length);
             }
 
             TextBlock header = new TextBlock
@@ -303,6 +314,8 @@ namespace ScanTextRevit
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            bool applied = item.AppliedText != null;
 
             // Texte original
             TextBlock originalText = new TextBlock
@@ -323,6 +336,7 @@ namespace ScanTextRevit
             correctedPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             correctedPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             correctedPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            correctedPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             // Couleur selon la catégorie (Erreur = rouge, Mineur = orange)
             Color correctedColor = Color.FromRgb(198, 40, 40);
@@ -336,6 +350,11 @@ namespace ScanTextRevit
             {
                 correctedLabel += $" (x{repetitionCount})";
             }
+            if (applied)
+            {
+                correctedColor = Color.FromRgb(46, 125, 50);
+                correctedLabel = UiLanguage.T("Appliqué : ", "Applied: ") + item.AppliedText;
+            }
             TextBlock correctedText = new TextBlock
             {
                 Text = correctedLabel,
@@ -347,6 +366,29 @@ namespace ScanTextRevit
             };
             Grid.SetColumn(correctedText, 0);
             correctedPanel.Children.Add(correctedText);
+
+            // Bouton "Corriger…" : uniquement pour les textes (TextNote), un par un, après validation.
+            if (item.SourceKind == TextSourceKind.TextNote && !applied && TryGetElementId(item, out _))
+            {
+                Button fixButton = new Button
+                {
+                    Content = UiLanguage.T("Corriger…", "Fix…"),
+                    ToolTip = UiLanguage.T(
+                        "Ouvre la correction : reformulez ou modifiez le texte, puis appliquez-le dans Revit.",
+                        "Opens the correction: rephrase or edit the text, then apply it in Revit."),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    Padding = new Thickness(5, 2, 5, 2),
+                    Cursor = Cursors.Hand,
+                    Background = Brushes.Transparent,
+                    Foreground = new SolidColorBrush(Color.FromRgb(46, 125, 50)),
+                    FontWeight = FontWeights.SemiBold,
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(46, 125, 50))
+                };
+                fixButton.Click += (s, e) => OpenFixDialog(item);
+                Grid.SetColumn(fixButton, 1);
+                correctedPanel.Children.Add(fixButton);
+            }
 
             // Bouton "Copier"
             Button copyButton = new Button
@@ -360,8 +402,8 @@ namespace ScanTextRevit
                 BorderThickness = new Thickness(1),
                 BorderBrush = new SolidColorBrush(Colors.Black)
             };
-            copyButton.Click += (s, e) => Clipboard.SetText(item.CorrectedText);
-            Grid.SetColumn(copyButton, 1);
+            copyButton.Click += (s, e) => Clipboard.SetText(item.AppliedText ?? item.CorrectedText ?? string.Empty);
+            Grid.SetColumn(copyButton, 2);
             correctedPanel.Children.Add(copyButton);
 
             // Bouton "Afficher"
@@ -409,7 +451,7 @@ namespace ScanTextRevit
             {
                 showButton.Foreground = new SolidColorBrush(Colors.Black);
             }
-            Grid.SetColumn(showButton, 2);
+            Grid.SetColumn(showButton, 3);
             correctedPanel.Children.Add(showButton);
 
             Grid.SetRow(correctedPanel, 1);
@@ -427,10 +469,209 @@ namespace ScanTextRevit
             Grid.SetRow(explanationText, 2);
             grid.Children.Add(explanationText);
 
+            string sourceHint = GetSourceHint(item.SourceKind);
+            if (!string.IsNullOrEmpty(sourceHint))
+            {
+                TextBlock hintText = new TextBlock
+                {
+                    Text = sourceHint,
+                    FontSize = 11,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = new SolidColorBrush(Color.FromRgb(90, 100, 115))
+                };
+                Grid.SetRow(hintText, 3);
+                grid.Children.Add(hintText);
+            }
+
             card.Child = grid;
             CorrectionsPanel.Children.Add(card);
         }
 
+
+        /// <summary>
+        /// Rappel affiché sous les corrections qui ne s'appliquent pas depuis l'audit.
+        /// </summary>
+        private static string GetSourceHint(TextSourceKind kind)
+        {
+            switch (kind)
+            {
+                case TextSourceKind.Tag:
+                    return UiLanguage.T(
+                        "Étiquette : texte assemblé à partir de paramètres. Corrigez le paramètre source dans Revit (Afficher).",
+                        "Tag: text built from parameters. Fix the source parameter in Revit (Show).");
+                case TextSourceKind.Parameter:
+                    return UiLanguage.T(
+                        "Paramètre : vérifiez le terme technique, puis corrigez-le dans les propriétés si besoin.",
+                        "Parameter: check the technical term, then fix it in the properties if needed.");
+                case TextSourceKind.Schedule:
+                    return UiLanguage.T(
+                        "Nomenclature : à corriger dans la nomenclature ou sur les éléments concernés.",
+                        "Schedule: fix it in the schedule or on the related elements.");
+                case TextSourceKind.Revision:
+                    return UiLanguage.T(
+                        "Révision : à corriger dans Gestion > Révisions des feuilles.",
+                        "Revision: fix it in Manage > Sheet Issues/Revisions.");
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Ouvre la fenêtre de correction / reformulation pour un texte, puis applique le texte validé.
+        /// </summary>
+        private void OpenFixDialog(CorrectionItem item)
+        {
+            if (_applyPending)
+                return;
+
+            if (!TryGetElementId(item, out long elementId) || _applyHandler == null || _applyEvent == null)
+            {
+                MessageBox.Show(
+                    UiLanguage.T("Ce texte ne peut pas être corrigé depuis l'audit.", "This text cannot be fixed from the audit."),
+                    "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            string source = string.IsNullOrEmpty(item.SourceText) ? (item.OriginalText ?? string.Empty) : item.SourceText;
+            var dialog = new IA.CorrectionWindow(source, item.CorrectedText ?? string.Empty, _jwt, UiLanguage.T("Appliquer", "Apply"))
+            {
+                Owner = this
+            };
+            if (dialog.ShowDialog() != true || dialog.CorrectionResult != IA.CorrectionWindow.CorrectionDialogResult.OK)
+                return;
+
+            string finalText = dialog.CorrectedText ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(finalText) || string.Equals(finalText, source, StringComparison.Ordinal))
+                return;
+
+            _applyPending = true;
+            _applyHandler.SetRequest(elementId, source, finalText, (success, error) =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _applyPending = false;
+                    if (success)
+                    {
+                        item.AppliedText = finalText;
+                        RefreshDisplay();
+                    }
+                    else if (!string.IsNullOrEmpty(error))
+                    {
+                        MessageBox.Show(this, error, "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }));
+            });
+
+            if (_applyEvent.Raise() == ExternalEventRequest.Denied)
+            {
+                _applyPending = false;
+                MessageBox.Show(
+                    UiLanguage.Get("CorrectionResultWindow.xaml.RevitCannotProcessThisRequestRightNow"),
+                    "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        /// <summary>
+        /// Remplace une phrase dans un TextNote en gardant sa mise en forme.
+        /// Refuse si la phrase n'est plus trouvée ou apparaît plusieurs fois : rien n'est modifié au hasard.
+        /// </summary>
+        private sealed class ApplyTextCorrectionHandler : IExternalEventHandler
+        {
+            private readonly Document _document;
+            private readonly object _requestLock = new object();
+            private long _elementId;
+            private string _sourceText;
+            private string _newText;
+            private Action<bool, string> _callback;
+
+            public ApplyTextCorrectionHandler(Document document)
+            {
+                _document = document;
+            }
+
+            public void SetRequest(long elementId, string sourceText, string newText, Action<bool, string> callback)
+            {
+                lock (_requestLock)
+                {
+                    _elementId = elementId;
+                    _sourceText = sourceText;
+                    _newText = newText;
+                    _callback = callback;
+                }
+            }
+
+            public void Execute(UIApplication app)
+            {
+                long elementId;
+                string sourceText;
+                string newText;
+                Action<bool, string> callback;
+                lock (_requestLock)
+                {
+                    elementId = _elementId;
+                    sourceText = _sourceText;
+                    newText = _newText;
+                    callback = _callback;
+                    _callback = null;
+                }
+
+                if (callback == null)
+                    return;
+
+                try
+                {
+                    if (_document == null || !_document.IsValidObject || _document.IsReadOnly)
+                    {
+                        callback(false, UiLanguage.Get("CorrectionResultWindow.xaml.TheAnalyzedDocumentIsNoLongerActiveReturn"));
+                        return;
+                    }
+
+                    if (!(_document.GetElement(ElementIdExtensions.CreateElementId(elementId)) is TextNote textNote))
+                    {
+                        callback(false, UiLanguage.Get("CorrectionResultWindow.xaml.TheElementNoLongerExistsInTheDocument"));
+                        return;
+                    }
+
+                    Autodesk.Revit.DB.FormattedText formatted = textNote.GetFormattedText();
+                    string plain = formatted.GetPlainText() ?? string.Empty;
+                    int start = string.IsNullOrEmpty(sourceText) ? -1 : plain.IndexOf(sourceText, StringComparison.Ordinal);
+                    if (start < 0)
+                    {
+                        callback(false, UiLanguage.T(
+                            "Le texte a changé depuis l'analyse. Corrigez-le directement dans Revit ou relancez l'audit.",
+                            "The text has changed since the analysis. Fix it directly in Revit or run the audit again."));
+                        return;
+                    }
+                    if (plain.IndexOf(sourceText, start + 1, StringComparison.Ordinal) >= 0)
+                    {
+                        callback(false, UiLanguage.T(
+                            "Cette phrase apparaît plusieurs fois dans le même texte. Corrigez-la directement dans Revit.",
+                            "This sentence appears several times in the same text. Fix it directly in Revit."));
+                        return;
+                    }
+
+                    using (var transaction = new Transaction(_document, UiLanguage.T("Audit IA - Corriger un texte", "AI audit - Fix a text")))
+                    {
+                        transaction.Start();
+                        formatted.SetPlainText(new Autodesk.Revit.DB.TextRange(start, sourceText.Length), newText);
+                        textNote.SetFormattedText(formatted);
+                        transaction.Commit();
+                    }
+
+                    callback(true, null);
+                }
+                catch (Exception ex)
+                {
+                    callback(false, UiLanguage.T("Impossible d'appliquer la correction : ", "Unable to apply the correction: ") + ex.Message);
+                }
+            }
+
+            public string GetName()
+            {
+                return "BIMaestro - Appliquer une correction de texte";
+            }
+        }
 
         private static bool TryGetElementId(CorrectionItem item, out long elementId)
         {
@@ -458,7 +699,8 @@ namespace ScanTextRevit
             if (long.TryParse(item.ViewId?.Trim(), out long parsedViewId) && parsedViewId > 0)
                 viewId = parsedViewId;
 
-            _showElementHandler.SetRequest(elementId, viewId);
+            string searchText = string.IsNullOrEmpty(item.SourceText) ? item.OriginalText : item.SourceText;
+            _showElementHandler.SetRequest(elementId, viewId, searchText);
             ExternalEventRequest result = _showElementEvent.Raise();
             if (result == ExternalEventRequest.Denied)
             {
@@ -476,18 +718,20 @@ namespace ScanTextRevit
             private readonly object _requestLock = new object();
             private long? _elementId;
             private long? _viewId;
+            private string _searchText;
 
             public ShowCorrectionElementHandler(Document document)
             {
                 _document = document;
             }
 
-            public void SetRequest(long elementId, long? viewId)
+            public void SetRequest(long elementId, long? viewId, string searchText = null)
             {
                 lock (_requestLock)
                 {
                     _elementId = elementId;
                     _viewId = viewId;
+                    _searchText = searchText;
                 }
             }
 
@@ -495,10 +739,13 @@ namespace ScanTextRevit
             {
                 long? elementId;
                 long? requestedViewId;
+                string searchText;
                 lock (_requestLock)
                 {
                     elementId = _elementId;
                     requestedViewId = _viewId;
+                    searchText = _searchText;
+                    _searchText = null;
                     _elementId = null;
                     _viewId = null;
                 }
@@ -509,12 +756,20 @@ namespace ScanTextRevit
                 try
                 {
                     UIDocument uiDoc = app.ActiveUIDocument;
-                    if (uiDoc == null || _document == null || !_document.IsValidObject ||
-                        !ReferenceEquals(uiDoc.Document, _document))
+                    // Revit peut renvoyer un nouvel objet .NET pour le même document :
+                    // ReferenceEquals échouait alors au hasard. Document.Equals compare le document lui-même.
+                    if (_document == null || !_document.IsValidObject)
                     {
-                        TaskDialog.Show(
-                            "BIMaestro",
-                            UiLanguage.Get("CorrectionResultWindow.xaml.TheAnalyzedDocumentIsNoLongerActiveReturn"));
+                        TaskDialog.Show("BIMaestro", UiLanguage.T(
+                            "Le document analysé a été fermé. Relancez l'audit.",
+                            "The analyzed document was closed. Run the audit again."));
+                        return;
+                    }
+                    if (uiDoc == null || !uiDoc.Document.Equals(_document))
+                    {
+                        TaskDialog.Show("BIMaestro", UiLanguage.T(
+                            $"Ce résultat vient de « {_document.Title} ». Activez ce document dans Revit puis cliquez à nouveau sur Afficher.",
+                            $"This result comes from \"{_document.Title}\". Switch to that document in Revit, then click Show again."));
                         return;
                     }
 
@@ -550,6 +805,15 @@ namespace ScanTextRevit
 
                     // Les textes de paramètres de feuilles/nomenclatures sont rattachés
                     // à la vue elle-même : l'activer suffit, ShowElements(View) est évité.
+                    if (element is ViewSchedule schedule)
+                    {
+                        // Une cellule de nomenclature n'a pas d'élément propre : on sélectionne les éléments
+                        // de la nomenclature dont une valeur contient le texte, ce qui surligne leurs lignes.
+                        var rows = FindScheduleElementsContaining(schedule, searchText);
+                        if (rows.Count > 0)
+                            uiDoc.Selection.SetElementIds(rows);
+                        return;
+                    }
                     if (element is View)
                         return;
 
@@ -568,6 +832,48 @@ namespace ScanTextRevit
             public string GetName()
             {
                 return "BIMaestro - Afficher une correction de texte";
+            }
+
+            private List<ElementId> FindScheduleElementsContaining(ViewSchedule schedule, string searchText)
+            {
+                var found = new List<ElementId>();
+                string needle = searchText?.Trim();
+                if (string.IsNullOrEmpty(needle))
+                    return found;
+
+                try
+                {
+                    foreach (Element candidate in new FilteredElementCollector(_document, schedule.Id).WhereElementIsNotElementType())
+                    {
+                        if (ContainsText(candidate, needle) ||
+                            ContainsText(_document.GetElement(candidate.GetTypeId()), needle))
+                        {
+                            found.Add(candidate.Id);
+                            if (found.Count >= 500)
+                                break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Nomenclature sans éléments sélectionnables (ex. révisions) : on se contente de l'ouvrir.
+                }
+                return found;
+            }
+
+            private static bool ContainsText(Element element, string needle)
+            {
+                if (element == null)
+                    return false;
+                foreach (Parameter parameter in element.Parameters)
+                {
+                    if (parameter == null || !parameter.HasValue)
+                        continue;
+                    string value = parameter.StorageType == StorageType.String ? parameter.AsString() : parameter.AsValueString();
+                    if (!string.IsNullOrEmpty(value) && value.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+                return false;
             }
 
             private static ElementId CreateElementId(long value)
@@ -605,7 +911,9 @@ namespace ScanTextRevit
             {
                 _preferences = new Preferences();
             }
-            HideDuplicatesCheckBox.IsChecked = _preferences.HideDuplicates;
+            // Coché à chaque ouverture : un ancien réglage enregistré « décoché » ne s'applique plus.
+            _preferences.HideDuplicates = true;
+            HideDuplicatesCheckBox.IsChecked = true;
 
         }
 
@@ -663,6 +971,6 @@ namespace ScanTextRevit
     // Classe de préférences unique
     public class Preferences
     {
-        public bool HideDuplicates { get; set; } = false;
+        public bool HideDuplicates { get; set; } = true;
     }
 }

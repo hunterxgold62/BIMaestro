@@ -1148,6 +1148,7 @@
                                      Grid.Column="0"
                                      Height="30"
                                      VerticalAlignment="Center"
+                                     VerticalContentAlignment="Center"
                                      TextChanged="SearchBox_TextChanged"
                                      KeyDown="SearchBox_KeyDown"
                                      GotKeyboardFocus="SearchBox_GotKeyboardFocus"
@@ -1157,7 +1158,7 @@
                                      BorderBrush="{DynamicResource SearchBoxBorder}"
                                      ToolTipService.InitialShowDelay="650"
                                      ToolTipService.ShowDuration="30000"
-                                     Padding="8,4"
+                                     Padding="10,0"
                                      Margin="2,0,8,0">
                                         <TextBox.ToolTip>
                                             <ToolTip>
@@ -1190,7 +1191,7 @@
                                        Grid.Column="0"
                                        Text="Rechercher dans le dossier…"
                                        Foreground="Gray"
-                                       Margin="10,0,0,0"
+                                       Margin="14,0,0,0"
                                        VerticalAlignment="Center"
                                        IsHitTestVisible="False"/>
                                     <ToggleButton x:Name="SearchCurrentButton"
@@ -1349,6 +1350,272 @@
                         <TextBlock Text="Éléments dans la collection : " Foreground="{DynamicResource PrimaryText}"/>
                         <TextBlock x:Name="CollectionCountText" Foreground="{DynamicResource PrimaryText}" FontWeight="Bold"/>
                     </StackPanel>
+                </Grid>
+            </TabItem>
+
+            <!-- Onglet IA : familles créées par IA sur ce poste + création rapide en arrière-plan -->
+            <TabItem x:Name="AiTabItem" Background="{DynamicResource TabBackground}">
+                <TabItem.Style>
+                    <Style TargetType="TabItem">
+                        <Setter Property="Margin" Value="0,0,4,0"/>
+                        <Setter Property="Padding" Value="12,6"/>
+                        <Setter Property="MinWidth" Value="90"/>
+                        <Setter Property="Foreground" Value="#4B3FB5"/>
+                        <Setter Property="FontWeight" Value="SemiBold"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="TabItem">
+                                    <Border x:Name="TabBorder" Background="#EEEBFF" BorderBrush="#C9C1F5" BorderThickness="1"
+                                            Padding="{TemplateBinding Padding}" Margin="{TemplateBinding Margin}" CornerRadius="8,8,0,0">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" ContentSource="Header"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="TabBorder" Property="Background" Value="#6151D6"/>
+                                            <Setter TargetName="TabBorder" Property="BorderBrush" Value="#4B3FB5"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="TabBorder" Property="BorderBrush" Value="#6151D6"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </TabItem.Style>
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="✦" Margin="0,0,5,0" FontSize="13"/>
+                        <TextBlock Text="IA"/>
+                        <Border x:Name="AiBadge" Visibility="Collapsed" Background="#6151D6" BorderBrush="White" BorderThickness="1"
+                                CornerRadius="8" MinWidth="16" Height="16" Margin="6,0,0,0" Padding="4,0">
+                            <TextBlock x:Name="AiBadgeText" Text="1" Foreground="White" FontSize="10" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                </TabItem.Header>
+
+                <Grid Margin="10" Background="Transparent">
+                    <Grid.Resources>
+                        <BooleanToVisibilityConverter x:Key="AiBoolToVisibility"/>
+                        <SolidColorBrush x:Key="Ai.Accent" Color="#6151D6"/>
+                        <SolidColorBrush x:Key="Ai.AccentDark" Color="#3B2F8F"/>
+                        <SolidColorBrush x:Key="Ai.Tint" Color="#EEEBFF"/>
+                        <SolidColorBrush x:Key="Ai.Line" Color="#C9C1F5"/>
+                        <Style x:Key="AiSmallButton" TargetType="Button">
+                            <Setter Property="Background" Value="White"/>
+                            <Setter Property="Foreground" Value="{StaticResource Ai.AccentDark}"/>
+                            <Setter Property="BorderBrush" Value="{StaticResource Ai.Line}"/>
+                            <Setter Property="BorderThickness" Value="1"/>
+                            <Setter Property="Padding" Value="10,3"/>
+                            <Setter Property="Margin" Value="6,0,0,0"/>
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="BorderBrush" Value="{StaticResource Ai.Accent}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+
+                        <DataTemplate x:Key="AiJobTemplate">
+                            <Border Margin="0,0,0,6" CornerRadius="8" BorderThickness="1" Padding="10,8">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource Surface}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsDone}" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource Ai.Tint}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource Ai.Line}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <!-- En cours -->
+                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource AiBoolToVisibility}}">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" Foreground="{DynamicResource Text.Secondary}" FontSize="11" Margin="10,0,0,0"/>
+                                                <TextBlock Text="{Binding ShortPrompt}" Foreground="{DynamicResource PrimaryText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Prompt}"/>
+                                            </DockPanel>
+                                            <ProgressBar Value="{Binding Progress, Mode=OneWay}" Maximum="100" Height="4" Margin="0,6,0,0"
+                                                         Foreground="{StaticResource Ai.Accent}" Background="{StaticResource Ai.Line}" BorderThickness="0"/>
+                                        </StackPanel>
+                                        <!-- Prête -->
+                                        <StackPanel Visibility="{Binding IsDone, Converter={StaticResource AiBoolToVisibility}}">
+                                            <TextBlock Foreground="{StaticResource Ai.AccentDark}" FontWeight="SemiBold">
+                                                <Run Text="✓ Nouvelle famille prête · "/><Run Text="{Binding ResultName, Mode=OneWay}"/>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Summary}" Foreground="{StaticResource Ai.Accent}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <!-- Échec -->
+                                        <StackPanel Visibility="{Binding IsFailed, Converter={StaticResource AiBoolToVisibility}}">
+                                            <TextBlock Text="{Binding ShortPrompt}" Foreground="{DynamicResource PrimaryText}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Error}" Foreground="#B42318" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                        <Button Content="Charger" Style="{StaticResource AiSmallButton}" Click="AiJobLoad_Click"
+                                                Visibility="{Binding IsDone, Converter={StaticResource AiBoolToVisibility}}"/>
+                                        <Button Content="Réessayer" Style="{StaticResource AiSmallButton}" Click="AiJobRetry_Click"
+                                                Visibility="{Binding IsFailed, Converter={StaticResource AiBoolToVisibility}}"/>
+                                        <Button Content="Arrêter" Style="{StaticResource AiSmallButton}" Click="AiJobCancel_Click"
+                                                Visibility="{Binding IsRunning, Converter={StaticResource AiBoolToVisibility}}"/>
+                                        <Button Content="✕" Style="{StaticResource AiSmallButton}" Click="AiJobDismiss_Click" ToolTip="Retirer de la liste"
+                                                Padding="7,3"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+
+                        <DataTemplate x:Key="AiFamilyItemTemplate" DataType="{x:Type local:AiFamilyItem}">
+                            <Border Margin="5"
+                                    Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    Background="{DynamicResource PanelBackground}" CornerRadius="5"
+                                    ToolTip="{Binding AiTooltip}"
+                                    MouseLeftButtonDown="AiFamilyItem_MouseLeftButtonDown">
+                                <Border.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="Charger dans le projet" Click="AiFamilyLoad_Click"
+                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                        <MenuItem Header="Rentrer dans la famille" Click="AiFamilyOpen_Click"
+                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                        <MenuItem Header="Ouvrir l'emplacement" Click="AiFamilyReveal_Click"
+                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                        <MenuItem Header="Ajouter à la collection active" Click="AiFamilyAddToCollection_Click"
+                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                        <MenuItem Header="Copier la demande d'origine" Click="AiFamilyCopyPrompt_Click"
+                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    </ContextMenu>
+                                </Border.ContextMenu>
+                                <Grid Margin="5">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid Grid.Row="0">
+                                        <Border Style="{StaticResource PreviewFrameStyle}">
+                                            <Image Source="{Binding Icon}"
+                                                   Width="{Binding DataContext.TilePreviewSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                   Height="{Binding DataContext.TilePreviewSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                   Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </Border>
+                                        <Ellipse Width="10" Height="10" Fill="{StaticResource Ai.Accent}" Stroke="White" StrokeThickness="1.5"
+                                                 HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0"
+                                                 ToolTip="Nouvelle : jamais chargée"
+                                                 Visibility="{Binding IsAiUnseen, Converter={StaticResource AiBoolToVisibility}}"/>
+                                        <Button Content="3D" Width="28" Height="20" FontSize="10" Padding="0"
+                                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
+                                                Click="OnPreview3DClick" ToolTip="Aperçu 3D de la famille"
+                                                Background="Transparent" BorderThickness="0" FocusVisualStyle="{x:Null}"/>
+                                    </Grid>
+                                    <TextBlock Grid.Row="1" Text="{Binding Name}" Foreground="{DynamicResource PrimaryText}" FontWeight="Bold"
+                                               FontSize="{Binding DataContext.TileNameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis" TextAlignment="Center" HorizontalAlignment="Center"
+                                               MaxHeight="{Binding DataContext.TileNameMaxHeight, RelativeSource={RelativeSource AncestorType=Window}}"
+                                               MaxWidth="{Binding DataContext.TileNameMaxWidth, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                                    <TextBlock Grid.Row="2" Text="{Binding AiDateText}" Foreground="{DynamicResource Text.Secondary}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,1,0,0"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </Grid.Resources>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Saisie rapide -->
+                    <Border Grid.Row="0" Background="{DynamicResource Surface}" BorderBrush="{StaticResource Ai.Line}" BorderThickness="1.5"
+                            CornerRadius="10" Padding="10,8">
+                        <StackPanel>
+                            <Grid>
+                                <TextBox x:Name="AiPromptBox" MinHeight="44" MaxHeight="120" TextWrapping="Wrap" AcceptsReturn="True"
+                                         VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                                         Foreground="{DynamicResource PrimaryText}" FontSize="13"
+                                         PreviewKeyDown="AiPromptBox_PreviewKeyDown" TextChanged="AiPromptBox_TextChanged"/>
+                                <TextBlock x:Name="AiPromptPlaceholder" IsHitTestVisible="False" Margin="3,1,0,0" FontSize="13"
+                                           Foreground="{DynamicResource Text.Muted}"
+                                           Text="Décris ta famille… ex. table ronde Ø120 cm avec piétement central en acier noir"/>
+                            </Grid>
+                            <DockPanel Margin="0,6,0,0">
+                                <Button x:Name="AiCreateButton" DockPanel.Dock="Right" Click="AiCreate_Click" Cursor="Hand"
+                                        ToolTip="Créer en arrière-plan (Ctrl+Entrée)" Foreground="White">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Bg" Background="{StaticResource Ai.Accent}" CornerRadius="6" Padding="14,5">
+                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bg" Property="Background" Value="#4B3FB5"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                    <TextBlock Text="Créer  →" FontWeight="SemiBold"/>
+                                </Button>
+                                <Border Background="{StaticResource Ai.Tint}" BorderBrush="{StaticResource Ai.Line}" BorderThickness="1"
+                                        CornerRadius="10" Padding="8,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                    <TextBlock x:Name="AiModelChip" Text="⚡ Claude · Opus 5.5 · medium · Web autorisé" FontSize="11" Foreground="{StaticResource Ai.AccentDark}"/>
+                                </Border>
+                                <TextBlock x:Name="AiPromptError" Text="Écris d'abord ta demande" Foreground="#B42318" FontSize="11"
+                                           VerticalAlignment="Center" Margin="10,0,0,0" Visibility="Collapsed"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Créations en cours, prêtes ou échouées -->
+                    <ItemsControl Grid.Row="1" x:Name="AiJobsList" Margin="0,10,0,0" ItemTemplate="{StaticResource AiJobTemplate}"/>
+
+                    <!-- En-tête de la bibliothèque IA -->
+                    <DockPanel Grid.Row="2" Margin="0,8,0,4">
+                        <Button DockPanel.Dock="Right" Content="↻ Actualiser" Style="{StaticResource AiSmallButton}" Click="AiRefresh_Click"/>
+                        <Grid DockPanel.Dock="Right" Width="200" Margin="8,0,0,0">
+                            <TextBox x:Name="AiFilterBox" VerticalContentAlignment="Center"
+                                     ToolTip="Filtrer par nom ou par demande" TextChanged="AiFilterBox_TextChanged"/>
+                            <TextBlock x:Name="AiFilterPlaceholder" Text="Filtrer par nom ou demande…" IsHitTestVisible="False"
+                                       Margin="6,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource Text.Muted}"/>
+                        </Grid>
+                        <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource PrimaryText}" FontWeight="SemiBold" FontSize="13">
+                            <Run Text="Tes familles IA"/>
+                            <Run x:Name="AiCountRun" Text="" Foreground="{DynamicResource Text.Secondary}" FontWeight="Normal"/>
+                        </TextBlock>
+                    </DockPanel>
+
+                    <Grid Grid.Row="3">
+                        <ScrollViewer Background="{DynamicResource ItemsBackground}" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="AiFamiliesList" ItemTemplate="{StaticResource AiFamilyItemTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel IsItemsHost="True"/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <TextBlock x:Name="AiEmptyText" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   TextAlignment="Center" Foreground="{DynamicResource Text.Secondary}" TextWrapping="Wrap" MaxWidth="360"
+                                   Text="Tes familles créées par IA apparaîtront ici. Décris un objet ci-dessus : il est construit en arrière-plan, sans ouvrir Revit."/>
+                    </Grid>
                 </Grid>
             </TabItem>
 

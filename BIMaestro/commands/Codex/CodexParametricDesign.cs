@@ -15,6 +15,7 @@ namespace BIMaestro.Codex
         internal List<FamilyConnectorSpec> Connectors = new List<FamilyConnectorSpec>();
         internal List<FamilySymbolicSpec> Symbols = new List<FamilySymbolicSpec>();
         internal string Hosting = "free";
+        internal CoarseEnvelope CoarseEnvelope; // Représentation Faible automatique (null pour les familles imbriquées internes).
         internal readonly List<DrivingLength> Parameters = new List<DrivingLength>();
         internal readonly List<DrivingLength> Angles = new List<DrivingLength>(); // Values and tests in degrees.
         internal readonly List<ParametricPart> Parts = new List<ParametricPart>();

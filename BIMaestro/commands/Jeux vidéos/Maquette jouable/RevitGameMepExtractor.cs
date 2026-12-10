@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -37,7 +38,7 @@ namespace BIMaestro.VideoGames
             public bool IsBaseEquipment { get; set; }
         }
 
-        public static GameMepGraphData Extract(Document document, GameSceneData scene)
+        public static GameMepGraphData Extract(Document document, GameSceneData scene, CancellationToken cancellation = default)
         {
             if (document == null) throw new ArgumentNullException(nameof(document));
             if (scene == null) throw new ArgumentNullException(nameof(scene));
@@ -69,8 +70,9 @@ namespace BIMaestro.VideoGames
             var rawConnectors = new List<RawConnector>();
             var sourceScores = new List<SourceScore>();
 
-            foreach (Element element in CollectCandidates(document))
+            foreach (Element element in CollectCandidates(document, cancellation))
             {
+                cancellation.ThrowIfCancellationRequested();
                 IList<Connector> connectors = GetPipingConnectors(element);
                 if (connectors.Count == 0)
                     continue;
@@ -179,9 +181,12 @@ namespace BIMaestro.VideoGames
                     sourceScores.Add(sourceScore);
             }
 
-            BuildPhysicalConnections(rawConnectors, connectorByKey, graph);
+            BuildPhysicalConnections(rawConnectors, connectorByKey, graph, cancellation);
+            cancellation.ThrowIfCancellationRequested();
             ResolveMissingConnectorAreas(graph);
+            cancellation.ThrowIfCancellationRequested();
             ResolveUnassignedSystems(graph);
+            cancellation.ThrowIfCancellationRequested();
             BuildSources(sourceScores, graph);
             graph.OpenConnectorCount = graph.Connectors.Count(connector => !connector.IsConnected);
             graph.RebuildIndexes();
@@ -190,7 +195,7 @@ namespace BIMaestro.VideoGames
             return graph;
         }
 
-        private static IEnumerable<Element> CollectCandidates(Document document)
+        private static IEnumerable<Element> CollectCandidates(Document document, CancellationToken cancellation)
         {
             var byId = new Dictionary<long, Element>();
             // Certaines bibliothèques MEP rangent des composants raccordés
@@ -200,6 +205,7 @@ namespace BIMaestro.VideoGames
                 .OfClass(typeof(FamilyInstance))
                 .WhereElementIsNotElementType())
             {
+                cancellation.ThrowIfCancellationRequested();
                 byId[element.Id.GetIdLongValue()] = element;
             }
 
@@ -222,6 +228,7 @@ namespace BIMaestro.VideoGames
             };
             foreach (string categoryName in categoryNames)
             {
+                cancellation.ThrowIfCancellationRequested();
                 try
                 {
                     var category = (BuiltInCategory)Enum.Parse(
@@ -232,9 +239,11 @@ namespace BIMaestro.VideoGames
                         .OfCategory(category)
                         .WhereElementIsNotElementType())
                     {
+                        cancellation.ThrowIfCancellationRequested();
                         byId[element.Id.GetIdLongValue()] = element;
                     }
                 }
+                catch (OperationCanceledException) { throw; }
                 catch
                 {
                     // Une catégorie indisponible dans un gabarit ne doit pas
@@ -773,11 +782,12 @@ namespace BIMaestro.VideoGames
         private static void BuildPhysicalConnections(
             IList<RawConnector> rawConnectors,
             IDictionary<string, RawConnector> connectorByKey,
-            GameMepGraphData graph)
+            GameMepGraphData graph, CancellationToken cancellation)
         {
             var created = new HashSet<string>(StringComparer.Ordinal);
             foreach (RawConnector raw in rawConnectors)
             {
+                cancellation.ThrowIfCancellationRequested();
                 try
                 {
                     foreach (Connector connected in raw.Connector.AllRefs)

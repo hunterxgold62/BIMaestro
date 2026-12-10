@@ -66,7 +66,8 @@ namespace Analyse
             string singleSystemType,
             Dictionary<string, NetworkAggregation> networkAggregates,
             Dictionary<string, int> pipeAccessoryCounts,
-            Dictionary<string, System.Drawing.Color> networkColors)
+            Dictionary<string, System.Drawing.Color> networkColors,
+            NetworkAggregation globalFittingCounts)
         {
             string folderName = includeDucts ? "LongueurCanalisations-Gaine" : "LongueurCanalisations";
             string folderPath = Path.Combine(
@@ -103,7 +104,8 @@ namespace Analyse
                     teeCounts,
                     dnToDiameters,
                     pipeVolumes,
-                    singleSystemType);
+                    singleSystemType,
+                    globalFittingCounts);
 
                 WriteNetworkSheets(
                     workbook,
@@ -137,7 +139,8 @@ namespace Analyse
             Dictionary<string, int> teeCounts,
             Dictionary<double, (double DiametreInterieur, double DiametreExterieur)> dnToDiameters,
             Dictionary<double, double> pipeVolumes,
-            string singleSystemType)
+            string singleSystemType,
+            NetworkAggregation globalFittingCounts)
         {
             ISheet sheet = workbook.CreateSheet("Général");
             int row = 0;
@@ -167,7 +170,7 @@ namespace Analyse
             {
                 WriteHeaderRow(
                     sheet, row++, styles.Header,
-                    "Légende des diamètres (DN, Diamètre Intérieur, Diamètre Extérieur)", "", "");
+                    "Légende des diamètres (DN, Diamètre Intérieur, Diamètre Extérieur)", "");
                 WriteHeaderRow(
                     sheet, row++, styles.Header,
                     "DN (mm)", "Diamètre Int. (mm)", "Diamètre Ext. (mm)");
@@ -212,6 +215,8 @@ namespace Analyse
                     teeCounts.OrderBy(item => item.Key),
                     key => key);
             }
+
+            WriteFittingCountSections(sheet, ref row, styles, globalFittingCounts);
 
             if (includeDucts && ductData.Count > 0)
             {
@@ -309,6 +314,8 @@ namespace Analyse
                         values.TeeCounts.OrderBy(item => item.Key),
                         key => key);
                 }
+
+                WriteFittingCountSections(sheet, ref row, styles, values);
 
                 if (includeDucts && values.DuctLengths.Count > 0)
                 {
@@ -481,7 +488,7 @@ namespace Analyse
             Func<TKey, string> keyFormatter,
             bool includeTotal)
         {
-            WriteHeaderRow(sheet, row++, styles.Header, title, "");
+            WriteHeaderRow(sheet, row++, styles.Header, title);
             WriteHeaderRow(sheet, row++, styles.Header, keyHeader, valueHeader);
 
             double total = 0;
@@ -502,6 +509,29 @@ namespace Analyse
             row += 2;
         }
 
+        // Réductions, brides et autres raccords de canalisation (hors coudes et tés).
+        private static void WriteFittingCountSections(
+            ISheet sheet,
+            ref int row,
+            PipeExcelStyles styles,
+            NetworkAggregation counts)
+        {
+            if (counts == null)
+                return;
+            if (counts.ReductionCounts.Count > 0)
+                WriteCountSection(sheet, ref row, styles,
+                    "Nombre de réductions par diamètre", "Dimensions", "Nombre",
+                    counts.ReductionCounts.OrderBy(item => item.Key), key => key);
+            if (counts.FlangeCounts.Count > 0)
+                WriteCountSection(sheet, ref row, styles,
+                    "Nombre de brides par diamètre", "Dimensions", "Nombre",
+                    counts.FlangeCounts.OrderBy(item => item.Key), key => key);
+            if (counts.OtherFittingCounts.Count > 0)
+                WriteCountSection(sheet, ref row, styles,
+                    "Autres raccords de canalisation", "Famille – dimensions", "Nombre",
+                    counts.OtherFittingCounts.OrderBy(item => item.Key), key => key);
+        }
+
         private static void WriteCountSection<TKey>(
             ISheet sheet,
             ref int row,
@@ -512,7 +542,7 @@ namespace Analyse
             IEnumerable<KeyValuePair<TKey, int>> entries,
             Func<TKey, string> keyFormatter)
         {
-            WriteHeaderRow(sheet, row++, styles.Header, title, "");
+            WriteHeaderRow(sheet, row++, styles.Header, title);
             WriteHeaderRow(sheet, row++, styles.Header, keyHeader, valueHeader);
 
             foreach (var entry in entries)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using BIMaestro.Localization;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using Autodesk.Revit.DB;
@@ -20,6 +22,7 @@ namespace BIMaestro.VideoGames
         private const double InsulationOpacity = 0.60; // 40 % transparent
 
         private readonly Document _rootDocument;
+        private readonly CancellationToken _cancellation;
         private readonly GameSceneData _scene = new GameSceneData();
         private readonly Dictionary<(int X, int Y, int Z, bool Transparent), GameMeshData> _renderBuckets
             = new Dictionary<(int, int, int, bool), GameMeshData>();
@@ -37,8 +40,9 @@ namespace BIMaestro.VideoGames
         private int _nextWebElementIndex;
         private readonly HashSet<string> _roomPlacements = new HashSet<string>();
 
-        public RevitGameExportContext(Document document)
+        public RevitGameExportContext(Document document, CancellationToken cancellation = default)
         {
+            _cancellation = cancellation;
             _rootDocument = document ?? throw new ArgumentNullException(nameof(document));
             _scene.SourceDocumentId = SafeText(() => document.ProjectInformation.UniqueId);
             try
@@ -82,11 +86,12 @@ namespace BIMaestro.VideoGames
             _scene.Rooms.Clear();
             _roomPlacements.Clear();
             CaptureRooms(_rootDocument, Transform.Identity);
-            return true;
+            return !_cancellation.IsCancellationRequested;
         }
 
         public void Finish()
         {
+            if (_cancellation.IsCancellationRequested) return;
             _scene.VisibleElementCount = _visibleElements.Count;
             int renderTriangles = 0;
             foreach (GameMeshData mesh in _scene.Meshes)
@@ -99,7 +104,7 @@ namespace BIMaestro.VideoGames
             _scene.OriginalRenderTriangleCount = renderTriangles;
         }
 
-        public bool IsCanceled() => false;
+        public bool IsCanceled() => _cancellation.IsCancellationRequested;
 
         public RenderNodeAction OnViewBegin(ViewNode node)
         {
@@ -224,6 +229,7 @@ namespace BIMaestro.VideoGames
             using (var options = new SpatialElementBoundaryOptions())
             foreach (SpatialElement element in new FilteredElementCollector(document).OfClass(typeof(SpatialElement)))
             {
+                if (_cancellation.IsCancellationRequested) return;
                 try
                 {
                     var room = element as Autodesk.Revit.DB.Architecture.Room;
@@ -606,19 +612,28 @@ namespace BIMaestro.VideoGames
 
     internal static class RevitGameSceneExporter
     {
-        public static GameSceneData Export(Document document, View3D view)
+        public static GameSceneData Export(Document document, View3D view, CancellationToken cancellation = default,
+            Action<string> reportStage = null)
         {
             if (document == null) throw new ArgumentNullException(nameof(document));
             if (view == null) throw new ArgumentNullException(nameof(view));
 
-            var context = new RevitGameExportContext(document);
+            cancellation.ThrowIfCancellationRequested();
+            reportStage?.Invoke(UiLanguage.T("Lecture de la géométrie de la vue 3D…", "Reading the geometry of the 3D view…"));
+            var context = new RevitGameExportContext(document, cancellation);
             using (var exporter = new CustomExporter(document, context))
             {
                 exporter.IncludeGeometricObjects = false;
                 exporter.ShouldStopOnError = false;
-                exporter.Export(view);
+                try { exporter.Export(view); }
+                catch (Exception) when (cancellation.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellation);
+                }
             }
 
+            cancellation.ThrowIfCancellationRequested();
+            reportStage?.Invoke(UiLanguage.T("Analyse des réseaux et des propriétés…", "Analyzing systems and properties…"));
             GameSceneData scene = context.Scene;
             scene.ViewName = view.Name;
 
@@ -628,13 +643,14 @@ namespace BIMaestro.VideoGames
             try
             {
                 GameRuntimeDiagnostics.Write("Extraction MEP - début");
-                scene.MepGraph = RevitGameMepExtractor.Extract(document, scene);
+                scene.MepGraph = RevitGameMepExtractor.Extract(document, scene, cancellation);
                 GameRuntimeDiagnostics.Write(
                     "Extraction MEP terminée : " +
                     scene.MepGraph.Elements.Count + " élément(s), " +
                     scene.MepGraph.Connectors.Count + " connecteur(s), " +
                     scene.MepGraph.Connections.Count + " liaison(s)");
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception exception)
             {
                 // Le mode MEP enrichit la maquette jouable, mais une famille
@@ -672,13 +688,21 @@ namespace BIMaestro.VideoGames
                 }
             }
 
+            cancellation.ThrowIfCancellationRequested();
+            reportStage?.Invoke(UiLanguage.T("Préparation des zones 3D pour le web…", "Preparing 3D zones for the web…"));
             ViewOrientation3D orientation = view.GetOrientation();
             XYZ eye = orientation.EyePosition;
             XYZ forward = orientation.ForwardDirection;
             scene.NormalizeCoordinates(
                 new Point3D(eye.X, eye.Y, eye.Z),
                 new Vector3D(forward.X, forward.Y, forward.Z));
-            GameMepWebPackage.PrepareStaticAssets(scene);
+            cancellation.ThrowIfCancellationRequested();
+            GameMepWebPackage.PrepareStaticAssets(scene, cancellation, reportTileCount: count =>
+            {
+                if (reportStage != null && (count == 1 || count % 8 == 0))
+                    reportStage(string.Format(UiLanguage.T("Compression web · {0} zones préparées", "Web compression · {0} zones ready"), count));
+            });
+            cancellation.ThrowIfCancellationRequested();
 
             return scene;
         }

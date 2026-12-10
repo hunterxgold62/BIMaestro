@@ -1,8 +1,10 @@
 <Project>
   <ItemGroup><EmbeddedResource Include="Resources\OpeningLogo.png"><LogicalName>BIMaestro.Resources.OpeningLogo.png</LogicalName></EmbeddedResource></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningService.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="app et excel\Perf\*.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningHistory.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\ModelOpeningTips.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="app et excel\ModelOpeningLinks.cs" /></ItemGroup>
   <ItemGroup><Compile Include="app et excel\Supabase\UserDataStorage.cs" /><Compile Include="app et excel\Supabase\PreferenceStorage.cs" /></ItemGroup>
   <ItemGroup><Compile Include="les couleurs\Proprietes\*.cs" /></ItemGroup>
   <ItemGroup>
@@ -73,6 +75,8 @@
     <Compile Include="commands\Codex\CodexAngularBarBuilder.cs" />
     <Compile Include="commands\Codex\CodexSelectionGeometry.cs" />
     <Compile Include="commands\Codex\CodexProjectBuilder.cs" />
+    <Compile Include="commands\Codex\CodexRailingBuilder.cs" />
+    <Compile Include="commands\Codex\CodexCoarseRepresentation.cs" />
     <Compile Include="commands\Codex\CodexCreationGuard.cs" />
     <Compile Include="commands\Codex\CodexImageAttachment.cs" />
     <Compile Include="commands\Codex\CodexCommand.cs" />
@@ -80,6 +84,8 @@
     <Compile Include="commands\Codex\CodexMepTools.cs" />
     <Compile Include="commands\Codex\CodexMepDiagnostics.cs" />
     <Compile Include="commands\Codex\CodexRevitBridge.cs" />
+    <Compile Include="commands\Codex\QuickFamilyService.cs" />
+    <Compile Include="commands\Codex\CodexFamilyThumbnail.cs" />
     <Compile Include="commands\Codex\CodexWindow.cs" />
     <Compile Include="commands\Codex\CodexWindow.Dictation.cs" />
     <Compile Include="commands\Codex\CodexCommunityLibrary.cs" />
@@ -562,6 +568,9 @@
     <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.xaml.cs">
       <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
     </Compile>
+    <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.Ia.cs">
+      <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
+    </Compile>
     <Compile Include="commands\Dossier famille\FamilyIndexService.cs" />
     <Compile Include="commands\Dossier famille\FamilySearchMetadata.cs" />
     <Compile Include="commands\Dossier famille\FamilySearchReviewWindow.xaml.cs">
@@ -601,6 +610,8 @@
     <Compile Include="commands\ElementIdExtensions.cs" />
     <Compile Include="commands\Couleurs réseaux\PipeSystemColorsCommand.cs" />
     <Compile Include="commands\export de nomenclature\ExportScheduleAddinObfuscation.cs" />
+    <Compile Include="commands\export dwg\DwgAssemblyProgressWindow.cs" />
+    <Compile Include="commands\export dwg\DwgSheetAssembler.cs" />
     <Compile Include="commands\export dwg\ExportSheetsCommand.cs" />
     <Compile Include="commands\export dwg\ExportSheetsWindow.xaml.cs">
       <DependentUpon>ExportSheetsWindow.xaml</DependentUpon>

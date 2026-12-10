@@ -221,3 +221,15 @@ test('owner edits metadata and publishes a downloadable version history',async()
  assert.equal((await worker.fetch(new Request(`https://library/v1/families/${first.id}/file`),h.env)).status,200);
 });
 
+
+
+test('paid storage allows the last byte at 200 GB and keeps reads and cleanup available', async t => {
+ const h = harness();
+ h.sql.exec('UPDATE quota_policy SET r2_bytes_limit=200000000000; UPDATE quota_state SET r2_bytes=199999999999');
+ assert.equal(await reserve(h.db, { r2_bytes: 1 }), true);
+ const warning = t.mock.method(console, 'warn', () => {});
+ assert.equal(await reserve(h.db, { r2_bytes: 1 }), false);
+ assert.equal(warning.mock.calls[0].arguments[0].event, 'r2_storage_ceiling_reached');
+ assert.equal(await reserve(h.db, { r2_b: 1 }), true);
+ assert.equal(await reserve(h.db, { r2_a: 1 }), true);
+});

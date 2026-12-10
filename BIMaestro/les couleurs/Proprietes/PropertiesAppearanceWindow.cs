@@ -155,7 +155,11 @@ namespace BIMaestro.PropertiesAppearance
             var divider = new Border { Width = 1, HorizontalAlignment = HorizontalAlignment.Center }; divider.SetResourceReference(Border.BackgroundProperty, "Line"); Grid.SetColumn(divider, 1); body.Children.Add(divider);
             var left = new Grid(); left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); left.RowDefinitions.Add(new RowDefinition());
             var introduction = new Grid { Margin = new Thickness(0, 0, 0, 8) }; introduction.ColumnDefinitions.Add(new ColumnDefinition()); introduction.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var groupExpander = GroupExpander = new Expander { Header = UiLanguage.Get("PropertiesAppearanceWindow.NewGroup"), Content = groupCreation }; introduction.Children.Add(groupExpander);
+            groupCreation.Visibility = Visibility.Collapsed;
+            var newGroup = MakeButton("+  " + UiLanguage.Get("PropertiesAppearanceWindow.NewGroup"), () => groupCreation.Visibility = groupCreation.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+            newGroup.Style = (Style)Resources[typeof(Button)]; newGroup.MinWidth = 0; newGroup.MinHeight = 32; newGroup.Padding = new Thickness(2, 4, 2, 4); newGroup.Margin = new Thickness(0); newGroup.HorizontalAlignment = HorizontalAlignment.Left; newGroup.FontWeight = FontWeights.SemiBold;
+            var groupArea = new StackPanel(); groupArea.Children.Add(newGroup); groupArea.Children.Add(groupCreation); GroupCreator = groupArea; _groupCreation = groupCreation; introduction.Children.Add(groupArea);
+            _compare.ToolTip = UiLanguage.Get("PropertiesAppearanceWindow.CompareWithRevitTooltip");
             _compare.Checked += (_, __) => { _headings.Visibility = Visibility.Visible; RenderRows(); }; _compare.Unchecked += (_, __) => { _headings.Visibility = Visibility.Collapsed; RenderRows(); };
             Grid.SetColumn(_compare, 1); introduction.Children.Add(_compare); left.Children.Add(introduction);
             var search = new Grid { Margin = new Thickness(0, 0, 0, 14) }; _search.Padding = new Thickness(10, 8, 10, 8); _search.FontSize = 13; _search.SetResourceReference(Control.ForegroundProperty, "Ink"); _search.SetResourceReference(Control.BackgroundProperty, "Surface"); _search.SetResourceReference(Control.BorderBrushProperty, "Line");
@@ -381,8 +385,8 @@ namespace BIMaestro.PropertiesAppearance
             Color nativeFg = _darkPreview ? Colors.White : Color.FromRgb(34, 47, 42);
             bool recolor = set.Text || (set.Background == StyleSet.BgFill && AppearancePreferences.Parse(colors?.Background).HasValue);
             Color fg = row.ReadOnly ? (_darkPreview ? Color.FromRgb(165, 175, 187) : Color.FromRgb(138, 146, 143)) : !recolor ? nativeFg : AppearancePreferences.ReadableText(new PaletteColors { Text = set.Text ? colors.Text : null, Background = bg.ToString() }, _darkPreview);
-            var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var label = new TextBlock { Text = (row.Header ? (IsCollapsed(row) ? "›  " : "⌄  ") : "") + row.Label, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(fg), FontWeight = row.Header ? FontWeights.SemiBold : FontWeights.Normal, FontSize = 12, Margin = new Thickness(0, 0, 8, 0) }; grid.Children.Add(label);
+            var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star), MaxWidth = 320 }); grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var label = new TextBlock { Text = (row.Header ? (IsCollapsed(row) ? "▸  " : "▾  ") : "") + row.Label, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(fg), FontWeight = row.Header ? FontWeights.SemiBold : FontWeights.Normal, FontSize = 12, Margin = new Thickness(0, 0, 8, 0) }; grid.Children.Add(label);
             if (row.Header) Grid.SetColumnSpan(label, 2);
             else { var value = new TextBlock { Text = row.Value, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(fg), FontSize = 12 }; Grid.SetColumn(value, 1); grid.Children.Add(value); }
             if (colors?.Icon != null) label.Inlines.Add(new System.Windows.Documents.InlineUIContainer(new Image { Source = PaletteIcons.Source(colors.Icon), Width = 14, Height = 14, Margin = new Thickness(7, 0, 0, -2) }));
@@ -394,10 +398,11 @@ namespace BIMaestro.PropertiesAppearance
                 var bar = new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = new SolidColorBrush(accent.Value), Margin = new Thickness(-4, -2, 6, -2) };
                 DockPanel.SetDock(bar, Dock.Left); striped.Children.Add(bar); striped.Children.Add(grid); cellContent = striped;
             }
+            TextBlock handle = null;
             if (modified)
             {
                 var handleRow = new Grid(); handleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) }); handleRow.ColumnDefinitions.Add(new ColumnDefinition());
-                handleRow.Children.Add(new TextBlock { Text = "⠿", Foreground = new SolidColorBrush(fg), VerticalAlignment = VerticalAlignment.Center, ToolTip = UiLanguage.Get("PropertiesAppearanceWindow.DragToMove") });
+                handle = new TextBlock { Text = "⠿", Foreground = new SolidColorBrush(fg), VerticalAlignment = VerticalAlignment.Center, ToolTip = UiLanguage.Get("PropertiesAppearanceWindow.DragToMove"), Opacity = ReferenceEquals(row, _selected) ? .6 : 0 }; handleRow.Children.Add(handle);
                 Grid.SetColumn(cellContent, 1); handleRow.Children.Add(cellContent); cellContent = handleRow;
             }
             var numbered = new DockPanel { LastChildFill=true };
@@ -419,6 +424,7 @@ namespace BIMaestro.PropertiesAppearance
             button.BorderThickness = new Thickness(selected ? 2 : outline ? 1.5 : 1);
             if (colors?.Badge != null && accent.HasValue) button.ToolTip = colors.Badge + " · " + button.ToolTip; if (modified) EnableDragging(button, row);
             // The pin shows on hover (always when the parameter is already pinned).
+            if (handle != null && handle.Opacity == 0) { button.MouseEnter += (_, __) => handle.Opacity = .6; button.MouseLeave += (_, __) => handle.Opacity = 0; }
             if (pin != null && pin.Opacity == 0) { button.MouseEnter += (_, __) => pin.Opacity = 1; button.MouseLeave += (_, __) => pin.Opacity = 0; }
             return button;
         }

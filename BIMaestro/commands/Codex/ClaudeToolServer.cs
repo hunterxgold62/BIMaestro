@@ -21,6 +21,16 @@ namespace BIMaestro.Codex
     {
         internal const string ServerName = "bimaestro";
         private const int MaxBodyBytes = 64 * 1024 * 1024;
+        internal const string WaitToolName = "revit_wait_operation";
+        // Claude Code drops a tool call after 300 s, whatever MCP_TOOL_TIMEOUT says. A longer
+        // Revit operation keeps running; the call answers « en_cours » before that limit and
+        // Claude collects the result with revit_wait_operation.
+        internal static TimeSpan AnswerBefore = TimeSpan.FromSeconds(240);
+
+        private readonly object runningLock = new object();
+        private Task<string> running;
+        private string runningName;
+        private DateTime runningSince;
 
         private readonly TcpListener listener;
         private readonly JArray tools;
@@ -42,6 +52,13 @@ namespace BIMaestro.Codex
                 ["name"] = d["name"], ["description"] = d["description"],
                 ["inputSchema"] = d["inputSchema"] ?? new JObject { ["type"] = "object" }
             }));
+            tools.Add(new JObject
+            {
+                ["name"] = WaitToolName,
+                ["description"] = "Attend la fin de l'opération Revit encore en cours (signalée par status « en_cours ») et renvoie son résultat. " +
+                    "L'opération n'est jamais relancée ni annulée par cet outil. À appeler, sans argument, autant de fois que nécessaire tant que status vaut « en_cours ».",
+                ["inputSchema"] = new JObject { ["type"] = "object", ["properties"] = new JObject(), ["additionalProperties"] = false }
+            });
             toolNames = new HashSet<string>(tools.Select(t => (string)t["name"]), StringComparer.Ordinal);
             this.toolCall = toolCall;
             context = SynchronizationContext.Current;
@@ -298,11 +315,51 @@ namespace BIMaestro.Codex
                     var arguments = message["params"]?["arguments"] as JObject ?? new JObject();
                     if (name == null || !toolNames.Contains(name))
                         return Result(id, ToolResult("Outil Revit inconnu : " + name, true));
-                    string text = await CallOnContextAsync(name, arguments).ConfigureAwait(false);
-                    return Result(id, ToolResult(text, false));
+                    return Result(id, ToolResult(await CallOrWaitAsync(name, arguments).ConfigureAwait(false), false));
                 default:
                     return Error(id, -32601, "Méthode non prise en charge : " + method);
             }
+        }
+
+        // At most one Revit operation is in flight. It is never started twice: while it runs,
+        // every other call is refused and revit_wait_operation waits for it.
+        private async Task<string> CallOrWaitAsync(string name, JObject arguments)
+        {
+            Task<string> work;
+            lock (runningLock)
+            {
+                if (name == WaitToolName)
+                {
+                    if (running == null)
+                        return new JObject { ["status"] = "aucune_operation",
+                            ["detail"] = "Aucune opération Revit en cours : le dernier résultat a déjà été transmis." }.ToString(Formatting.None);
+                    work = running;
+                }
+                else
+                {
+                    if (running != null)
+                        return new JObject { ["status"] = "refuse", ["operation_en_cours"] = runningName,
+                            ["instruction"] = "Une opération Revit est encore en cours. Appelle " + WaitToolName + " pour obtenir son résultat avant tout autre outil ; ne la relance pas." }.ToString(Formatting.None);
+                    work = running = CallOnContextAsync(name, arguments);
+                    runningName = name;
+                    runningSince = DateTime.UtcNow;
+                }
+            }
+            if (await Task.WhenAny(work, Task.Delay(AnswerBefore)).ConfigureAwait(false) == work)
+            {
+                lock (runningLock) if (ReferenceEquals(running, work)) { running = null; runningName = null; }
+                return await work.ConfigureAwait(false);
+            }
+            string operation; double elapsed;
+            lock (runningLock) { operation = runningName; elapsed = (DateTime.UtcNow - runningSince).TotalSeconds; }
+            return new JObject
+            {
+                ["status"] = "en_cours",
+                ["operation"] = operation,
+                ["duree_s"] = Math.Round(elapsed),
+                ["instruction"] = "Revit travaille toujours sur cette opération ; elle n'est ni annulée ni en échec. Appelle " + WaitToolName +
+                    " (sans argument) pour attendre son résultat. Ne relance pas " + operation + " : cela créerait un doublon."
+            }.ToString(Formatting.None);
         }
 
         // Revit tools run one at a time, on the panel's context, as before.

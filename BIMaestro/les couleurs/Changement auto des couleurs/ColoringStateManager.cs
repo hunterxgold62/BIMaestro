@@ -336,7 +336,7 @@ namespace Couleur
                     {
                         Interval = TimeSpan.FromMilliseconds(250)
                     };
-                    _bimWatcher.Tick += (_, __) => UpdateBIMaestroBackground();
+                    _bimWatcher.Tick += (_, __) => global::BIMaestro.Diagnostics.PerfJournal.Run("Minuterie.BoutonRuban", UpdateBIMaestroBackground);
                     _bimWatcher.Start();
                 }
             }
@@ -1656,7 +1656,7 @@ namespace Couleur
                     return;
                 }
 
-                ApplyColors(_projectBrowserRoot);
+                global::BIMaestro.Diagnostics.PerfJournal.Run("Minuterie.ArborescenceRafraichir", () => ApplyColors(_projectBrowserRoot));
             };
             _refreshTimer.Start();
             EnsureViewHoverPollTimer(root);
@@ -1678,7 +1678,7 @@ namespace Couleur
                 Interval = TimeSpan.FromMilliseconds(50)
             };
             _viewHoverPollTimer.Tick += (_, __) =>
-                PollViewHoverPreview();
+                global::BIMaestro.Diagnostics.PerfJournal.Run("Minuterie.ArborescenceSurvol", PollViewHoverPreview);
             _viewHoverPollTimer.Start();
         }
 

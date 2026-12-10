@@ -13,12 +13,12 @@ namespace Page
 {
     /// <summary>
     /// Gère les invitations de soutien sans dépendre du réseau :
-    /// une fois après une vraie mise à jour, puis une fois après 20 usages réussis
-    /// dans cette version du plugin.
+    /// une fois après une vraie mise à jour, puis une fois deux semaines après
+    /// la première utilisation réussie de cette version du plugin.
     /// </summary>
     internal static class SupportPromptManager
     {
-        private const int UsageThreshold = 20;
+        private static readonly TimeSpan UsagePromptDelay = TimeSpan.FromDays(14);
         private static readonly TimeSpan UpdatePromptDelay = TimeSpan.FromMinutes(1);
         private const string SupportUrl = "https://ko-fi.com/bimaestro";
 
@@ -27,7 +27,6 @@ namespace Page
         private static SupportPromptState _state;
         private static bool _initialized;
         private static bool _dialogOpen;
-        private static bool _usagePromptPending;
         private static DateTime _updatePromptReadyUtc;
 
         public static void Initialize(UIControlledApplication application)
@@ -47,7 +46,7 @@ namespace Page
                 if (string.IsNullOrWhiteSpace(_state.Version))
                 {
                     _state.Version = currentVersion;
-                    _state.UsageCount = 0;
+                    _state.FirstUseUtc = null;
                     _state.UsagePromptShown = false;
                     if (HasEvidenceOfPriorUse())
                         _state.PendingUpdatePromptVersion = currentVersion;
@@ -58,14 +57,12 @@ namespace Page
                     string previousVersion = _state.Version;
                     _state.Version = currentVersion;
                     _state.PreviousVersion = previousVersion;
-                    _state.UsageCount = 0;
+                    _state.FirstUseUtc = null;
                     _state.UsagePromptShown = false;
                     _state.PendingUpdatePromptVersion = currentVersion;
                     SaveState(_state);
                 }
 
-                _usagePromptPending = !_state.UsagePromptShown
-                    && _state.UsageCount >= UsageThreshold;
                 _updatePromptReadyUtc = DateTime.UtcNow.Add(UpdatePromptDelay);
 
                 application.Idling += OnIdling;
@@ -74,8 +71,7 @@ namespace Page
 
         public static void RegisterSuccessfulUse(string buttonId)
         {
-            // Cliquer volontairement sur "Soutenir" ne doit pas rapprocher une
-            // nouvelle sollicitation.
+            // Cliquer volontairement sur "Soutenir" ne démarre pas le délai.
             if (string.Equals(buttonId, "SupportCommand", StringComparison.OrdinalIgnoreCase))
                 return;
 
@@ -84,14 +80,20 @@ namespace Page
                 if (!_initialized || _state == null || _state.UsagePromptShown)
                     return;
 
-                if (_state.UsageCount < UsageThreshold)
-                    _state.UsageCount++;
+                // Seule la première utilisation compte : elle démarre le délai.
+                if (_state.FirstUseUtc.HasValue)
+                    return;
 
-                if (_state.UsageCount >= UsageThreshold)
-                    _usagePromptPending = true;
-
+                _state.FirstUseUtc = DateTime.UtcNow;
                 SaveState(_state);
             }
+        }
+
+        private static bool IsUsagePromptDue()
+        {
+            return !_state.UsagePromptShown
+                && _state.FirstUseUtc.HasValue
+                && DateTime.UtcNow - _state.FirstUseUtc.Value >= UsagePromptDelay;
         }
 
         private static void OnIdling(object sender, IdlingEventArgs e)
@@ -108,7 +110,7 @@ namespace Page
                 bool updatePending = !string.IsNullOrWhiteSpace(_state.PendingUpdatePromptVersion);
                 if (updatePending && DateTime.UtcNow < _updatePromptReadyUtc) return;
                 showUpdate = updatePending;
-                showUsage = !showUpdate && _usagePromptPending && !_state.UsagePromptShown;
+                showUsage = !showUpdate && IsUsagePromptDue();
                 if (!showUpdate && !showUsage) return;
 
                 _dialogOpen = true;
@@ -127,7 +129,6 @@ namespace Page
                     else
                     {
                         _state.UsagePromptShown = true;
-                        _usagePromptPending = false;
                     }
 
                     SaveState(_state);
@@ -241,7 +242,7 @@ namespace Page
         {
             public string Version { get; set; }
             public string PreviousVersion { get; set; }
-            public int UsageCount { get; set; }
+            public DateTime? FirstUseUtc { get; set; }
             public bool UsagePromptShown { get; set; }
             public string PendingUpdatePromptVersion { get; set; }
         }

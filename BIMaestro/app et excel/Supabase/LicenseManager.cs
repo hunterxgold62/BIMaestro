@@ -36,7 +36,7 @@ namespace Licensing
         private static string Sanitize(string s)
             => new string((s ?? "").Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
 
-        /// <summary>SHA-256(MachineName + MAC)</summary>
+        /// <summary>SHA-256 du MachineGuid Windows (voir NetSupport).</summary>
         public static string ComputeMachineId() => NetSupport.ComputeMachineId();
 
         /// <summary>
@@ -198,7 +198,11 @@ namespace Licensing
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                 if (now >= exp) return null; // expiré
-                if (!string.Equals(mid, machineId, StringComparison.OrdinalIgnoreCase)) return null;
+                // Un jeton émis avant le passage au MachineGuid porte l'ancien
+                // identifiant : il reste valable hors ligne jusqu'à son expiration.
+                if (!string.Equals(mid, machineId, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(mid, NetSupport.ComputeLegacyMachineId(), StringComparison.OrdinalIgnoreCase))
+                    return null;
 
                 return tok;
             }

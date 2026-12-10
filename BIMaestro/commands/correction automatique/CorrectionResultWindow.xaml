@@ -137,7 +137,7 @@
                         </WrapPanel>
                     </Border>
 
-                    <Border Style="{DynamicResource Card}" Margin="0,0,0,12">
+                    <Border x:Name="ProgressCard" Style="{DynamicResource Card}" Margin="0,0,0,12">
                         <StackPanel x:Name="ProgressBarPanel" Orientation="Horizontal" VerticalAlignment="Center">
                             <ProgressBar x:Name="ProgressBar"
                                          Height="18"

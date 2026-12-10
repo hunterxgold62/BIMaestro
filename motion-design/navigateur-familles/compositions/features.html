@@ -1,0 +1,46 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; overflow: hidden; }
+    .card { position: absolute; left: 40px; top: 330px; width: 1000px; height: 700px; border-radius: 28px; overflow: hidden; background: #fff; box-shadow: 0 30px 80px rgba(17,24,39,.2), 0 0 0 6px #0F5132; transform: translateX(1100px); }
+    .media { position: absolute; left: 0; top: 0; width: 1000px; height: 700px; }
+    .head { position: absolute; top: 150px; left: 30px; right: 30px; text-align: center; font-weight: 900; font-size: 76px; letter-spacing: -0.04em; color: #111827; white-space: nowrap; opacity: 0; }
+    .head span { display: inline-block; vertical-align: middle; margin-right: 22px; margin-top: -10px; font-size: 30px; letter-spacing: 0; color: #fff; background: #0F5132; padding: 6px 16px; border-radius: 999px; }
+    .cap { position: absolute; top: 1085px; left: 30px; right: 30px; text-align: center; font-weight: 800; font-size: 54px; letter-spacing: -0.03em; color: #111827; white-space: nowrap; opacity: 0; }
+    .cap b { color: #0F5132; }
+  </style>
+  <div id="root" data-composition-id="features" data-width="1080" data-height="1350">
+    <div id="k0" class="card">
+      <video id="fv0" class="clip media" src="assets/recherche.mp4" data-start="0.1" data-duration="4.64" data-track-index="2" muted playsinline></video>
+    </div>
+    <div id="h0" class="head"><span>1/3</span>Cherche.</div>
+    <div id="c0" class="cap">Tape « porte », <b>c'est trouvé.</b></div>
+    <div id="k1" class="card">
+      <video id="fv1" class="clip media" src="assets/favoris.mp4" data-start="4.74" data-duration="5.14" data-track-index="3" muted playsinline></video>
+    </div>
+    <div id="h1" class="head"><span>2/3</span>Favoris & collections.</div>
+    <div id="c1" class="cap">Coche, <b>ajoute à ta collection.</b></div>
+    <div id="k2" class="card">
+      <video id="fv2" class="clip media" src="assets/rosace.mp4" data-start="9.88" data-duration="7.83" data-track-index="4" muted playsinline></video>
+    </div>
+    <div id="h2" class="head"><span>3/3</span>La rosace.</div>
+    <div id="c2" class="cap">Tes familles <b>sous le curseur.</b></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#k0", { x: 1100, rotation: 6, opacity: 1 }, { x: 0, rotation: 0, duration: 0.55, ease: "expo.out" }, 0.1);
+    tl.fromTo("#h0", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0.2);
+    tl.fromTo("#c0", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0.35);
+    tl.to("#k0", { x: -1100, rotation: -6, duration: 0.4, ease: "power2.in" }, 4.39);
+    tl.to(["#h0", "#c0"], { opacity: 0, y: -20, duration: 0.2 }, 4.39);
+    tl.fromTo("#k1", { x: 1100, rotation: 6, opacity: 1 }, { x: 0, rotation: 0, duration: 0.55, ease: "expo.out" }, 4.74);
+    tl.fromTo("#h1", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 4.84);
+    tl.fromTo("#c1", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 4.99);
+    tl.to("#k1", { x: -1100, rotation: -6, duration: 0.4, ease: "power2.in" }, 9.53);
+    tl.to(["#h1", "#c1"], { opacity: 0, y: -20, duration: 0.2 }, 9.53);
+    tl.fromTo("#k2", { x: 1100, rotation: 6, opacity: 1 }, { x: 0, rotation: 0, duration: 0.55, ease: "expo.out" }, 9.88);
+    tl.fromTo("#h2", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 9.98);
+    tl.fromTo("#c2", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 10.13);
+    tl.to(["#k2", "#h2", "#c2"], { y: -80, opacity: 0, duration: 0.35, ease: "power2.in" }, 17.36);
+    window.__timelines["features"] = tl;
+  </script>
+</template>

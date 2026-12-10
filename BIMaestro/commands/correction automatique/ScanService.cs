@@ -43,7 +43,8 @@ namespace ScanTextRevit
                             textsDirectlyOnSheet.Add(new ScannedTextItem
                             {
                                 Text = tn.Text,
-                                ElementId = tn.Id.GetIdLongValue().ToString()
+                                ElementId = tn.Id.GetIdLongValue().ToString(),
+                                Kind = TextSourceKind.TextNote
                             });
                         }
                     }
@@ -62,7 +63,8 @@ namespace ScanTextRevit
                             textsDirectlyOnSheet.Add(new ScannedTextItem
                             {
                                 Text = tagText,
-                                ElementId = tag.Id.GetIdLongValue().ToString()
+                                ElementId = tag.Id.GetIdLongValue().ToString(),
+                                Kind = TextSourceKind.Tag
                             });
                         }
                     }
@@ -81,7 +83,8 @@ namespace ScanTextRevit
                             textsDirectlyOnSheet.Add(new ScannedTextItem
                             {
                                 Text = text,
-                                ElementId = fs.Id.GetIdLongValue().ToString()
+                                ElementId = fs.Id.GetIdLongValue().ToString(),
+                                Kind = TextSourceKind.Parameter
                             });
                         }
                     }
@@ -93,7 +96,8 @@ namespace ScanTextRevit
                         textsDirectlyOnSheet.Add(new ScannedTextItem
                         {
                             Text = text,
-                            ElementId = sheet.Id.GetIdLongValue().ToString()
+                            ElementId = sheet.Id.GetIdLongValue().ToString(),
+                            Kind = TextSourceKind.Parameter
                         });
                     }
 
@@ -106,7 +110,8 @@ namespace ScanTextRevit
                             textsDirectlyOnSheet.Add(new ScannedTextItem
                             {
                                 Text = text,
-                                ElementId = sheet.Id.GetIdLongValue().ToString()
+                                ElementId = sheet.Id.GetIdLongValue().ToString(),
+                                Kind = TextSourceKind.Revision
                             });
                         }
                     }
@@ -124,7 +129,8 @@ namespace ScanTextRevit
                             textsDirectlyOnSheet.Add(new ScannedTextItem
                             {
                                 Text = text,
-                                ElementId = tb.Id.GetIdLongValue().ToString()
+                                ElementId = tb.Id.GetIdLongValue().ToString(),
+                                Kind = TextSourceKind.Parameter
                             });
                         }
                     }
@@ -173,6 +179,48 @@ namespace ScanTextRevit
         }
 
         /// <summary>
+        /// Relit uniquement les annotations sélectionnées (textes, étiquettes, symboles d'annotation).
+        /// Retourne une liste vide si la sélection n'en contient aucune.
+        /// </summary>
+        public Dictionary<string, List<ScannedTextItem>> ScanSelectedAnnotations(Document doc, View activeView, ICollection<ElementId> selectedIds)
+        {
+            var result = new Dictionary<string, List<ScannedTextItem>>();
+            var texts = new List<ScannedTextItem>();
+
+            foreach (ElementId id in selectedIds)
+            {
+                Element element = doc.GetElement(id);
+                if (element is TextNote tn)
+                {
+                    if (!string.IsNullOrEmpty(tn.Text))
+                        texts.Add(new ScannedTextItem { Text = tn.Text, ElementId = tn.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.TextNote });
+                }
+                else if (element is IndependentTag tag)
+                {
+                    string tagText = tag.TagText;
+                    if (!string.IsNullOrEmpty(tagText))
+                        texts.Add(new ScannedTextItem { Text = tagText, ElementId = tag.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.Tag });
+                }
+                else if (element is FamilyInstance fi &&
+                         fi.Category != null &&
+                         fi.Category.Id.GetIdLongValue() == (long)BuiltInCategory.OST_GenericAnnotation)
+                {
+                    foreach (var text in GetAllStringParameters(fi, doc))
+                        texts.Add(new ScannedTextItem { Text = text, ElementId = fi.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.Parameter });
+                }
+            }
+
+            var filtered = FilterAndDeduplicate(texts);
+            if (filtered.Count > 0)
+            {
+                string viewName = activeView?.Name ?? "";
+                long viewId = activeView != null ? activeView.Id.GetIdLongValue() : 0;
+                result[$"Sélection : {viewName} (Id {viewId})"] = filtered;
+            }
+            return result;
+        }
+
+        /// <summary>
         /// Scanne une vue (ou nomenclature) et retourne tous les textes.
         /// </summary>
         private List<ScannedTextItem> ScanSingleView(Document doc, View view)
@@ -185,7 +233,7 @@ namespace ScanTextRevit
                 var scheduleTexts = ScanSchedule(doc, schedule);
                 foreach (var text in scheduleTexts)
                 {
-                    result.Add(new ScannedTextItem { Text = text, ElementId = view.Id.GetIdLongValue().ToString() });
+                    result.Add(new ScannedTextItem { Text = text, ElementId = view.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.Schedule });
                 }
                 return result;
             }
@@ -200,7 +248,7 @@ namespace ScanTextRevit
             {
                 if (!string.IsNullOrEmpty(tn.Text))
                 {
-                    result.Add(new ScannedTextItem { Text = tn.Text, ElementId = tn.Id.GetIdLongValue().ToString() });
+                    result.Add(new ScannedTextItem { Text = tn.Text, ElementId = tn.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.TextNote });
                 }
             }
 
@@ -215,7 +263,7 @@ namespace ScanTextRevit
                 string tagText = tag.TagText;
                 if (!string.IsNullOrEmpty(tagText))
                 {
-                    result.Add(new ScannedTextItem { Text = tagText, ElementId = tag.Id.GetIdLongValue().ToString() });
+                    result.Add(new ScannedTextItem { Text = tagText, ElementId = tag.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.Tag });
                 }
             }
 
@@ -230,7 +278,7 @@ namespace ScanTextRevit
                 var paramTexts = GetAllStringParameters(fs, doc);
                 foreach (var text in paramTexts)
                 {
-                    result.Add(new ScannedTextItem { Text = text, ElementId = fs.Id.GetIdLongValue().ToString() });
+                    result.Add(new ScannedTextItem { Text = text, ElementId = fs.Id.GetIdLongValue().ToString(), Kind = TextSourceKind.Parameter });
                 }
             }
 

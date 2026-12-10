@@ -79,6 +79,10 @@ namespace BIMaestro.Codex
                         bridge.AllowChanges = request.Value<bool>("allowChanges");
                         bridge.ApplyDirectly = request.Value<bool>("applyDirectly");
                         bridge.FamilyOutputRoot = request.Value<bool>("useClaude") ? CodexFamilyBuilder.ClaudeOutputRoot : CodexFamilyBuilder.OutputRoot;
+                        // Quick creation (family browser): nothing shown, Revit left to the work.
+                        bool quick = request.Value<bool?>("backgroundCreation") == true;
+                        bridge.BackgroundCreation = quick;
+                        bridge.Unattended = quick;
                         return bridge.CallAsync((string)request["tool"], request["args"] as JObject ?? new JObject());
                     }).Task.ConfigureAwait(false);
                     object result = await operation.ConfigureAwait(false);
@@ -148,12 +152,33 @@ namespace BIMaestro.Codex
             throw new TimeoutException("Le Revit séparé n'a pas établi la liaison avec Famille IA.");
         }
 
-        internal async Task<object> CallAsync(string tool, JObject args, bool shareContext, bool allowChanges, bool applyDirectly, bool useClaude)
+        // Starts another Revit of the same version, which opens the pipe once loaded (BIMaestroApp idling).
+        internal static (Process process, CodexDedicatedRevitClient client) Launch(bool minimized)
+        {
+            string executablePath = Process.GetCurrentProcess().MainModule.FileName;
+            if (!string.Equals(Path.GetFileName(executablePath), "Revit.exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Exécutable Revit introuvable pour lancer le Revit séparé.");
+            string pipeName = "BIMaestro-Family-" + Guid.NewGuid().ToString("N");
+            string secret = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            var launch = new ProcessStartInfo(executablePath)
+            {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executablePath),
+                WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal
+            };
+            launch.EnvironmentVariables["BIMAESTRO_FAMILY_DEDICATED"] = "1";
+            launch.EnvironmentVariables["BIMAESTRO_FAMILY_PIPE"] = pipeName;
+            launch.EnvironmentVariables["BIMAESTRO_FAMILY_SECRET"] = secret;
+            var process = Process.Start(launch) ?? throw new InvalidOperationException("Le Revit séparé n'a pas démarré.");
+            return (process, new CodexDedicatedRevitClient(pipeName, secret));
+        }
+
+        internal async Task<object> CallAsync(string tool, JObject args, bool shareContext, bool allowChanges, bool applyDirectly, bool useClaude, bool backgroundCreation = false)
         {
             var response = await ExchangeAsync(new JObject {
                 ["command"] = "call", ["tool"] = tool, ["args"] = args,
                 ["shareContext"] = shareContext, ["allowChanges"] = allowChanges,
-                ["applyDirectly"] = applyDirectly, ["useClaude"] = useClaude
+                ["applyDirectly"] = applyDirectly, ["useClaude"] = useClaude,
+                ["backgroundCreation"] = backgroundCreation
             });
             if (response["artifact"] is JObject artifact)
                 return new CodexFamilyArtifact {

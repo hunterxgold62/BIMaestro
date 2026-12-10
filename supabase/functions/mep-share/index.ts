@@ -10,6 +10,7 @@ const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ??
   Deno.env.get("SERVICE_ROLE_KEY") ?? "";
 const jwtSecret = Deno.env.get("JWT_SECRET") ?? "";
+const cleanupSecret = Deno.env.get("MEP_CLEANUP_SECRET") ?? "";
 if (!supabaseUrl || !serviceRoleKey || !jwtSecret) {
   throw new Error("Missing Supabase configuration");
 }
@@ -27,6 +28,9 @@ const allowedOrigins = new Set([
   "https://bimaestro-mep-viewer.hunterxgold.chatgpt.site",
   "http://localhost:3000",
 ]);
+const retentionDays = 90;
+const licenseStorageBytes = 1_000_000_000;
+const retentionDeadline = () => new Date(Date.now() + retentionDays * 86400000).toISOString();
 const maxPackageBytes = 50 * 1024 * 1024;
 const maxViewerStorageBytes = 850 * 1024 * 1024;
 const r2WorkerUrl = "https://bimaestro-maquette-pilot.bimaestro-community.workers.dev";
@@ -81,9 +85,17 @@ async function licenseIdentity(req: Request): Promise<{ licenseHash: string; lic
   catch { throw new HttpError(401, "Jeton de licence invalide"); }
   const licenseKey = typeof payload?.license_key === "string" ? payload.license_key.trim() : "";
   const machineId = typeof payload?.machine_id === "string" ? payload.machine_id.trim() : "";
-  if (!licenseKey || !machineId) throw new HttpError(401, "Licence requise");
+  if (!licenseKey || !machineId || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now() / 1000)
+    throw new HttpError(401, "Licence requise ou expirée");
+  const { data: license, error: licenseError } = await admin.from("licenses")
+    .select("status, expires_at, machine_ids").eq("license_key", licenseKey).maybeSingle();
+  if (licenseError) throw new HttpError(503, "Vérification de la licence indisponible");
+  if (!license || license.status !== "active" || !(Date.parse(license.expires_at) > Date.now()) ||
+      !Array.isArray(license.machine_ids) || !license.machine_ids.some((id: unknown) =>
+        typeof id === "string" && id.trim() === machineId))
+    throw new HttpError(403, "Licence ou poste désactivé");
   const { data: profile } = await admin.from("license_profiles")
-    .select("first_name, last_name, email")
+    .select("first_name, last_name")
     .eq("license_key", licenseKey)
     .order("last_seen_at", { ascending: false })
     .limit(1)
@@ -91,7 +103,7 @@ async function licenseIdentity(req: Request): Promise<{ licenseHash: string; lic
   const fullName = [profile?.first_name, profile?.last_name]
     .filter((part) => typeof part === "string" && part.trim())
     .join(" ").trim();
-  const userName = fullName || (typeof profile?.email === "string" && profile.email.trim()) || "Utilisateur BIMaestro";
+  const userName = fullName || "Utilisateur BIMaestro";
   return { licenseHash: await sha256(licenseKey), licenseKey, userName: cleanName(userName, "Utilisateur BIMaestro") };
 }
 
@@ -120,7 +132,7 @@ async function publicationOwned(publicationId: string, ownerHash: string) {
 }
 
 function requireUpload(publication: any, revision: number) {
-  if (!Number.isSafeInteger(revision) || revision !== publication.revision_counter ||
+  if (publication.revoked_at || !Number.isSafeInteger(revision) || revision !== publication.revision_counter ||
       revision <= publication.active_revision || new Date(publication.upload_until || 0).getTime() <= Date.now())
     throw new HttpError(409, "Cet envoi a expiré ou a été remplacé. Relancez la publication.");
 }
@@ -133,7 +145,7 @@ async function reserveUpload(publicationId: string, ownerHash: string) {
 }
 
 async function releaseUpload(publicationId: string, revision: number) {
-  await admin.from("mep_publications").update({ upload_until: null })
+  await admin.from("mep_publications").update({ upload_until: null, pending_upload_bytes: null })
     .eq("id", publicationId).eq("revision_counter", revision);
 }
 
@@ -147,12 +159,15 @@ async function removeAssets(paths: string[]) {
 
 async function removeExportAssets(item: { publication_id: string; revision: number; storage_path: string; manifest?: { storage_backend?: string; assets?: Asset[] } }) {
   if (item.manifest?.storage_backend !== "r2") return removeAssets(exportPaths(item));
+  if (!cleanupSecret) return { error: new Error("Missing MEP cleanup configuration") };
   const names = item.manifest.assets?.map(asset => asset.name) ?? [];
+  if (!names.length) return { error: new Error("Missing R2 asset inventory") };
   for (let offset = 0; offset < names.length; offset += 100) {
     let result: Response;
     try {
       result = await fetch(`${r2WorkerUrl}/delete`, {
-        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${serviceRoleKey}` },
+        method: "POST", signal: AbortSignal.timeout(20_000),
+        headers: { "content-type": "application/json", authorization: `Bearer ${cleanupSecret}` },
         body: JSON.stringify({ publicationId: item.publication_id, revision: item.revision, names: names.slice(offset, offset + 100) }),
       });
     } catch (error) { return { error }; }
@@ -161,13 +176,15 @@ async function removeExportAssets(item: { publication_id: string; revision: numb
   return { error: null };
 }
 
-async function cleanupExpiredPublications() {
+async function cleanupExpiredPublications(strict = false) {
   const now = new Date().toISOString();
   // Keep the lightweight collaborative state after the 3D files expire.
   // The inner join skips already cleaned shares so they cannot starve the batch.
-  const { data: expired } = await admin.from("mep_publications").select("id, owner_license_hash, mep_exports!inner(id)")
+  const { data: expired, error: expiredError } = await admin.from("mep_publications").select("id, owner_license_hash, mep_exports!inner(id)")
     .or(`expires_at.lt.${now},revoked_at.not.is.null`)
     .or(`upload_until.is.null,upload_until.lt.${now}`).limit(50);
+  if (strict && expiredError) throw expiredError;
+  let batchFailed = false;
   for (const item of expired ?? []) {
     // Claim the same lease as publications and management, then recheck expiry.
     // A share extended since the initial scan must not lose its geometry.
@@ -184,42 +201,65 @@ async function cleanupExpiredPublications() {
       if (revisionsError) throw new HttpError(500, "Nettoyage des fichiers indisponible");
       for (const revision of revisions ?? []) {
         const { error } = await removeExportAssets(revision);
-        if (error) return;
+        if (error) {
+          if (strict) throw error;
+          return;
+        }
         const { error: deleteError } = await admin.from("mep_exports").delete()
           .eq("publication_id", revision.publication_id).eq("revision", revision.revision);
-        if (deleteError) return;
+        if (deleteError) {
+          if (strict) throw deleteError;
+          return;
+        }
       }
+    } catch (error) {
+      if (!strict) throw error;
+      batchFailed = true;
     } finally { await releaseUpload(item.id, Number(lease)); }
   }
-  // Never purge an active share, even if its data deadline is older.
-  // Purge only after all its geometry has been removed successfully.
-  const { data: obsolete } = await admin.from("mep_publications").select("id, mep_exports(id)")
-    .lt("data_expires_at", now).lt("expires_at", now)
-    .or(`upload_until.is.null,upload_until.lt.${now}`);
-  const obsoleteIds = (obsolete ?? []).filter(item => !item.mep_exports?.length).map(item => item.id);
-  if (obsoleteIds.length) await admin.from("mep_publications").delete().in("id", obsoleteIds)
-    .lt("data_expires_at", now).lt("expires_at", now)
-    .or(`upload_until.is.null,upload_until.lt.${now}`);
+  const { error: purgeError } = await admin.rpc("mep_purge_expired_publications");
+  if (strict && (purgeError || batchFailed)) throw new HttpError(503, "Nettoyage des partages expirés incomplet");
 }
 
-async function cleanupSupersededExports(publicationId: string, activeRevision: number) {
-  const { data: superseded, error: listError } = await admin.from("mep_exports")
-    .select("publication_id, revision, storage_path, manifest")
-    .eq("publication_id", publicationId)
-    .lt("revision", activeRevision);
-  if (listError || !superseded?.length) {
-    if (listError) console.error("mep-share superseded export lookup", listError);
-    return;
+async function cleanupAbandonedExports() {
+  const cutoff = new Date(Date.now() - 32 * 60_000).toISOString();
+  const { data: candidates, error } = await admin.rpc("mep_abandoned_export_publications", { p_before: cutoff });
+  if (error) throw new HttpError(503, "Recherche des envois abandonnés indisponible");
+  let batchFailed = false;
+  for (const candidate of candidates ?? []) {
+    const { data: lease, error: lockError } = await admin.rpc("mep_reserve_upload", {
+      p_id: candidate.id, p_owner: candidate.owner_license_hash,
+    });
+    if (lockError) throw new HttpError(503, "Protection du nettoyage indisponible");
+    if (!lease) continue;
+    try {
+      const current = await publicationOwned(candidate.id, candidate.owner_license_hash);
+      const { data: obsolete, error: listError } = await admin.from("mep_exports")
+        .select("publication_id, revision, storage_path, manifest")
+        .eq("publication_id", current.id).neq("revision", current.active_revision)
+        .lt("export_date", cutoff);
+      if (listError) throw listError;
+      for (const item of obsolete ?? []) {
+        const { error: storageError } = await removeExportAssets(item);
+        if (storageError) throw storageError;
+        const { error: deleteError } = await admin.from("mep_exports").delete()
+          .eq("publication_id", item.publication_id).eq("revision", item.revision);
+        if (deleteError) throw deleteError;
+      }
+    } catch {
+      batchFailed = true;
+    } finally { await releaseUpload(candidate.id, Number(lease)); }
   }
-  for (const item of superseded) {
-    const { error: storageError } = await removeExportAssets(item);
-    if (storageError) { console.error("mep-share superseded storage cleanup", storageError); return; }
-  }
-  const { error: deleteError } = await admin.from("mep_exports")
-    .delete()
-    .eq("publication_id", publicationId)
-    .lt("revision", activeRevision);
-  if (deleteError) console.error("mep-share superseded export cleanup", deleteError);
+  if (batchFailed) throw new HttpError(503, "Nettoyage des envois abandonnés incomplet");
+}
+
+async function publicationQuota(req: Request) {
+  const identity = await licenseIdentity(req);
+  const { data: usage, error } = await admin.rpc("mep_license_storage_usage", {
+    p_owner: identity.licenseHash,
+  }).single();
+  if (error || !usage) throw new HttpError(503, "Quota de publication indisponible");
+  return { remainingBytes: Math.max(0, licenseStorageBytes - Number(usage.used)) };
 }
 
 async function startPublication(req: Request, body: any) {
@@ -232,9 +272,10 @@ async function startPublication(req: Request, body: any) {
   if (!Number.isSafeInteger(packageBytes) || packageBytes <= 0 || packageBytes > (useR2 ? maxR2PackageBytes : assets ? 512 * 1024 * 1024 : maxPackageBytes)) {
     throw new HttpError(413, "Taille de paquet invalide");
   }
+  if (packageBytes > licenseStorageBytes) throw new HttpError(413, "Une maquette peut occuper au maximum 1 Go.");
   if (!/^[0-9a-f]{64}$/.test(packageSha256)) throw new HttpError(400, "Empreinte SHA-256 invalide");
-  await cleanupExpiredPublications();
   if (!useR2) {
+    await cleanupExpiredPublications();
     const { data: storedBytes, error: storageUsageError } = await admin.rpc("mep_viewer_storage_bytes");
     if (storageUsageError) throw new HttpError(500, "Quota de stockage indisponible");
     if (Number(storedBytes) + packageBytes > maxViewerStorageBytes) {
@@ -243,6 +284,7 @@ async function startPublication(req: Request, body: any) {
   }
   const modelKeyHash = await sha256(String(body.modelKey ?? "model"));
   let publication: any;
+  let createdPublication = false;
   let viewerToken: string | null = null;
   let editorToken: string | null = null;
 
@@ -260,7 +302,7 @@ async function startPublication(req: Request, body: any) {
     viewerToken = randomToken();
     editorToken = randomToken();
     const slug = randomToken(9).toLowerCase();
-    const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
+    const expiresAt = retentionDeadline();
     const viewerTokenHash = await sha256(viewerToken);
     const editorTokenHash = await sha256(editorToken);
     const editorLink = `https://viewer.bimaestro.fr/#/share/${editorToken}`;
@@ -280,9 +322,23 @@ async function startPublication(req: Request, body: any) {
       : await admin.from("mep_publications").insert(values).select("*").single();
     if (error) throw new HttpError(500, error.message);
     publication = data;
+    createdPublication = !retained;
   }
 
-  const revision = await reserveUpload(publication.id, identity.licenseHash);
+  const { data: reservation, error: quotaError } = await admin.rpc("mep_reserve_quota_upload", {
+    p_id: publication.id, p_owner: identity.licenseHash, p_bytes: packageBytes,
+  });
+  if (createdPublication && !reservation?.revision) {
+    await admin.from("mep_publications").delete().eq("id", publication.id).eq("revision_counter", 0);
+  }
+  if (quotaError || !reservation) throw new HttpError(503, "Quota de publication indisponible");
+  if (reservation.revision === undefined) {
+    const format = (bytes: number) => new Intl.NumberFormat("fr-FR").format(Math.floor(bytes / 1000) / 1000);
+    const available = Number(reservation.availableBytes);
+    throw new HttpError(409, `Quota de 1 Go atteint. Espace disponible pour cette maquette : ${format(available)} Mo. Supprimez une maquette publiée ou attendez son expiration.`);
+  }
+  if (!reservation.revision) throw new HttpError(409, "Un envoi ou une suppression est déjà en cours. Réessayez après sa fin.");
+  const revision = Number(reservation.revision);
   try {
   if (new Date(publication.expires_at).getTime() <= Date.now()) {
     viewerToken = randomToken(); editorToken = randomToken();
@@ -290,7 +346,7 @@ async function startPublication(req: Request, body: any) {
       viewer_token_hash: await sha256(viewerToken), editor_token_hash: await sha256(editorToken),
       editor_link: `https://viewer.bimaestro.fr/#/share/${editorToken}`,
     }).eq("id", publication.id).eq("revision_counter", revision);
-    if (error) { await releaseUpload(publication.id, revision); throw new HttpError(500, "Renouvellement des liens impossible"); }
+    if (error) throw new HttpError(503, "Renouvellement des liens impossible");
   }
   const storagePath = assets ? `${publication.id}/${revision}/index.zip` : `${publication.id}/${revision}.bimaestro-mep.zip`;
   const valveIds = Array.isArray(body.valveIds)
@@ -308,10 +364,10 @@ async function startPublication(req: Request, body: any) {
     package_bytes: packageBytes,
     editor_link: publication.editor_link,
     export_date: new Date().toISOString(),
-    manifest: { ...(typeof body.manifest === "object" && body.manifest ? body.manifest : {}), ...(assets ? { assets } : {}), storage_backend: useR2 ? "r2" : "supabase" },
+    manifest: { ...(typeof body.manifest === "object" && body.manifest ? body.manifest : {}), assets: assets ?? undefined, storage_backend: useR2 ? "r2" : "supabase" },
     valve_ids: valveIds,
   });
-  if (revisionError) { await releaseUpload(publication.id, revision); throw new HttpError(409, revisionError.message); }
+  if (revisionError) throw new HttpError(503, "Création de la révision indisponible");
   let upload: { path: string; token: string; signedUrl: string } | null = null;
   if (!useR2) {
     const { data, error } = await admin.storage.from("mep-publications").createSignedUploadUrl(storagePath);
@@ -321,8 +377,7 @@ async function startPublication(req: Request, body: any) {
   return {
     publicationId: publication.id,
     revision,
-    expiresAt: new Date(publication.expires_at).getTime() <= Date.now()
-      ? new Date(Date.now() + 30 * 86400000).toISOString() : publication.expires_at,
+    expiresAt: new Date(Math.max(Date.parse(retentionDeadline()), Date.parse(publication.expires_at))).toISOString(),
     uploadPath: upload?.path ?? storagePath,
     uploadToken: upload?.token ?? "",
     uploadUrl: upload?.signedUrl ?? "",
@@ -343,9 +398,8 @@ async function completePublication(req: Request, body: any) {
   if (!candidate) throw new HttpError(404, "Révision introuvable");
   const assets = candidate.manifest?.assets as Asset[] | undefined;
   const expected = assets || [{ name: `${revision}.bimaestro-mep.zip`, bytes: Number(candidate.package_bytes) }];
-  if (Number(publication.active_revision) === revision) {
-    await releaseUpload(publication.id, revision);
-    return { publicationId: publication.id, revision, active: true, removedValveIds: [] };
+  if (Number(publication.active_revision) === revision && !publication.revoked_at && Date.parse(publication.expires_at) > Date.now()) {
+    return { publicationId: publication.id, revision, active: true, expiresAt: publication.expires_at, removedValveIds: [] };
   }
   requireUpload(publication, revision);
   let verified: { expected: number; valid: number; bytes: number } | null = null;
@@ -356,7 +410,7 @@ async function completePublication(req: Request, body: any) {
       let response: Response;
       try {
         response = await fetch(`${r2WorkerUrl}/verify`, {
-          method: "POST",
+          method: "POST", signal: AbortSignal.timeout(20_000),
           headers: { "content-type": "application/json", authorization: req.headers.get("authorization") ?? "" },
           body: JSON.stringify({ publicationId: publication.id, revision, names }),
         });
@@ -377,40 +431,12 @@ async function completePublication(req: Request, body: any) {
   }
   if (!verified || verified.expected !== expected.length || verified.valid !== expected.length || Number(verified.bytes) !== Number(candidate.package_bytes))
     throw new HttpError(409, "Des zones sont absentes ou incomplètes. Relancez la publication.");
-  const { data: activated, error } = await admin.from("mep_publications").update({
-    active_revision: revision,
-    // Reopening an expired share starts a new 30-day access period only
-    // after the replacement geometry has been successfully verified.
-    ...(new Date(publication.expires_at).getTime() <= Date.now()
-      ? { expires_at: new Date(Date.now() + 30 * 86400000).toISOString() } : {}),
-    updated_at: new Date().toISOString(),
-  }).eq("id", publication.id).eq("active_revision", publication.active_revision)
-    .eq("revision_counter", revision).gt("upload_until", new Date().toISOString())
-    .select("id").maybeSingle();
-  if (error || !activated) throw new HttpError(409, "Une autre publication a déjà été activée");
-
-  const { data: activeRevision } = await admin.from("mep_exports")
-    .select("valve_ids").eq("publication_id", publication.id).eq("revision", revision).single();
-  const compatible = new Set<string>(activeRevision?.valve_ids ?? []);
-  let removedValveIds: string[] = [];
-  // Read the current scenario after activation. An old snapshot would erase
-  // annotations saved by another participant during the upload.
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const current = await currentScenario(publication.id);
-    const previousValves = (current.state?.valves ?? {}) as Record<string, boolean>;
-    const valves = Object.fromEntries(Object.entries(previousValves).filter(([id]) => compatible.has(id)));
-    removedValveIds = Object.keys(previousValves).filter(id => !compatible.has(id));
-    const { data: pruned, error: pruneError } = await admin.from("mep_publications").update({
-      scenario_state: { ...current.state, valves }, scenario_revision: current.revision + 1,
-      scenario_updated_at: new Date().toISOString(),
-    }).eq("id", publication.id).eq("scenario_revision", current.revision).select("id").maybeSingle();
-    if (pruneError) throw new HttpError(500, "Synchronisation du scénario impossible");
-    if (pruned) break;
-    if (attempt === 3) throw new HttpError(409, "Le scénario est en cours de modification. Rechargez le partage.");
-  }
-  await cleanupSupersededExports(publication.id, revision);
-  await releaseUpload(publication.id, revision);
-  return { publicationId: publication.id, revision, active: true, removedValveIds };
+  const { data: activated, error } = await admin.rpc("mep_activate_verified_export", {
+    p_id: publication.id, p_owner: identity.licenseHash, p_revision: revision,
+  });
+  if (error) throw new HttpError(503, "Activation temporairement indisponible");
+  if (!activated) throw new HttpError(409, "Cet envoi a expiré ou a été remplacé.");
+  return { publicationId: publication.id, revision, active: true, ...activated };
 }
 
 async function resolveShare(body: any) {
@@ -428,7 +454,6 @@ async function resolveShare(body: any) {
     if (signedError || !signed) throw new HttpError(500, signedError?.message ?? "Fichier indisponible");
     packageUrl = signed.signedUrl;
   }
-  await cleanupSupersededExports(access.publication.id, access.publication.active_revision);
   if (revision.manifest?.storage_backend !== "r2") {
     const { error: budgetError } = await admin.rpc("reserve_mep_viewer_usage", {
       p_publication_id: access.publication.id,
@@ -666,11 +691,11 @@ async function r2PublishAccess(req: Request, body: any, verifyBatch: boolean) {
   }
   const asset = declared.get(body.name);
   if (!asset) throw new HttpError(404, "Fichier inconnu");
-  return { publicationId: publication.id, publicationName: publication.name, revision, asset };
+  return { publicationId: publication.id, publicationName: publication.name, revision, asset, uploadUntil: publication.upload_until };
 }
 
 async function r2DeleteAccess(req: Request, body: any) {
-  if (req.headers.get("authorization") !== `Bearer ${serviceRoleKey}`) throw new HttpError(403, "Accès refusé");
+  if (!cleanupSecret || req.headers.get("authorization") !== `Bearer ${cleanupSecret}`) throw new HttpError(403, "Accès refusé");
   const publicationId = String(body.publicationId ?? "");
   const revision = Number(body.revision);
   const { data: publication } = await admin.from("mep_publications")
@@ -730,7 +755,12 @@ async function managePublication(req: Request, body: any) {
   const identity = await licenseIdentity(req);
   const publication = await publicationOwned(String(body.publicationId ?? ""), identity.licenseHash);
   if (body.command === "abort-upload") {
-    await releaseUpload(publication.id, Number(body.revision));
+    const revision = Number(body.revision);
+    if (!Number.isSafeInteger(revision) || revision < 1) throw new HttpError(400, "Révision invalide");
+    const { error } = await admin.rpc("mep_abort_upload", {
+      p_id: publication.id, p_owner: identity.licenseHash, p_revision: revision,
+    });
+    if (error) throw new HttpError(503, "Annulation temporairement indisponible");
     return { aborted: true };
   }
   if (body.command === "delete") {
@@ -778,29 +808,58 @@ async function managePublication(req: Request, body: any) {
   if (body.command === "extend") {
     const lease = await reserveUpload(publication.id, identity.licenseHash);
     try {
-    const { data: geometry, error } = await admin.from("mep_exports").select("id")
-      .eq("publication_id", publication.id).eq("revision", publication.active_revision).maybeSingle();
-    if (error) throw new HttpError(503, "Vérification de la maquette indisponible");
-    if (!geometry || publication.revoked_at) throw new HttpError(409, "La maquette 3D a été nettoyée. Publiez une nouvelle révision ; vos réservations seront conservées.");
-    const days = Math.max(1, Math.min(365, Number(body.days) || 30));
-    const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
-    const { error: extendError } = await admin.from("mep_publications").update({ expires_at: expiresAt, updated_at: new Date().toISOString() }).eq("id", publication.id);
-    if (extendError) throw new HttpError(503, "Prolongation impossible");
-    return { expiresAt };
+      const days = Math.max(1, Math.min(365, Math.trunc(Number(body.days)) || 30));
+      const { data: expiresAt, error } = await admin.rpc("mep_extend_quota_publication", {
+        p_id: publication.id, p_owner: identity.licenseHash, p_lease: lease,
+        p_days: days,
+      });
+      if (error) throw new HttpError(503, "Prolongation impossible");
+      if (!expiresAt) throw new HttpError(409, "La maquette 3D a expiré ou a été nettoyée. Republiez-la pour retrouver vos réservations.");
+      return { expiresAt };
     } finally { await releaseUpload(publication.id, lease); }
   }
   throw new HttpError(400, "Commande de gestion inconnue");
+}
+
+async function readMepRequest(req: Request) {
+  const maxBytes = 16 * 1024 * 1024;
+  if (!req.body) throw new HttpError(400, "Requête vide");
+  let size = 0;
+  const stream = req.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      if (size > maxBytes) throw new HttpError(413, "Requête trop volumineuse");
+      controller.enqueue(chunk);
+    },
+  }));
+  let value: unknown;
+  try { value = await new Response(stream).json(); }
+  catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, "JSON invalide");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "Requête invalide");
+  return value as Record<string, unknown>;
 }
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
   if (req.method !== "POST") return response(req, { error: "Method not allowed" }, 405);
   try {
-    const body = await req.json();
+    const body = await readMepRequest(req);
     let result: unknown;
     switch (body.action) {
+      case "cleanup": {
+        if (!cleanupSecret || req.headers.get("authorization") !== `Bearer ${cleanupSecret}`)
+          throw new HttpError(403, "Accès refusé");
+        try { await cleanupExpiredPublications(true); }
+        finally { await cleanupAbandonedExports(); }
+        result = { cleaned: true };
+        break;
+      }
       case "publish-asset": result = await publishAsset(req, body); break;
       case "tile": result = await tileUrl(body); break;
+      case "publication-quota": result = await publicationQuota(req); break;
       case "publish-start": result = await startPublication(req, body); break;
       case "publish-complete": result = await completePublication(req, body); break;
       case "resolve": result = await resolveShare(body); break;
@@ -819,7 +878,7 @@ serve(async (req) => {
     return response(req, result);
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 500;
-    console.error("mep-share", error);
-    return response(req, { error: error instanceof Error ? error.message : "Erreur interne" }, status);
+    if (status >= 500) console.error("mep-share", { status, error: error instanceof Error ? error.name : "DatabaseError" });
+    return response(req, { error: status !== 500 && error instanceof HttpError ? error.message : "Erreur interne du partage" }, status);
   }
 });

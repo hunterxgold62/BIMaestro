@@ -21,10 +21,17 @@ namespace IA
         public CorrectionDialogResult CorrectionResult { get; set; } = CorrectionDialogResult.None;
         public string CorrectedText { get; private set; } = "";
 
+        private static readonly string[] StyleKeys = { "Classique", "Professionnelle", "Baratin", "Cool", "Personnalisé" };
         private readonly string _originalText;
         private readonly string _jwt;
 
         public CorrectionWindow(string originalText, string baselineCorrectedText, string jwt)
+            : this(originalText, baselineCorrectedText, jwt, null)
+        {
+        }
+
+        /// <param name="confirmLabel">Libellé du bouton de validation (ex. « Appliquer » depuis l'audit).</param>
+        public CorrectionWindow(string originalText, string baselineCorrectedText, string jwt, string confirmLabel)
         {
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
@@ -39,11 +46,23 @@ namespace IA
             originalTextBox.Text = originalText;
             proposalsListBox.Items.Clear();
             proposalsListBox.Items.Add(CreateListBoxItemFromText(baselineCorrectedText));
+            proposalsListBox.SelectedIndex = 0;
             CorrectedText = baselineCorrectedText;
+            finalTextBox.Text = baselineCorrectedText;
+            if (!string.IsNullOrEmpty(confirmLabel))
+                okButton.Content = confirmLabel;
 
-            // Événements UI
+            // Événements UI (le double-clic est déjà relié dans le XAML)
             styleComboBox.SelectionChanged += styleComboBox_SelectionChanged;
-            proposalsListBox.MouseDoubleClick += proposalsListBox_MouseDoubleClick;
+            proposalsListBox.SelectionChanged += proposalsListBox_SelectionChanged;
+        }
+
+        // La proposition choisie remplit le texte final, que l'utilisateur peut encore retoucher
+        // (termes techniques, abréviations) avant de valider.
+        private void proposalsListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (proposalsListBox.SelectedItem is ListBoxItem lbi)
+                finalTextBox.Text = GetPlainTextFromListBoxItem(lbi);
         }
 
         private void HelpButton_Click(object sender, RoutedEventArgs e)
@@ -60,8 +79,7 @@ namespace IA
 
         private void okButton_Click(object sender, RoutedEventArgs e)
         {
-            if (proposalsListBox.SelectedItem is ListBoxItem lbi)
-                CorrectedText = GetPlainTextFromListBoxItem(lbi);
+            CorrectedText = (finalTextBox.Text ?? string.Empty).Trim();
 
             CorrectionResult = CorrectionDialogResult.OK;
             DialogResult = true;
@@ -78,7 +96,8 @@ namespace IA
         // === On remplace le HttpClient direct par AiClient.SendOpenAI ===
         private async void rephraseButton_Click(object sender, RoutedEventArgs e)
         {
-            string style = (styleComboBox.SelectedItem as ComboBoxItem)?.Content.ToString() ?? "Classique";
+            // Par index : le libellé affiché est traduit en anglais.
+            string style = StyleKeys[Math.Max(0, Math.Min(StyleKeys.Length - 1, styleComboBox.SelectedIndex))];
             string custom = customInstructionTextBox.Text.Trim();
 
             try
@@ -94,12 +113,16 @@ namespace IA
                 var suggestions = jsonDoc["choices"]?
                     .Select(ch => ch?["message"]?["content"]?.ToString()?.Trim())
                     .Where(s => !string.IsNullOrEmpty(s))
-                    .ToList();
+                    .ToList() ?? new System.Collections.Generic.List<string>();
+                if (suggestions.Count == 0)
+                    return;
 
                 // Affichage
                 proposalsListBox.Items.Clear();
                 foreach (var s in suggestions)
                     proposalsListBox.Items.Add(CreateListBoxItemFromText(s));
+                if (proposalsListBox.Items.Count > 0)
+                    proposalsListBox.SelectedIndex = 0;
             }
             catch (InvalidOperationException ex) when (ex.Message == AiClient.QuotaExceededMessage)
             {
@@ -114,6 +137,11 @@ namespace IA
             catch (InvalidOperationException ex)
             {
                 // autres erreurs IA
+                MessageBox.Show(ex.Message, UiLanguage.Get("CorrectionWindow123.xaml.AIError"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            catch (Exception ex)
+            {
+                // async void : une exception non interceptée ici fermerait Revit.
                 MessageBox.Show(ex.Message, UiLanguage.Get("CorrectionWindow123.xaml.AIError"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -131,9 +159,8 @@ namespace IA
         private void styleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (customInstructionPanel == null) return;
-            var item = styleComboBox.SelectedItem as ComboBoxItem;
             customInstructionPanel.Visibility =
-                (item?.Content.ToString() == "Personnalisé")
+                (styleComboBox.SelectedIndex == StyleKeys.Length - 1)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }

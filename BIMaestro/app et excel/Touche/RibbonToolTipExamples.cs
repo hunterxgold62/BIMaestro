@@ -34,7 +34,7 @@ public partial class AppUI
             case "CommunityFamilies": return "Parcourez les familles partagées par catégorie et publiez vos propres familles depuis la bibliothèque commune.";
             case "GPTBotWindowButton": return "Discutez avec un assistant IA connecté au contexte Revit et aux éléments sélectionnés, selon le profil choisi.";
             case "TextCorrectionButton": return "Corrigez ou reformulez les textes sélectionnés ; validez, modifiez ou ignorez chaque suggestion.";
-            case "ScanText": return "Contrôlez les textes des vues et feuilles choisies, repérez les anomalies et consultez les corrections proposées.";
+            case "ScanText": return "Relisez les textes des vues, feuilles ou de la sélection, puis corrigez-les un par un après validation.";
             case "RealisticViewImage": return "Générez un rendu de présentation à partir d’une vue Plan, Coupe ou 3D. Préparez une vue propre et sans annotations.";
             case "FamilyBrowser": return "Parcourez vos dossiers de familles avec aperçus, recherche et favoris, puis chargez le contenu choisi.";
             case "Rosace": return "Ouvrez la rosace depuis un raccourci pour accéder rapidement à vos familles.";

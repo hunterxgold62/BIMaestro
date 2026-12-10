@@ -82,26 +82,20 @@ public partial class AppUI : IExternalApplication
                 })),
                 new RibbonItemDefinition(
                     "RevitGameCommand",
-                    "Maquette MEP",
-                    panel => AddPushButton(
-                        panel,
-                        "RevitGameCommand",
-                        "Maquette\nMEP",
-                       assemblyPath,
-                        "BIMaestro.VideoGames.RevitGameCommand",
-                       "Maquette MEP v2.png",
-                        "Transforme en un clic la vue 3D Revit active en maquette BIM interactive.\r\n\r\n" +
-                        "Fonctionnalités :\r\n" +
-                        "- conserve les éléments visibles, la boîte de coupe et les couleurs de la vue,\r\n" +
-                        "- déplacement à la première personne en ZQSD/WASD,\r\n" +
-                        "- collisions avec les murs et équipements,\r\n" +
-                        "- ouverture et fermeture des portes proches avec E,\r\n" +
-                        "- informations Revit par clic gauche court sur un objet,\r\n" +
-                        "- ouverture ou fermeture contextuelle des vannes par clic droit,\r\n" +
-                        "- accroupissement avec Ctrl pour inspecter les zones basses,\r\n" +
-                        "- montée automatique des escaliers et rampes,\r\n" +
-                        "- saut, course, gravité et mode vol libre.\r\n\r\n" +
-                        "Conseil : préparez une vue 3D en Couleurs uniformes, puis cliquez sur ce bouton."))
+                    "Partager sur le web",
+                    panel => AddSplitButton(panel, "RevitGameCommand",
+                        UiLanguage.T("Partager\nsur le web", "Share\non the web"), assemblyPath,
+                        new List<(string, string, string, string, string)>
+                        {
+                            ("PublishMepWebCommand", UiLanguage.T("Partager\nsur le web", "Share\non the web"),
+                                "BIMaestro.VideoGames.PublishMepWebCommand", "Maquette MEP v2.png",
+                                UiLanguage.T("Prépare la publication de la vue 3D active sur le site BIMaestro.",
+                                    "Prepares the active 3D view for publication on the BIMaestro website.")),
+                            ("RevitGameCommand", UiLanguage.T("Explorer dans Revit", "Explore in Revit"),
+                                "BIMaestro.VideoGames.RevitGameCommand", "Maquette MEP v2.png",
+                                UiLanguage.T("Ouvre la visite interactive de la vue 3D dans Revit.",
+                                    "Opens the interactive walkthrough of the 3D view in Revit."))
+                        }))
             }),
 
              new RibbonPanelDefinition("Modification", new List<RibbonItemDefinition>
@@ -150,12 +144,9 @@ public partial class AppUI : IExternalApplication
                 //new RibbonItemDefinition("MepAssistantAi", "Assistant MEP IA", panel => AddPushButton(panel,
                   //  "MepAssistantAi", "Assistant\nMEP IA", assemblyPath, "BIMaestro.Codex.CodexMepCommand",
                    // "Maquette MEP v2.png", "Analyse les connecteurs des équipements MEP sélectionnés, prépare un chemin de tuyauterie et crée un raccordement contrôlé dans le projet ouvert.")),
-                new RibbonItemDefinition("IAQuickTools", "Outils IA rapides", panel => AddStackedPushButtons(
-                    panel,
-                    assemblyPath,
-                    ("GPTBotWindowButton", "Chat él.", "IA.GPTBotWindowCommand", "Chatbot + élémet.png", "Ouvre un assistant IA conversationnel connecté à votre contexte Revit.\r\nAnalyse les éléments sélectionnés et répond selon le profil choisi (Basique, Revit, BIM Manager)."),
-                    ("TextCorrectionButton", "Corr. IA", "IA.TextCorrectionCommand", "Correction de texte IA (2).png", "Corrige et reformule les textes Revit sélectionnés avec l'IA.\r\nPropose plusieurs styles et laisse valider, modifier ou ignorer chaque suggestion."),
-                    ("ScanText", "Audit IA", "ScanTextRevit.SelectViewsCommand", "Audit texte IA.png", "Analyse les textes des vues/feuilles sélectionnées pour détecter les fautes d'orthographe, de grammaire et de ponctuation. \r\n\r\nPourquoi ce bouton est utile :\r\n- évite les oublis avant envoi client,\r\n- classe les anomalies par gravité (Mineur / Erreur),\r\n- propose des corrections détaillées ligne par ligne.\r\n\r\nConseil : sélectionne seulement les vues/feuilles à contrôler pour accélérer l'analyse."))),
+                // « Chat él. » (IA.GPTBotWindowCommand) et « Corr. IA » (IA.TextCorrectionCommand) sont retirés
+                // du ruban : le code reste en place. La correction / reformulation passe par l'audit (« Corriger… »).
+                new RibbonItemDefinition("ScanText", "Audit IA", panel => AddPushButton(panel, "ScanText", "Audit\ntexte IA", assemblyPath, "ScanTextRevit.SelectViewsCommand", "Audit texte IA.png", "Relit les textes avec l'IA pour repérer les fautes d'orthographe, de grammaire et de ponctuation.\r\n\r\n- Sans sélection : choisissez les vues et feuilles à contrôler.\r\n- Avec des textes ou étiquettes sélectionnés : seule la sélection est relue.\r\n\r\nChaque texte se corrige un par un avec « Corriger… » : vous pouvez reformuler, modifier puis appliquer. Les étiquettes, paramètres et nomenclatures ne sont jamais modifiés automatiquement.")),
                 new RibbonItemDefinition("RealisticViewImage", "Rendu plan IA", panel => AddPushButton(panel, "RealisticViewImage", "Rendu\nplan IA", assemblyPath, "IA.RealisticViewImageCommand", "rendu plan IA.png", "Génère un rendu réaliste à partir d'une vue Plan/Coupe/3D via gpt-image-2.6-sunburst.\r\n\r\nCe que fait le bouton :\r\n- conserve le cadrage et la géométrie de la vue source,\r\n- optimise l'image avant envoi ,\r\n- crée une variante visuelle rapide pour présentation client.\r\n\r\nConseil : lancez-le sur une vue propre (annotations masquées) pour obtenir un résultat plus lisible."))            }),
            new RibbonPanelDefinition("Analyse", new List<RibbonItemDefinition>
             {
@@ -683,7 +674,7 @@ public partial class AppUI : IExternalApplication
                 "ResérvationAuto", "Bride auto", "Choix bride", "Suppression de brides",
                 "OpenSheetFromViewButton", "Export Nomenclature", "ViewThumbnailBatch", "ExportDwgBatch", "GetPaintedMaterialsButton", "ReorientViewButton",
                 "MaintenanceWorkbench", "MepBooster", "PipeSystemColors", "RevitGameCommand",
-                "CodexChat", "CommunityFamilies", "GPTBotWindowButton", "TextCorrectionButton", "ScanText", "RealisticViewImage",
+                "CodexChat", "CommunityFamilies", "ScanText", "RealisticViewImage",
                 "FamilyBrowser", "Rosace", "FamilyTools", "ConvertSharedToFamily", "PurgeFamilyParameters", "Familytraduction", "FamilyViewtraduction", "Export d'unité", "Import d'unité",
                 "ElementHistoryHoverToggle", "Suivi maquette collaboratif",
                 "Couleur de projet", "Couleur de maquette", "HomeAppearanceTest", "PropertiesAppearance", "papa Noël", "ViewDeckToggle", "BIMaestro_Exemple", "CreateDemoProject", "DemoTours", "NOTE_MAJ", "Snake", "FlappyBird", "CustomizeRibbon", "ContactCommand", "RadialMenuButtonsCommand", "SupportCommand",
