@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
 import { hostDepthCm, isReservationHost } from './mep-host';
 import { WallCutouts } from './mep-cutouts';
-import { measureEnd, measureObject } from './mep-measure';
+import { measureObject } from './mep-measure';
 import { orbitSelection } from './mep-selection';
 import type { WebProperty } from './mep-contract';
 import type { Markup } from './mep-markup';
@@ -38,12 +38,10 @@ test.each([1, -1])('detects slab thickness and cuts through from face %s', sign 
   expect(new THREE.Raycaster(new THREE.Vector3(3, 2, 0), new THREE.Vector3(0, -1, 0)).intersectObject(probe).length).toBeGreaterThan(0);
   cuts.update([]); expect(floor.geometry).toBe(original); cuts.dispose();
 });
-test('horizontal measures remain at the first level and render one straight dimension with short end marks', () => {
+test('level picks render one straight dimension with short end marks', () => {
   const start: [number, number, number] = [1, 4, 2];
-  const end = measureEnd(start, [5, 4.1, 8], 'horizontal');
-  expect(end).toEqual([5, 4, 8]);
-  expect(measureEnd(start, [5, 4.1, 8], 'free')).toEqual([5, 4.1, 8]);
-  const object = measureObject({ id: 'm', start, end, mode: 'horizontal' });
+  const end: [number, number, number] = [5, 4, 8];
+  const object = measureObject({ id: 'm', start, end });
   expect(object.children).toHaveLength(1);
   const line = object.children[0] as THREE.LineSegments;
   expect(line.geometry.getAttribute('position').count).toBe(6);
@@ -68,4 +66,16 @@ test('orbit retains the selected centre after zoom and pan without re-centring t
   expect(target.distanceTo(pivot)).toBeCloseTo(offset, 8);
   expect(camera.position.distanceTo(target)).toBeCloseTo(viewDistance, 8);
   expect(pivot.toArray()).toEqual([3, 2, 1]);
+});
+
+test('unselected rotation in empty space changes direction without moving the camera', () => {
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(1, 2, 3);
+  const pivot = camera.position.clone();
+  const target = new THREE.Vector3(1, 2, -500);
+  camera.lookAt(target);
+  const direction = camera.getWorldDirection(new THREE.Vector3());
+  orbitSelection(camera, target, pivot, .2, 0);
+  expect(camera.position.toArray()).toEqual([1, 2, 3]);
+  expect(camera.getWorldDirection(new THREE.Vector3()).angleTo(direction)).toBeCloseTo(.2);
 });

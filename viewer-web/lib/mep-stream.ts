@@ -5,12 +5,8 @@ import type { ModelTile } from './mep-contract';
 import { fetchR2PilotAsset, resolveTiles } from './mep-api';
 import { digest } from './mep-package';
 
-const MiB = 1024 * 1024;
-const detailBudget = 192 * MiB;
-const walkRadius = 8;
-
-export function usesProgressiveTiles(tiles?: ModelTile[]) {
-  return !!tiles && tiles.reduce((bytes, tile) => bytes + tile.decodedBytes, 0) > 384 * MiB;
+export function canOpenStreamEarly(zoneCount: number) {
+  return zoneCount > 30;
 }
 
 export function tileBounds(tile: ModelTile) {
@@ -31,7 +27,8 @@ export class ModelStream {
   private loaded = new Map<string, THREE.Group>();
   private pending = new Map<string, AbortController>();
   private failures = new Map<string, number>();
-  private wanted = new Set<string>();
+  private order: ModelTile[];
+  private priorityCenter: THREE.Vector3 | null = null;
   private stopped = false;
   private lastUpdate = -Infinity;
   private loader = new GLTFLoader();
@@ -44,9 +41,9 @@ export class ModelStream {
   private elementTiles = new Map<number, string[]>();
   constructor(readonly tiles: ModelTile[], private token: string, private revision: number,
     private add: (model: THREE.Group) => void | Promise<void>, private remove: (model: THREE.Group) => void,
-    private changed: () => void, private error: (message: string) => void, private r2Pilot = false,
-    private progressive = false) {
-    if (!progressive) this.wanted = new Set(tiles.map(tile => tile.name));
+    private changed: () => void, private error: (message: string) => void, private r2Pilot = false) {
+    // Every detailed tile belongs to this session, independently of the camera.
+    this.order = tiles;
     for (const tile of tiles) {
       if (r2Pilot) this.signed.set(tile.name, { url: '', bytes: tile.size, sha256: tile.sha256, expires: Infinity });
       this.boxes.set(tile.name, tileBounds(tile));
@@ -60,49 +57,24 @@ export class ModelStream {
     return !!members?.length && members.every(name => this.loaded.has(name));
   }
   readyAt(point: THREE.Vector3) {
-    return this.tiles.every(tile => this.boxes.get(tile.name)!.distanceToPoint(point) > walkRadius || this.loaded.has(tile.name));
+    return this.count === this.tiles.length || this.tiles.every(tile => this.loaded.has(tile.name) || this.boxes.get(tile.name)!.distanceToPoint(point) > 8);
   }
   get loading() { return this.loaded.size !== this.tiles.length || this.pending.size > 0 || this.signing; }
   get count() { return this.loaded.size; }
-  has(name: string) { return this.loaded.has(name); }
   update(now: number, focus?: THREE.Vector3) {
     if (this.stopped || now - this.lastUpdate < 500) return;
     this.lastUpdate = now;
-    if (this.progressive && focus) this.updateWanted(focus);
+    if (focus && this.count < this.tiles.length && (!this.priorityCenter || this.priorityCenter.distanceToSquared(focus) > 64)) {
+      this.priorityCenter = focus.clone();
+      this.order = this.tiles.map(tile => ({ tile, distance: this.boxes.get(tile.name)!.distanceToPoint(focus) }))
+        .sort((a, b) => a.distance - b.distance).map(item => item.tile);
+    }
     this.pump(now);
-  }
-  private updateWanted(focus: THREE.Vector3) {
-    const ordered = this.tiles.map(tile => {
-      const distance = this.boxes.get(tile.name)!.distanceToPoint(focus);
-      return { tile, priority: distance <= walkRadius ? distance : Math.max(walkRadius, distance - (this.wanted.has(tile.name) ? 4 : 0)) };
-    }).sort((a, b) => a.priority - b.priority);
-    const wanted = new Set<string>();
-    let bytes = 0;
-    for (const { tile } of ordered) {
-      if (bytes + tile.decodedBytes > detailBudget) continue;
-      wanted.add(tile.name);
-      bytes += tile.decodedBytes;
-    }
-    this.wanted = wanted;
-    for (const [name, pending] of this.pending) {
-      if (!wanted.has(name)) pending.abort();
-    }
-    let removed = false;
-    for (const [name, model] of this.loaded) {
-      if (wanted.has(name)) continue;
-      this.loaded.delete(name);
-      this.remove(model);
-      disposeModel(model);
-      removed = true;
-    }
-    if (removed) this.changed();
   }
   private pump(now: number) {
     if (this.stopped) return;
     if (this.loaded.size === this.tiles.length) { this.cache.clear(); this.cacheBytes = 0; this.signed.clear(); return; }
-    const candidates = this.tiles.filter(tile => this.wanted.has(tile.name) && !this.loaded.has(tile.name) && !this.pending.has(tile.name) && now >= (this.failures.get(tile.name) || 0));
-    const order = new Map([...this.wanted].map((name, index) => [name, index]));
-    candidates.sort((a, b) => order.get(a.name)! - order.get(b.name)!);
+    const candidates = this.order.filter(tile => !this.loaded.has(tile.name) && !this.pending.has(tile.name) && now >= (this.failures.get(tile.name) || 0));
     const unsigned = candidates.filter(tile => !this.cache.has(tile.sha256) && (this.signed.get(tile.name)?.expires || 0) < now).slice(0, 24);
     if (unsigned.length && !this.signing) {
       this.signing = true;
@@ -155,11 +127,19 @@ export class ModelStream {
       const decoded = await new Promise<Uint8Array>((resolve, reject) => gunzip(data!, (error, result) => error ? reject(error) : resolve(result)));
       if (decoded.length !== tile.decodedBytes) throw new Error('La taille de la zone est incorrecte.');
       if (this.stopped || controller.signal.aborted) return;
-      const gltf = await this.loader.parseAsync(Uint8Array.from(decoded).buffer, ''); model = gltf.scene;
-      if (this.stopped || controller.signal.aborted || !this.wanted.has(tile.name)) { disposeModel(model); return; }
+      // Let the browser paint between large chunks. fflate usually returns a
+      // complete ArrayBuffer, which GLTFLoader can read without a second copy.
+      if (typeof requestAnimationFrame === 'function') {
+        await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      }
+      if (this.stopped || controller.signal.aborted) return;
+      const buffer = decoded.buffer instanceof ArrayBuffer && decoded.byteLength === decoded.buffer.byteLength
+        ? decoded.buffer : Uint8Array.from(decoded).buffer;
+      const gltf = await this.loader.parseAsync(buffer, ''); model = gltf.scene;
+      if (this.stopped || controller.signal.aborted) { disposeModel(model); return; }
       model.userData.selectionElements = new Set(tile.elements);
       await this.add(model);
-      if (this.stopped || controller.signal.aborted || !this.wanted.has(tile.name)) { this.remove(model); disposeModel(model); return; }
+      if (this.stopped || controller.signal.aborted) { this.remove(model); disposeModel(model); return; }
       this.loaded.set(tile.name, model); this.failures.delete(tile.name);
       } finally { release(); }
     } catch (caught) {

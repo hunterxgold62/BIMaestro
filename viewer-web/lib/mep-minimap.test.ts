@@ -34,3 +34,20 @@ describe('local mini-map', () => {
     expect(moveTo).toHaveBeenCalledTimes(1);
   });
 });
+
+it('draws cached floor tiles at foot level without rerunning the plan geometry', () => {
+  const { mesh, camera, canvas } = setup(true);
+  const image = {} as ImageBitmap;
+  const tile = vi.fn(() => image);
+  const drawImage = vi.fn();
+  const context = new Proxy({ drawImage }, { get: (target, key) => key in target ? target[key as keyof typeof target] : vi.fn() });
+  const view = { width: canvas.width, getContext: () => context } as unknown as HTMLCanvasElement;
+  const map = new MepMiniMap(tile);
+  map.draw(view, camera, [mesh], 0, 4, undefined, 7.54);
+  expect(tile.mock.calls).toContainEqual([10, 0, 0]);
+  expect(drawImage).toHaveBeenCalled();
+  const query = vi.spyOn(mesh.geometry.boundsTree!, 'shapecast');
+  map.draw(view, camera, [mesh], 350, 4, undefined, 7.54);
+  expect(query).not.toHaveBeenCalled();
+  expect(tile).toHaveBeenCalledTimes(8);
+});

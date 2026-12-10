@@ -52,7 +52,7 @@ export function zoomStep(distance: number, delta: number, deltaMode = 0) {
 // Panning and travelling remain free without changing which object we orbit.
 export function orbitSelection(camera: THREE.Camera, target: THREE.Vector3, pivot: THREE.Vector3, dx: number, dy: number) {
   const offset = camera.position.clone().sub(pivot);
-  if (offset.lengthSq() < 1e-8) return;
+  if (target.distanceToSquared(camera.position) < 1e-8) return;
   const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -dx);
   const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).applyQuaternion(yaw).normalize();
   const view = camera.getWorldDirection(new THREE.Vector3());
