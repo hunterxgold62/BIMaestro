@@ -1,0 +1,67 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; }
+    .card { position: absolute; left: 40px; width: 1000px; height: 560px; border-radius: 26px; overflow: hidden; background: #fff; }
+    #cr { top: 138px; box-shadow: 0 30px 80px rgba(17,24,39,.16), 0 0 0 2px #D1D5DB; }
+    #cb { top: 730px; box-shadow: 0 30px 80px rgba(17,24,39,.2), 0 0 0 6px #0F5132; }
+    .media { position: absolute; left: 0; top: 0; width: 1000px; height: 560px; }
+    .pill { position: absolute; top: 18px; left: 18px; z-index: 20; font-weight: 900; font-size: 34px; padding: 8px 22px; border-radius: 999px; }
+    #pr { background: #E5E7EB; color: #374151; box-shadow: 0 6px 18px rgba(17,24,39,.15); }
+    #pb { background: #0F5132; color: #fff; box-shadow: 0 6px 18px rgba(15,81,50,.35); }
+    .timer { position: absolute; top: 18px; right: 18px; z-index: 20; min-width: 150px; text-align: center; background: #111827; color: #fff; font-weight: 900; font-size: 40px; padding: 6px 22px; border-radius: 16px; font-variant-numeric: tabular-nums; }
+    .stamp { position: absolute; left: 0; right: 0; top: 50%; margin-top: -70px; z-index: 30; text-align: center; opacity: 0; }
+    .stamp span { display: inline-block; font-weight: 900; font-size: 84px; letter-spacing: -0.03em; padding: 14px 44px; border-radius: 28px; }
+    #sb span { background: #0F5132; color: #fff; box-shadow: 0 0 0 8px #7FD6A6, 0 30px 70px rgba(15,81,50,.45); }
+    #sr span { background: #fff; color: #111827; box-shadow: 0 0 0 4px #D1D5DB, 0 30px 70px rgba(17,24,39,.3); }
+    #veil { position: absolute; inset: 0; background: rgba(17,24,39,.35); z-index: 25; opacity: 0; }
+    #vs { position: absolute; left: 495px; top: 669px; width: 90px; height: 90px; border-radius: 50%; background: #111827; color: #fff; font-weight: 900; font-size: 36px; display: flex; align-items: center; justify-content: center; z-index: 40; box-shadow: 0 0 0 6px #fff; }
+    .title { position: absolute; top: 42px; left: 30px; right: 30px; text-align: center; font-weight: 900; font-size: 60px; letter-spacing: -0.035em; color: #111827; white-space: nowrap; opacity: 0; }
+    .title b { color: #0F5132; }
+    #speed { position: absolute; left: 0; right: 0; top: 1302px; text-align: center; font-weight: 700; font-size: 28px; color: #6B7280; }
+  </style>
+  <div id="root" data-composition-id="race" data-width="1080" data-height="1350">
+    <div id="t0" class="title" style="opacity:1">Charger une <b>famille</b> dans Revit</div>
+    <div id="t1" class="title">BIMaestro a <b>déjà fini</b>…</div>
+    <div id="t2" class="title"><b>2× plus rapide.</b></div>
+    <div id="cr" class="card">
+      <img class="media" src="assets/revit0.png" alt="" />
+      <video id="vr" class="clip media" src="assets/revit.mp4" data-start="1" data-duration="10.17" data-track-index="2" muted playsinline style="z-index:2"></video>
+      <div id="pr" class="pill">Revit</div>
+      <div id="tr" class="timer">0 s</div>
+      <div id="sr" class="stamp"><span>24 s</span></div>
+    </div>
+    <div id="cb" class="card">
+      <img class="media" src="assets/bimaestro0.png" alt="" />
+      <video id="vb" class="clip media" src="assets/bimaestro.mp4" data-start="1" data-duration="10.17" data-track-index="3" muted playsinline style="z-index:2"></video>
+      <div id="veil"></div>
+      <div id="pb" class="pill">Revit + BIMaestro</div>
+      <div id="tb" class="timer">0 s</div>
+      <div id="sb" class="stamp"><span>Fini en 10 s</span></div>
+    </div>
+    <div id="vs">VS</div>
+    <div id="speed">Accéléré ×3 des deux côtés</div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const fmt = (v, fin) => (v >= fin - 0.01 ? Math.round(fin) : Math.floor(v)) + " s";
+    const or = { v: 0 }, ob = { v: 0 };
+    const elR = document.getElementById("tr"), elB = document.getElementById("tb");
+    tl.fromTo(["#cr", "#cb"], { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "expo.out", stagger: 0.08 }, 0);
+    tl.fromTo("#vs", { scale: 0.6, rotation: -20 }, { scale: 1, rotation: 0, duration: 0.4, ease: "back.out(2.5)" }, 0.2);
+    tl.fromTo("#t0", { y: 16 }, { y: 0, duration: 0.4, ease: "expo.out" }, 0);
+    tl.to(or, { v: 23.6, duration: 7.87, ease: "none", onUpdate: () => { elR.textContent = fmt(or.v, 23.6); } }, 1);
+    tl.to(ob, { v: 9.75, duration: 3.25, ease: "none", onUpdate: () => { elB.textContent = fmt(ob.v, 9.75); } }, 1);
+    // BIMaestro termine
+    tl.to("#veil", { opacity: 1, duration: 0.25 }, 4.25);
+    tl.fromTo("#sb", { opacity: 0, scale: 0.5 }, { opacity: 1, scale: 1, duration: 0.45, ease: "back.out(2.2)" }, 4.25);
+    tl.to("#tb", { backgroundColor: "#0F5132", duration: 0.2 }, 4.25);
+    tl.to("#t0", { opacity: 0, y: -16, duration: 0.2 }, 4.3);
+    tl.fromTo("#t1", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 4.45);
+    // Revit termine enfin
+    tl.fromTo("#sr", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(2)" }, 8.87);
+    tl.to("#t1", { opacity: 0, y: -16, duration: 0.2 }, 8.92);
+    tl.fromTo("#t2", { opacity: 0, scale: 0.7 }, { opacity: 1, scale: 1, duration: 0.45, ease: "back.out(2)" }, 9.12);
+    tl.to("#vs", { scale: 0, duration: 0.2, ease: "power2.in" }, 8.97);
+    window.__timelines["race"] = tl;
+  </script>
+</template>

@@ -1,0 +1,318 @@
+{
+  "ok": true,
+  "strict": false,
+  "browserSkipped": false,
+  "lint": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 5,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "nested_media_start_basis_ambiguous",
+        "severity": "warning",
+        "message": "<video id=\"fv0\"> has data-start=\"0.1\" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.",
+        "selector": "#fv0",
+        "dataAttributes": {},
+        "sourceFile": "C:\\Users\\lemer\\source\\repos\\hunterxgold62\\BIMaestro\\motion-design\\navigateur-familles\\compositions\\features.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Keep data-start=\"0.1\" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis=\"global\"; otherwise convert it to local time by subtracting the host start."
+      },
+      {
+        "code": "nested_media_start_basis_ambiguous",
+        "severity": "warning",
+        "message": "<video id=\"fv1\"> has data-start=\"4.74\" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.",
+        "selector": "#fv1",
+        "dataAttributes": {},
+        "sourceFile": "C:\\Users\\lemer\\source\\repos\\hunterxgold62\\BIMaestro\\motion-design\\navigateur-familles\\compositions\\features.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Keep data-start=\"4.74\" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis=\"global\"; otherwise convert it to local time by subtracting the host start."
+      },
+      {
+        "code": "nested_media_start_basis_ambiguous",
+        "severity": "warning",
+        "message": "<video id=\"fv2\"> has data-start=\"9.88\" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.",
+        "selector": "#fv2",
+        "dataAttributes": {},
+        "sourceFile": "C:\\Users\\lemer\\source\\repos\\hunterxgold62\\BIMaestro\\motion-design\\navigateur-familles\\compositions\\features.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Keep data-start=\"9.88\" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis=\"global\"; otherwise convert it to local time by subtracting the host start."
+      },
+      {
+        "code": "nested_media_start_basis_ambiguous",
+        "severity": "warning",
+        "message": "<video id=\"vr\"> has data-start=\"1\" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.",
+        "selector": "#vr",
+        "dataAttributes": {},
+        "sourceFile": "C:\\Users\\lemer\\source\\repos\\hunterxgold62\\BIMaestro\\motion-design\\navigateur-familles\\compositions\\race.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Keep data-start=\"1\" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis=\"global\"; otherwise convert it to local time by subtracting the host start."
+      },
+      {
+        "code": "nested_media_start_basis_ambiguous",
+        "severity": "warning",
+        "message": "<video id=\"vb\"> has data-start=\"1\" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.",
+        "selector": "#vb",
+        "dataAttributes": {},
+        "sourceFile": "C:\\Users\\lemer\\source\\repos\\hunterxgold62\\BIMaestro\\motion-design\\navigateur-familles\\compositions\\race.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Keep data-start=\"1\" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis=\"global\"; otherwise convert it to local time by subtracting the host start."
+      }
+    ],
+    "filesScanned": 5
+  },
+  "runtime": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "layout": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 3,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "container_overflow",
+        "severity": "warning",
+        "time": 17.24,
+        "selector": "#k2",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 1106.15,
+          "top": 279.65,
+          "right": 2173.85,
+          "bottom": 1080.35,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "containerSelector": "#features > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1080,
+          "bottom": 1350,
+          "width": 1080,
+          "height": 1350
+        },
+        "overflow": {
+          "right": 1093.85
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/features.html",
+        "bbox": {
+          "x": 1106.15,
+          "y": 279.65,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "firstSeen": 17.24,
+        "lastSeen": 21.071,
+        "occurrences": 2,
+        "heldMs": 0,
+        "times": [
+          17.24,
+          21.071
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "warning",
+        "time": 21.071,
+        "selector": "#k0",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -1093.85,
+          "top": 279.65,
+          "right": -26.15,
+          "bottom": 1080.35,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "containerSelector": "#features > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1080,
+          "bottom": 1350,
+          "width": 1080,
+          "height": 1350
+        },
+        "overflow": {
+          "left": 1093.85
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/features.html",
+        "bbox": {
+          "x": -1093.85,
+          "y": 279.65,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "firstSeen": 21.071,
+        "lastSeen": 28.733,
+        "occurrences": 3,
+        "heldMs": 0,
+        "times": [
+          21.071,
+          24.902,
+          28.733
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "warning",
+        "time": 24.902,
+        "selector": "#k1",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -1093.85,
+          "top": 279.65,
+          "right": -26.15,
+          "bottom": 1080.35,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "containerSelector": "#features > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1080,
+          "bottom": 1350,
+          "width": 1080,
+          "height": 1350
+        },
+        "overflow": {
+          "left": 1093.85
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/features.html",
+        "bbox": {
+          "x": -1093.85,
+          "y": 279.65,
+          "width": 1067.69,
+          "height": 800.69
+        },
+        "firstSeen": 17.24,
+        "lastSeen": 28.733,
+        "occurrences": 3,
+        "heldMs": 0,
+        "times": [
+          17.24,
+          24.902,
+          28.733
+        ]
+      }
+    ],
+    "duration": 34.48,
+    "samples": [
+      1.916,
+      5.747,
+      9.578,
+      13.409,
+      17.24,
+      21.071,
+      24.902,
+      28.733,
+      32.564
+    ],
+    "transitionSamples": [],
+    "transitionSamplesDropped": 0,
+    "tolerance": 2,
+    "totalIssueCount": 3,
+    "truncated": false,
+    "faceCheck": {
+      "ran": true,
+      "candidates": 14,
+      "faces": 0
+    }
+  },
+  "motion": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": false,
+    "samples": 0
+  },
+  "contrast": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": true,
+    "samples": [
+      1.916,
+      9.578,
+      17.24,
+      24.902,
+      32.564
+    ],
+    "checked": 27,
+    "passed": 27
+  },
+  "craft": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": true,
+    "step": 0.125,
+    "samples": 276
+  },
+  "audio": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "hdr": {
+    "autoPromotion": null,
+    "inspection": "available"
+  },
+  "snapshots": {
+    "enabled": false,
+    "files": [],
+    "times": [],
+    "findingFiles": []
+  }
+}

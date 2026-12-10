@@ -1,0 +1,24 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+    #ot-logo { width: 300px; height: 300px; border-radius: 64px; background: #fff; padding: 28px; object-fit: contain; box-shadow: 0 30px 80px rgba(17,24,39,.18), 0 0 0 2px #E5E7EB; }
+    #ot-name { color: #111827; font-weight: 900; font-size: 120px; letter-spacing: -0.045em; line-height: 1; }
+    #ot-sub { color: #fff; background: #0F5132; font-weight: 800; font-size: 42px; padding: 16px 34px; border-radius: 999px; box-shadow: 0 0 0 6px #7FD6A6; }
+    #ot-url { color: #6B7280; font-weight: 800; font-size: 40px; margin-top: 18px; }
+    #ot-url b { color: #111827; }
+  </style>
+  <div id="root" data-composition-id="outro" data-width="1080" data-height="1350">
+    <img id="ot-logo" src="assets/logo.png" alt="BIMaestro" />
+    <div id="ot-name">BIMaestro</div>
+    <div id="ot-sub">Le plugin Revit qui bosse pour toi</div>
+    <div id="ot-url">À télécharger sur <b>bimaestro.fr</b></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#ot-logo", { scale: 0.4, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.5, ease: "back.out(1.8)" }, 0);
+    tl.fromTo("#ot-name", { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, ease: "expo.out" }, 0.2);
+    tl.fromTo("#ot-sub", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, ease: "expo.out" }, 0.38);
+    tl.fromTo("#ot-url", { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, ease: "expo.out" }, 0.6);
+    window.__timelines["outro"] = tl;
+  </script>
+</template>

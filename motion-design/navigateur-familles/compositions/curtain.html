@@ -1,0 +1,19 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; overflow: hidden; }
+    #cu { position: absolute; left: 0; top: 0; width: 1080px; height: 1350px; background: #0F5132; display: flex; align-items: center; justify-content: center; }
+    #cu-line { position: absolute; left: 0; right: 0; top: 0; height: 10px; background: #7FD6A6; box-shadow: 0 0 30px #7FD6A6; }
+    #cu-t { color: #fff; font-weight: 900; font-size: 96px; letter-spacing: -0.04em; text-align: center; line-height: 1.05; }
+    #cu-t b { color: #7FD6A6; }
+  </style>
+  <div id="root" data-composition-id="curtain" data-width="1080" data-height="1350">
+    <div id="cu"><div id="cu-line"></div><div id="cu-t">Et c'est<br/><b>pas tout.</b></div></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#cu", { y: 1350 }, { y: 0, duration: 0.38, ease: "power3.inOut" }, 0);
+    tl.fromTo("#cu-t", { opacity: 0, y: 60 }, { opacity: 1, y: 0, duration: 0.4, ease: "expo.out" }, 0.25);
+    tl.to("#cu", { y: -1360, duration: 0.4, ease: "power3.inOut" }, 1.5);
+    window.__timelines["curtain"] = tl;
+  </script>
+</template>
