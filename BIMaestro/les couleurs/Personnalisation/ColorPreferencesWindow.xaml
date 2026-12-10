@@ -25,7 +25,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Style="{StaticResource H1}" Text="Apparence BIMaestro" />
                 <Button Grid.Column="1" Content="Revoir le guide" Click="RestartAppearanceTutorial_Click"
-                        Padding="10,4" ToolTip="Reprendre le guide pas à pas dans cette fenêtre" />
+                        Style="{StaticResource SecondaryButton}" Height="32" MinWidth="150" VerticalAlignment="Center" ToolTip="Reprendre le guide pas à pas dans cette fenêtre" />
             </Grid>
         </Border>
         <TabControl x:Name="AppearanceTabs" Grid.Row="1" Background="{DynamicResource TabBackground}" Foreground="{DynamicResource Text.Primary}">
@@ -868,8 +868,8 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button Grid.Column="1" Margin="0,0,8,0" MinWidth="100" Style="{StaticResource SecondaryButton}" Content="Fermer sans enregistrer" ToolTip="Les actions déjà appliquées au projet restent en place." IsCancel="True" />
-            <Button x:Name="TutorialSave" Grid.Column="2" MinWidth="170" Style="{StaticResource PrimaryButton}" Content="Enregistrer mes réglages" IsDefault="True" Click="SaveButton_Click" />
+            <Button Grid.Column="1" Margin="0,0,8,0" MinWidth="210" Style="{StaticResource SecondaryButton}" Content="Fermer sans enregistrer" ToolTip="Les actions déjà appliquées au projet restent en place." IsCancel="True" />
+            <Button x:Name="TutorialSave" Grid.Column="2" MinWidth="210" Style="{StaticResource PrimaryButton}" Content="Enregistrer mes réglages" IsDefault="True" Click="SaveButton_Click" />
         </Grid>
     </Grid>
 </Window>

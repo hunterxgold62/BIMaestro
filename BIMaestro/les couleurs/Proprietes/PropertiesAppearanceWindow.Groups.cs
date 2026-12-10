@@ -15,7 +15,10 @@ namespace BIMaestro.PropertiesAppearance
         private sealed class GroupDestination {internal string Key,Name;public override string ToString()=>Name;}
         // Appearance tutorial hooks: "context-refreshed", "group-created", "parameter-grouped:<label>".
         internal event Action<string> TutorialAction;
-        internal Expander GroupExpander { get; private set; }
+        // "+ Nouveau groupe" and its name field; the tutorial opens and points at it.
+        internal FrameworkElement GroupCreator { get; private set; }
+        private FrameworkElement _groupCreation;
+        internal void OpenGroupCreation() { if (_groupCreation != null) _groupCreation.Visibility = Visibility.Visible; }
         internal bool HasPreviewParameter(params string[] labels)=>_context?.PreviewRows?.Any(r=>!r.Header&&!r.ReadOnly&&
             labels.Any(l=>string.Equals((r.Label??"").Trim(),l,StringComparison.OrdinalIgnoreCase)))==true;
         private List<AppearanceCustomGroup> EditableGroups()

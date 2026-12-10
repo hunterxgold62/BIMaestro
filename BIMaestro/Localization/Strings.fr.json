@@ -2105,6 +2105,7 @@
   "PropertiesAppearanceWindow.CreateACustomGroup": "Créer un groupe personnalisé",
   "PropertiesAppearanceWindow.NewGroup": "Nouveau groupe",
   "PropertiesAppearanceWindow.CompareWithRevit": "Comparer avec Revit",
+  "PropertiesAppearanceWindow.CompareWithRevitTooltip": "Affiche à côté la palette telle que Revit la dessine, pour comparer avant / après.",
   "PropertiesAppearanceWindow.ThemesTitle": "Thèmes prêts",
   "PropertiesAppearanceWindow.Optional": "(optionnel)",
   "PropertiesAppearanceWindow.ThemesHint": "Un clic colore tous les groupes de la palette.",
