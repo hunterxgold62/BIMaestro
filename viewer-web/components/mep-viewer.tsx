@@ -123,7 +123,7 @@ type ViewActions = {
   toggleLocalCut: () => void;
   isometric: () => void;
   frameSelected: () => void;
-  setIsolation: (indices: Set<number>, keys: ReadonlySet<string>) => boolean;
+  setIsolation: (indices: Set<number>, keys: ReadonlySet<string> | null, exclude?: boolean) => boolean;
   frameMarkup: (mark: Markup) => void;
   captureMarkup: (mark: Markup) => Promise<BcfCapture>;
   enterSpectator: () => void;
@@ -369,7 +369,7 @@ export function MepViewer() {
   useEffect(() => { selectedIndexRef.current = selectedIndex; }, [selectedIndex]);
   const [inspectionHistory, setInspectionHistory] = useState<number[]>([]);
   const [advancedPanelOpen, setAdvancedPanelOpen] = useState(false);
-  const [isolated, setIsolated] = useState<{ label: string; keys: ReadonlySet<string> } | null>(null);
+  const [isolated, setIsolated] = useState<{ label: string; keys: ReadonlySet<string>; exclude?: boolean } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hiddenSystems, setHiddenSystems] = useState<Set<string>>(new Set());
   const [demoValveClosed, setDemoValveClosed] = useState(false);
@@ -441,7 +441,7 @@ export function MepViewer() {
   const dimensionMarks = useMemo(() => draftMarkup ? [draftMarkup] : visibleMarkups.filter(mark => mark.id === activeMarkup), [visibleMarkups, draftMarkup, activeMarkup]);
   const hasDraftMarkup = !!draftMarkup;
   useEffect(() => {
-    const marks = isolated ? visibleMarkups.filter(mark => isolated.keys.has(mark.elementKey)) : visibleMarkups;
+    const marks = isolated ? visibleMarkups.filter(mark => isolated.keys.has(mark.elementKey) !== !!isolated.exclude) : visibleMarkups;
     markupsRef.current = marks;
     const group = markupGroupRef.current;
     if (group) { disposeMarkups(group); marks.forEach(mark => group.add(markupObject(mark, { color: lotDetails(reservationLot(mark), lotSettings).color, showDimensions: mark.id === activeMarkup && !hasDraftMarkup }))); }
@@ -601,6 +601,8 @@ export function MepViewer() {
     ).map(property => property.index)));
     scene.add(isolation.group);
     let isolatedKeys: ReadonlySet<string> | null = null;
+    let excludeKeys = false;
+    const keyVisible = (key: string) => !isolatedKeys || isolatedKeys.has(key) !== excludeKeys;
     const visiblePickables = () => (isolatedKeys ? isolation.meshes : pickables).filter(isObjectVisible);
     const renderWithout = (objects: Iterable<THREE.Object3D>, draw: () => void) => {
       const hidden = [...objects].filter(object => object.visible);
@@ -961,11 +963,12 @@ export function MepViewer() {
         camera.position.copy(center).addScaledVector(direction, Math.max(5, mark.widthCm / 30.48 * 4, mark.heightCm / 30.48 * 4));
         controls.target.copy(center); controls.update();
       },
-      setIsolation: (indices, keys) => {
+      setIsolation: (indices, keys, exclude = false) => {
         stopFollowing();
-        isolation.set(indices);
+        excludeKeys = exclude;
+        isolation.set(indices, exclude);
         isolation.sync(pickables);
-        isolatedKeys = isolation.meshes.length ? keys : null;
+        isolatedKeys = keys;
         selection.set([], new Set());
         selectedIndexRef.current = null;
         setSelectedIndex(null);
@@ -1768,6 +1771,22 @@ export function MepViewer() {
     let presentationFrame = 0, lastFlowUpdate = 0;
     let lastLabelVisibility = -Infinity;
     let qualityFrames = 0, qualityStart = performance.now();
+    const drawModel = () => {
+      if (isolatedKeys) renderWithout(excludeKeys ? isolation.replaced : modelRoots, () => renderer.render(scene, viewCamera));
+      else renderer.render(scene, viewCamera);
+    };
+    const drawFlowOverlay = () => {
+      if (flowGroup.visible || valveGroup.visible) {
+        renderer.clearDepth();
+        if (isolatedKeys) {
+          const outside = [...flowGroup.children, ...valveGroup.children].filter(object => !keyVisible(object.userData.isolationKey));
+          renderWithout(outside, () => renderer.render(overlayScene, viewCamera));
+        } else {
+          if (geometryReady && buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, viewCamera);
+          renderer.render(overlayScene, viewCamera);
+        }
+      }
+    };
     const animate = () => {
       if (draftOpenRef.current) { pressed.clear(); wheelMoveRemaining = 0; }
       const now = performance.now(); const delta = Math.min((now - previousFrameTime) / 1000, .05); previousFrameTime = now;
@@ -1781,12 +1800,9 @@ export function MepViewer() {
         }
         camera.getWorldPosition(head.position);
         headTarget.position.copy(head.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 10); headTarget.updateMatrixWorld();
-        renderer.autoClear = false; renderer.clear(); renderer.render(scene, viewCamera);
-        if (flowGroup.visible || valveGroup.visible) {
-          renderer.clearDepth();
-          if (geometryReady && buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, viewCamera);
-          renderer.render(overlayScene, viewCamera);
-        }
+        renderer.autoClear = false; renderer.clear();
+        if (isolatedKeys) isolation.sync(pickables);
+        drawModel(); drawFlowOverlay();
         vrVisit.renderOverlay(); return;
       }
       const pulseElapsed = Math.max(0, (now - lastPulseTick) / 1000); lastPulseTick = now;
@@ -2241,7 +2257,7 @@ export function MepViewer() {
         const dimension = mark.dimensions?.find(item => item.id === element.dataset.dimension);
         const labelPoint = dimension ? dimensionFoot(mark, dimension).lerp(new THREE.Vector3(...mark.position), .5) : new THREE.Vector3(...mark.position);
         const projected = labelPoint.clone().project(viewCamera);
-        const visible = (!isolatedKeys || isolatedKeys.has(mark.elementKey)) && sectionContains(activeSection, labelPoint) && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
+        const visible = keyVisible(mark.elementKey) && sectionContains(activeSection, labelPoint) && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1;
         if (visible && refreshVisibility) {
           const hidden = !isolatedKeys && buildingVisibility?.obscured(viewCamera.position, new THREE.Vector3(...mark.position), activeSection);
           element.style.opacity = hidden && !mark.needsReview ? '0.2' : '1';
@@ -2278,8 +2294,7 @@ export function MepViewer() {
       sectionOutline.update(isolatedKeys ? isolation.meshes : pickables, activeSection, now);
       renderer.autoClear = false;
       renderer.clear();
-      if (isolatedKeys) renderWithout(modelRoots, () => renderer.render(scene, viewCamera));
-      else renderer.render(scene, viewCamera);
+      drawModel();
       renderSectionOutline(viewCamera);
       if (sceneReady && now - lastRoomCheck >= 200) {
         lastRoomCheck = now;
@@ -2296,16 +2311,7 @@ export function MepViewer() {
           currentRoom ? currentRoom.room.baseElevation + 4 : camera.position.y, currentRoom?.room,
           !webFlightMode && grounded && !activeSection.length && !stream?.loading ? playerFootY : undefined);
       }
-      if (flowGroup.visible || valveGroup.visible) {
-        renderer.clearDepth();
-        if (isolatedKeys) {
-          const outside = [...flowGroup.children, ...valveGroup.children].filter(object => !isolatedKeys?.has(object.userData.isolationKey));
-          renderWithout(outside, () => renderer.render(overlayScene, viewCamera));
-        } else {
-          if (geometryReady && buildingVisibility && !waterViewRef.current && modelOpacityRef.current > .3) renderer.render(buildingVisibility.scene, viewCamera);
-          renderer.render(overlayScene, viewCamera);
-        }
-      }
+      drawFlowOverlay();
       if (!openingReleased) { openingReleased = true; setOpening(false); }
     };
     renderer.setAnimationLoop(animate);
@@ -2456,6 +2462,7 @@ export function MepViewer() {
     const keys = new Set(systemKey
       ? graph?.elements.filter(element => element.systemKey === systemKey).map(element => element.key)
       : [contextProperty.key]);
+    if (isolated?.exclude) for (const hidden of isolated.keys) keys.delete(hidden);
     if (!keys.size) return;
     const indices = new Set<number>();
     for (const property of propertiesByIndex.values()) {
@@ -2468,8 +2475,23 @@ export function MepViewer() {
       setContextMenu(null);
     } else setIsolated(null);
   };
+  const hideContext = () => {
+    if (!contextProperty) return;
+    const exclude = !isolated || !!isolated.exclude;
+    const keys = new Set(isolated?.keys);
+    if (exclude) keys.add(contextProperty.key);
+    else keys.delete(contextProperty.key);
+    const indices = new Set<number>();
+    for (const property of propertiesByIndex.values()) {
+      if (keys.has(property.selectionTargetKey || property.key)) indices.add(property.index);
+    }
+    viewActionsRef.current?.setIsolation(indices, keys, exclude);
+    setIsolated({ label: 'Rétablir la visibilité des objets', keys, exclude });
+    setContextMenu(null);
+    setActiveMarkup(null);
+  };
   const clearIsolation = () => {
-    viewActionsRef.current?.setIsolation(new Set(), new Set());
+    viewActionsRef.current?.setIsolation(new Set(), null);
     setIsolated(null); setContextMenu(null);
   };
   const contextValve = contextMepElement && graph ? graph.valves.find((valve) => valve.elementKey === contextMepElement.key && valve.isEnabledAsValve) || null : null;
@@ -2540,7 +2562,7 @@ export function MepViewer() {
     </div><div className="view-toolbar" aria-label="Outils de la maquette"><VrEntry active={vrActive} disabled={opening || !!draftMarkup || !!relocating || saving} enter={async () => { await vrVisitRef.current?.enter(); }} exit={async () => { await vrVisitRef.current?.exit(); }}/><Button size="sm" variant="secondary" onClick={() => viewActionsRef.current?.isometric()}><Box/> Isométrique</Button><Button size="sm" variant="secondary" aria-expanded={sectionOpen} onClick={() => { setLotsOpen(false); setMarkupListOpen(false); setMeasureOpen(false); cancelMeasure(); setPickingDimension(false); setSectionOpen(value => !value); if (!sectionOpen && section.length === 0) setPickingSection(true); else setPickingSection(false); }}><Scissors/> Coupe{section.length ? ' · ' + section.length : ''}</Button><Button size="sm" variant="secondary" disabled={!!draftMarkup} aria-expanded={measureOpen} onClick={() => { if (!measureOpen) openMeasure(); else { setMeasureOpen(false); cancelMeasure(); } }}><ArrowLeftRight/> Mesurer</Button><Button size="sm" variant="secondary" onClick={() => { setMarkupListOpen(v => !v); setLotsOpen(false); setSectionOpen(false); setPickingSection(false); setMeasureOpen(false); cancelMeasure(); }}><MessageSquare/> Annotation et Résa ({allMarkups.length}){reviewCount > 0 ? ` · ⚠ ${reviewCount} à vérifier` : ''}</Button></div><div className={`viewer-left-column${navigationMode === 'maquette' ? ' with-mini-map' : ''}`}>{navigationMode === 'maquette' && <div className="viewer-mini-map-tools">
       {!miniMapVisible && <button className="viewer-map-show" aria-controls="viewer-mini-map" onClick={() => setMiniMapVisible(true)} title={inputDevice === 'gamepad' ? 'Afficher la mini-carte (croix ↑)' : 'Afficher la mini-carte (M)'}>Mini-carte <kbd>{inputDevice === 'gamepad' ? '↑' : 'M'}</kbd></button>}
       <div id="viewer-mini-map" className="viewer-mini-map" hidden={!miniMapVisible}><header><strong title={roomLocation ? `${roomLocation.room.levelName} · ${roomLocation.room.number}` : undefined}>{roomLocation?.room.name || 'Plan local'}</strong><button onClick={() => setMiniMapVisible(false)} aria-label="Fermer la mini-carte" title={inputDevice === 'gamepad' ? 'Fermer la mini-carte (croix ↑)' : 'Fermer la mini-carte (M)'}>×</button></header><canvas ref={miniMapRef} width={280} height={280} aria-label="Plan local de 30 mètres, position et direction de la caméra"/></div>
-      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div><div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de visite"><button aria-label="Vue à la troisième personne" aria-pressed={thirdPerson} className={thirdPerson ? 'active' : ''} title="Suivre le personnage à la troisième personne" onClick={() => { thirdPersonRef.current = !thirdPersonRef.current; setThirdPerson(thirdPersonRef.current); mountRef.current?.querySelector('canvas')?.focus({ preventScroll: true }); }}><PersonStanding/><span>Personnage</span></button><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}><Scissors size={16} aria-hidden="true"/>Faire une coupe</button><button disabled={!!draftMarkup} onClick={openMeasure}><ArrowLeftRight size={16} aria-hidden="true"/>Mesurer</button><button onClick={() => isolateContext()}><Scan size={16} aria-hidden="true"/>Isoler l’objet</button>{contextMepElement?.systemKey && <button onClick={() => isolateContext(contextMepElement.systemKey)}><Network size={16} aria-hidden="true"/>Isoler le réseau</button>}{isEditor && <><button onClick={() => beginMarkup('note')}><MessageSquare size={16} aria-hidden="true"/>Annoter ici</button><button onClick={() => beginMarkup('reservation')}><SquareDashed size={16} aria-hidden="true"/>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}><CircleGauge size={16} aria-hidden="true"/>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}><LogIn size={16} aria-hidden="true"/>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}><LogOut size={16} aria-hidden="true"/>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}><Trash2 size={16} aria-hidden="true"/>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => { viewActionsRef.current?.teleport(contextMenu); setContextMenu(null); }}><MapPin size={16} aria-hidden="true"/>Téléporter ici</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
+      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div><div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de visite"><button aria-label="Vue à la troisième personne" aria-pressed={thirdPerson} className={thirdPerson ? 'active' : ''} title="Suivre le personnage à la troisième personne" onClick={() => { thirdPersonRef.current = !thirdPersonRef.current; setThirdPerson(thirdPersonRef.current); mountRef.current?.querySelector('canvas')?.focus({ preventScroll: true }); }}><PersonStanding/><span>Personnage</span></button><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}><Scissors size={16} aria-hidden="true"/>Faire une coupe</button><button disabled={!!draftMarkup} onClick={openMeasure}><ArrowLeftRight size={16} aria-hidden="true"/>Mesurer</button><button onClick={hideContext}><EyeOff size={16} aria-hidden="true"/>Masquer l’objet</button><button onClick={() => isolateContext()}><Scan size={16} aria-hidden="true"/>Isoler l’objet</button>{contextMepElement?.systemKey && <button onClick={() => isolateContext(contextMepElement.systemKey)}><Network size={16} aria-hidden="true"/>Isoler le réseau</button>}{isEditor && <><button onClick={() => beginMarkup('note')}><MessageSquare size={16} aria-hidden="true"/>Annoter ici</button><button onClick={() => beginMarkup('reservation')}><SquareDashed size={16} aria-hidden="true"/>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}><CircleGauge size={16} aria-hidden="true"/>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}><LogIn size={16} aria-hidden="true"/>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}><LogOut size={16} aria-hidden="true"/>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}><Trash2 size={16} aria-hidden="true"/>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => { viewActionsRef.current?.teleport(contextMenu); setContextMenu(null); }}><MapPin size={16} aria-hidden="true"/>Téléporter ici</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
     {markupListOpen && <aside className="markup-list" aria-label="Annotations et réservations"><strong>Annotations et réservations</strong><h2 className="export-heading">Exporter les réservations</h2>{viewerPackage && !viewerPackage.manifest.sharedCoordinates && <p role="status">Pour exporter un IFC en coordonnées partagées, republiez cette maquette depuis Revit avec le plugin corrigé.</p>}<label className="export-lot">Lots à exporter<select value={exportLot} onChange={event => setExportLot(event.target.value)}><option value="">Tous les lots</option>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(true)}>{exporting ? 'Export en cours…' : 'Exporter IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(false)}>Exporter vers Revit</Button></div><p>IFC : coordonnées partagées du site actif Revit. Export vers Revit : repère interne. Les points à vérifier sont exclus. Le choix des lots à exporter est indépendant des lots masqués.</p><h2 className="export-heading">Exporter les annotations</h2><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview)} onClick={() => exportReservations(true, true)}>{exporting ? 'Export en cours…' : 'Exporter annotations IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview) || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf()}>{exporting ? 'Export en cours…' : 'Exporter annotations BCF'}</Button></div><p>Les annotations confirmées sont exportées en coordonnées partagées, avec leur texte et leur élément associé. Cet export est indépendant du filtre par lot des réservations.</p><Button size="sm" variant="ghost" onClick={() => setMarkupListOpen(false)}>Fermer</Button>{!allMarkups.length && <p>Aucune annotation enregistrée.</p>}{listedMarkups.map(mark => <button className="markup-list-item" style={{ color: lotDetails(reservationLot(mark), lotSettings).color, borderLeftColor: lotDetails(reservationLot(mark), lotSettings).color }} key={mark.id} onClick={() => { setActiveMarkup(mark.id); setMarkupListOpen(false); if (mark.needsReview) viewActionsRef.current?.frameMarkup(mark); }}><b>{(mark.kind === 'note' ? 'A.' : 'R.') + ' ' + lotDetails(reservationLot(mark), lotSettings).name} · {mark.elementName}</b><span>{mark.needsReview ? `⚠ À vérifier · ${mark.text || reservationLabel(mark)}` : mark.text || reservationLabel(mark)}</span></button>)}</aside>}
     <div className="viewer-context-bar" aria-label="Contexte de la maquette">{isolated && <button className="isolation-reset" title={isolated.label} onClick={clearIsolation}><Eye size={16} aria-hidden="true"/> Tout réafficher</button>}{roomLocation && <span className="room-location" title={roomLocation.approximate ? 'Repérage par emprise et niveau, au-dessus de la hauteur déclarée Revit' : 'Pièce ou espace MEP exporté depuis Revit'}>{roomLocation.room.name}<small>{roomLocation.room.levelName}{roomLocation.approximate ? ' · ≈' : ''}</small></span>}<details className="context-lot"><summary aria-label="Choisir le lot actif"><i className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><span>{lots.find(lot => lot.id === currentLot)?.name || currentLot}</span><ChevronRight size={13}/></summary><div className="reservation-lot-toolbar"><label>Lot actif <select aria-label="Lot actif" value={currentLot} onChange={event => { setCurrentLot(event.target.value); setActiveMarkup(null); }}>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><span className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><label><input type="checkbox" checked={onlyCurrentLot} onChange={event => { setOnlyCurrentLot(event.target.checked); setActiveMarkup(null); }}/> Masquer les autres lots</label><button aria-expanded={lotsOpen} onClick={() => lotsOpen ? setLotsOpen(false) : openLots()}>Lots</button></div></details><details className="navigation-help"><summary aria-label="Aide de navigation">?</summary><div className={`view-hint${inputDevice === 'gamepad' ? ' gamepad-hint' : ''}`}>{inputDevice === 'gamepad' ? <>
       {gamepadMenu ? <><kbd>↑ ↓</kbd> Parcourir les champs · <kbd>← →</kbd> Régler · <kbd>LB</kbd> ×10 · <kbd className="xbox-a">A</kbd> Ouvrir / valider · <kbd>View ⧉</kbd> Tous les panneaux · <kbd className="xbox-b">B</kbd> Retour</> : draftMarkup && !pickingDimension ? <>

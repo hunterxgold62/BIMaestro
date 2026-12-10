@@ -13,5 +13,8 @@ test('extracts one object from a shared tile with the correct material and leave
   expect(isolated?.groups).toEqual([{ start: 0, count: 3, materialIndex: 2 }]);
   expect(Array.from(isolated!.getAttribute('_ELEMENT').array)).toEqual([2,2,2]);
   expect(isolatedGeometry(source, new Set([3]))).toBeNull();
+  expect(isolatedGeometry(source, new Set([1]), true)?.groups).toEqual([{start: 0, count: 3, materialIndex: 2}]);
+  expect(isolatedGeometry(source, new Set([1, 2]), true)).toBeNull();
+  expect(isolatedGeometry(source, new Set([3]), true)).toBe(source);
   expect(source.index?.count).toBe(6);
 });
