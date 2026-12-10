@@ -20,14 +20,38 @@ function failure(origin, status, message) {
   return new Response(message, { status, headers: headers(origin) });
 }
 
-async function authorize(body, bearer) {
+async function authorize(body, bearer, timeoutMs = 15_000) {
   const response = await fetch(shareApi, {
     method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
     headers: { 'content-type': 'application/json', apikey: supabaseKey, ...(bearer ? { authorization: bearer } : {}) },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`Supabase ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(`Supabase ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
+}
+
+function authorizationFailure(origin, error, message) {
+  return error?.status >= 400 && error.status < 500
+    ? failure(origin, error.status, message)
+    : failure(origin, 503, 'Vérification Supabase temporairement indisponible');
+}
+
+function readControlRequest(request) {
+  if (!request.body) throw new Error('Empty request');
+  let size = 0;
+  const stream = request.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      if (size > 16 * 1024) throw new Error('Oversized request');
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(stream).json();
 }
 
 async function sha256(bytes) {
@@ -68,6 +92,12 @@ async function readModelBody(request, expectedBytes) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    if (env.QUOTA_ENABLED !== 'true') return;
+    if (!env.MEP_CLEANUP_SECRET) throw new Error('MEP_CLEANUP_SECRET is missing');
+    await authorize({ action: 'cleanup' }, `Bearer ${env.MEP_CLEANUP_SECRET}`, 120_000);
+  },
+
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
     const path = new URL(request.url).pathname;
@@ -84,9 +114,10 @@ export default {
       if (!validTarget(publicationId, revision, name)) return failure(origin, 400, 'Fichier invalide');
       const bearer = request.headers.get('authorization');
       if (!bearer?.startsWith('Bearer ')) return failure(origin, 401, 'Licence requise');
+      const authorization = { action: 'r2-upload-authorize', publicationId, revision, name };
       let access;
-      try { access = await authorize({ action: 'r2-upload-authorize', publicationId, revision, name }, bearer); }
-      catch { return failure(origin, 403, 'Publication non autorisée'); }
+      try { access = await authorize(authorization, bearer); }
+      catch (error) { return authorizationFailure(origin, error, 'Publication non autorisée ou envoi expiré'); }
       const asset = access.asset;
       if (access.publicationId !== publicationId || access.revision !== revision || asset?.name !== name ||
           !Number.isSafeInteger(asset.bytes) || asset.bytes < 1 || asset.bytes > 48 * 1024 * 1024 ||
@@ -105,9 +136,27 @@ export default {
       try { bytes = await readModelBody(request, asset.bytes); }
       catch { return failure(origin, 413, 'Envoi incomplet, trop volumineux ou expiré'); }
       if (bytes.byteLength !== asset.bytes || await sha256(bytes) !== asset.sha256) return failure(origin, 409, 'Intégrité incorrecte');
+      let current;
+      try { current = await authorize(authorization, bearer); }
+      catch (error) { return authorizationFailure(origin, error, 'Publication non autorisée ou envoi expiré'); }
+      if (current.publicationId !== publicationId || current.revision !== revision || current.asset?.name !== name ||
+          current.asset.bytes !== asset.bytes || current.asset.sha256 !== asset.sha256 ||
+          !(Date.parse(current.uploadUntil) > Date.now() + 10_000))
+        return failure(origin, 409, 'Cet envoi a expiré ou a été remplacé');
       const key = `${publicationId}/${revision}/${name}`;
-      const stored = await env.MODELS.put(key, bytes, { customMetadata: { sha256: asset.sha256 } });
-      if (!stored || stored.size !== asset.bytes) return failure(origin, 503, 'Envoi R2 incomplet');
+      const stored = await env.MODELS.put(key, bytes, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        customMetadata: { sha256: asset.sha256 },
+      });
+      if (!stored) {
+        if (!await reserve(env.CATALOG, modelRequestCost('verify')))
+          return failure(origin, 429, 'Quota commun atteint ou contrôle expiré');
+        const existing = await env.MODELS.head(key);
+        if (existing?.size !== asset.bytes || existing.customMetadata?.sha256 !== asset.sha256)
+          return failure(origin, 409, 'Une copie différente existe pour cette révision');
+      } else if (stored.size !== asset.bytes) {
+        return failure(origin, 503, 'Envoi R2 incomplet');
+      }
       if (markerKey) {
         await env.MODELS.put(markerKey, markerBody);
       }
@@ -115,7 +164,7 @@ export default {
     }
     if (request.method === 'POST' && path === '/verify') {
       let input;
-      try { input = await request.json(); } catch { return failure(origin, 400, 'Requête invalide'); }
+      try { input = await readControlRequest(request); } catch { return failure(origin, 400, 'Requête invalide'); }
       const { publicationId, revision, names } = input || {};
       if (!/^[0-9a-f-]{36}$/.test(publicationId || '') || !Number.isSafeInteger(revision) || revision < 1 ||
           !Array.isArray(names) || names.length < 1 || names.length > 32 || names.some(name => !/^(index\.zip|tile-\d{5}\.glb\.gz)$/.test(name))) return failure(origin, 400, 'Lot invalide');
@@ -123,7 +172,7 @@ export default {
       if (!bearer?.startsWith('Bearer ')) return failure(origin, 401, 'Licence requise');
       let access;
       try { access = await authorize({ action: 'r2-verify-authorize', publicationId, revision, names }, bearer); }
-      catch { return failure(origin, 403, 'Publication non autorisée'); }
+      catch (error) { return authorizationFailure(origin, error, 'Publication non autorisée'); }
       if (access.publicationId !== publicationId || access.revision !== revision || access.assets?.length !== names.length) return failure(origin, 403, 'Manifeste invalide');
       if (new Set(access.assets.map(asset => asset.name)).size !== names.length || access.assets.some(asset =>
         !names.includes(asset.name) || !Number.isSafeInteger(asset.bytes) || asset.bytes < 1 ||
@@ -137,7 +186,7 @@ export default {
     }
     if (request.method === 'POST' && path === '/delete') {
       let input;
-      try { input = await request.json(); } catch { return failure(origin, 400, 'Requête invalide'); }
+      try { input = await readControlRequest(request); } catch { return failure(origin, 400, 'Requête invalide'); }
       const { publicationId, revision, names } = input || {};
       if (!/^[0-9a-f-]{36}$/.test(publicationId || '') || !Number.isSafeInteger(revision) || revision < 1 ||
           !Array.isArray(names) || names.length < 1 || names.length > 100 || names.some(name => !/^(index\.zip|tile-\d{5}\.glb\.gz)$/.test(name))) return failure(origin, 400, 'Lot invalide');
@@ -145,7 +194,7 @@ export default {
       if (!bearer?.startsWith('Bearer ')) return failure(origin, 401, 'Accès refusé');
       let access;
       try { access = await authorize({ action: 'r2-delete-authorize', publicationId, revision, names }, bearer); }
-      catch { return failure(origin, 403, 'Suppression non autorisée'); }
+      catch (error) { return authorizationFailure(origin, error, 'Suppression non autorisée'); }
       if (access.publicationId !== publicationId || access.revision !== revision || access.names?.length !== names.length ||
           names.some(name => !access.names.includes(name))) return failure(origin, 403, 'Manifeste invalide');
       // R2 deletes are free, but listing the marker files consumes one Class A op.
@@ -159,7 +208,7 @@ export default {
     }
     if (request.method !== 'POST' || path !== '/asset') return failure(origin, 404, 'Introuvable');
     let input;
-    try { input = await request.json(); } catch { return failure(origin, 400, 'Requête invalide'); }
+    try { input = await readControlRequest(request); } catch { return failure(origin, 400, 'Requête invalide'); }
     const { token, revision, name } = input || {};
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,160}$/.test(token) ||
         !Number.isSafeInteger(revision) || revision < 1 ||
@@ -168,7 +217,7 @@ export default {
     }
     let access;
     try { access = await authorize({ action: 'r2-asset', token, revision, name }); }
-    catch { return failure(origin, 403, 'Lien indisponible'); }
+    catch (error) { return authorizationFailure(origin, error, 'Lien indisponible'); }
     if (!/^[0-9a-f-]{36}$/.test(access.publicationId || '') || access.revision !== revision) {
       return failure(origin, 403, 'Publication non autorisée');
     }

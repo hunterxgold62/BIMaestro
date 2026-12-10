@@ -8,14 +8,18 @@ const state = { markups: { r: { kind: 'reservation' }, n: { kind: 'note' } }, re
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 async function run(body, results, busy = false) {
   const calls = [], released = [], removed = [], broadcasts = [];
-  const admin = { from(table) {
+  const admin = { rpc: async (name, args) => {
+    assert.equal(name, 'mep_extend_quota_publication');
+    assert.equal(args.p_lease, 7);
+    return results.shift();
+  }, from(table) {
     const call = { table, filters: [] }; calls.push(call);
     const query = new Proxy({}, { get(_, key) {
       if (key === 'then') return resolve => resolve(results.shift());
       return (...args) => { call.filters.push([key, ...args]); return query; };
     } }); return query;
   } };
-  globalThis.lifecycleTest = { admin, licenseIdentity: async () => ({ licenseHash: 'owner', userName: 'Test' }), publicationOwned: async () => ({ id: 'p', active_revision: 4 }), reserveUpload: async () => { if (busy) throw new Error('busy'); return 7; }, releaseUpload: async (...args) => released.push(args), currentScenario: async () => ({ revision: 9, state }), broadcastScenario: async (...args) => broadcasts.push(args), sha256: async x => x, randomToken: () => 'new-token', removeExportAssets: async x => { removed.push(x); return {}; }, HttpError };
+  globalThis.lifecycleTest = { admin, licenseIdentity: async () => ({ licenseHash: 'owner', userName: 'Test' }), publicationOwned: async () => ({ id: 'p', active_revision: 4, expires_at: '2099-01-01T00:00:00Z' }), reserveUpload: async () => { if (busy) throw new Error('busy'); return 7; }, releaseUpload: async (...args) => released.push(args), currentScenario: async () => ({ revision: 9, state }), broadcastScenario: async (...args) => broadcasts.push(args), sha256: async x => x, randomToken: () => 'new-token', removeExportAssets: async x => { removed.push(x); return {}; }, HttpError };
   const mod = await import('data:text/javascript;base64,' + Buffer.from('const { admin, licenseIdentity, publicationOwned, reserveUpload, releaseUpload, currentScenario, broadcastScenario, sha256, randomToken, removeExportAssets, HttpError } = globalThis.lifecycleTest;\n' + compiled).toString('base64') + '#' + Math.random());
   let error;
   try { await mod.managePublication({}, body); } catch (e) { error = e; }
@@ -39,8 +43,8 @@ for (const scope of ['model', 'both']) {
   assert.equal('scenario_state' in expired, false);
 }
 result = await run({ command: 'extend' }, [{ data: null }]);
-assert(result.error.message.includes('nettoyée')); assert.equal(result.calls.length, 1); assert.equal(result.released.length, 1);
-result = await run({ command: 'extend' }, [{ data: { id: 1 } }, {}]); assert.equal(result.error, undefined);
+assert(result.error.message.includes('nettoyée')); assert.equal(result.calls.length, 0); assert.equal(result.released.length, 1);
+result = await run({ command: 'extend' }, [{ data: '2099-01-01T00:00:00.000Z' }]); assert.equal(result.error, undefined);
 result = await run({ command: 'delete', scope: 'both' }, [], true); assert(result.error); assert.equal(result.calls.length, 0);
 result = await run({ command: 'revoke' }, []); assert(result.error.message.includes('Choisissez'));
 const upload = source.slice(source.indexOf('function requireUpload('), source.indexOf('async function reserveUpload('));

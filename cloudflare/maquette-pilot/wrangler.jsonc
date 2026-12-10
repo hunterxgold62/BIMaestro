@@ -3,9 +3,10 @@
   "main": "worker.js",
   "compatibility_date": "2026-09-23",
   "workers_dev": true,
+  "triggers": { "crons": ["15 * * * *"] },
   "preview_urls": false,
   "vars": { "QUOTA_ENABLED": "false" },
-  "observability": { "enabled": false },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "d1_databases": [
     { "binding": "CATALOG", "database_name": "bimaestro-family-catalog", "database_id": "1918916c-c5cb-4165-8db2-0532291d859c" }
   ],
