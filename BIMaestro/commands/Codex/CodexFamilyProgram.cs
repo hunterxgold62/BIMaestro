@@ -52,10 +52,11 @@ namespace BIMaestro.Codex
             if (args["validate_only"]?.Type != JTokenType.Boolean) throw new InvalidOperationException("validate_only doit être un booléen.");
             bool validate = (bool)args["validate_only"];
             CodexFamilyParameters.AllowsGeometryAlternatives(args);
-            string fileName = CodexFamilyBuilder.SafeName(name);
-            if (app.Application.Documents.Cast<Document>().Any(d => d.Title.Equals(fileName, StringComparison.OrdinalIgnoreCase)))
-                fileName += "_v" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            string folder = System.IO.Path.Combine(outputRoot, fileName + "_" + Guid.NewGuid().ToString("N"));
+            // Same rule as CodexFamilyBuilder: the delivered RFA always keeps the clean name.
+            string cleanName = CodexFamilyBuilder.SafeName(name);
+            string fileName = CodexFamilyBuilder.TitleFree(app.Application, null, cleanName) ? cleanName : CodexFamilyBuilder.WorkingName(cleanName);
+            string folder = System.IO.Path.Combine(outputRoot, cleanName + "_" + Guid.NewGuid().ToString("N"));
+            string workingFileToDelete = null;
             Document family = null;
             try
             {
@@ -108,8 +109,17 @@ namespace BIMaestro.Codex
                     if (final.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Finalisation annulée.");
                 }
                 System.IO.Directory.CreateDirectory(folder);
-                string path = System.IO.Path.Combine(folder, fileName + ".rfa");
-                family.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = false, MaximumBackups = 1, PreviewViewId = preview.Id });
+                string path = System.IO.Path.Combine(folder, cleanName + ".rfa");
+                var saveOptions = new SaveAsOptions { OverwriteExistingFile = false, MaximumBackups = 1, PreviewViewId = preview.Id };
+                if (fileName == cleanName || CodexFamilyBuilder.TitleFree(app.Application, family, cleanName))
+                    family.SaveAs(path, saveOptions);
+                else
+                {
+                    // An active or modified homonym stays open: deliver a clean copy.
+                    family.SaveAs(System.IO.Path.Combine(folder, fileName + ".rfa"), saveOptions);
+                    System.IO.File.Copy(family.PathName, path);
+                    workingFileToDelete = family.PathName;
+                }
                 var report = new { saved = true, file = path, category, model_elements = modelCount, program = programReport,
                     dimensions_mm = new[] { (bounds.Max.X - bounds.Min.X) * 304.8, (bounds.Max.Y - bounds.Min.Y) * 304.8, (bounds.Max.Z - bounds.Min.Z) * 304.8 } };
                 // Save the creation contract, not IDs from the temporary document.
@@ -122,7 +132,11 @@ namespace BIMaestro.Codex
                 catch (System.IO.IOException) { /* Preserve the successfully saved RFA. */ }
                 yield return new CodexFamilyArtifact { FilePath = path, Report = report };
             }
-            finally { if (family != null && family.IsValidObject) family.Close(false); }
+            finally
+            {
+                if (family != null && family.IsValidObject) family.Close(false);
+                CodexFamilyBuilder.DeleteWithBackups(workingFileToDelete);
+            }
         }
         private CodexFamilyProgram(UIApplication app, Document doc, Budget budget, int depth = 0)
         {

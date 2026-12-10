@@ -75,6 +75,8 @@
     <Compile Include="commands\Codex\CodexAngularBarBuilder.cs" />
     <Compile Include="commands\Codex\CodexSelectionGeometry.cs" />
     <Compile Include="commands\Codex\CodexProjectBuilder.cs" />
+    <Compile Include="commands\Codex\CodexRailingBuilder.cs" />
+    <Compile Include="commands\Codex\CodexCoarseRepresentation.cs" />
     <Compile Include="commands\Codex\CodexCreationGuard.cs" />
     <Compile Include="commands\Codex\CodexImageAttachment.cs" />
     <Compile Include="commands\Codex\CodexCommand.cs" />
@@ -82,6 +84,8 @@
     <Compile Include="commands\Codex\CodexMepTools.cs" />
     <Compile Include="commands\Codex\CodexMepDiagnostics.cs" />
     <Compile Include="commands\Codex\CodexRevitBridge.cs" />
+    <Compile Include="commands\Codex\QuickFamilyService.cs" />
+    <Compile Include="commands\Codex\CodexFamilyThumbnail.cs" />
     <Compile Include="commands\Codex\CodexWindow.cs" />
     <Compile Include="commands\Codex\CodexWindow.Dictation.cs" />
     <Compile Include="commands\Codex\CodexCommunityLibrary.cs" />
@@ -562,6 +566,9 @@
     <Compile Include="commands\Dossier famille\Collections.cs" />
     <Compile Include="commands\Dossier famille\FamilyBrowserCommand.cs" />
     <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.xaml.cs">
+      <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.Ia.cs">
       <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
     </Compile>
     <Compile Include="commands\Dossier famille\FamilyIndexService.cs" />

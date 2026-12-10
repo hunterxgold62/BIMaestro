@@ -73,7 +73,7 @@ namespace BIMaestro.Codex
                         { var p = CodexParameterBuilder.FindExisting(manager, name); if (p != null) manager.MakeInstance(p); }
                         var visible = CodexParameterBuilder.GetOrAdd(manager, "BIM_Visible", GroupTypeId.Visibility, SpecTypeId.Boolean.YesNo, true);
                         manager.Set(visible, 1);
-                        var display = design.Registry?.Displays.FirstOrDefault(d => d.Component == spec.Name);
+                        var display = design.Registry?.Displays.FirstOrDefault(d => d.Component == spec.Name) ?? CodexCoarseRepresentation.AutoDisplay(design, spec.Name);
                         foreach (var form in new FilteredElementCollector(child).OfClass(typeof(GenericForm)).Cast<GenericForm>())
                         {
                             CodexParameterBuilder.SetDisplay(child, form, display);

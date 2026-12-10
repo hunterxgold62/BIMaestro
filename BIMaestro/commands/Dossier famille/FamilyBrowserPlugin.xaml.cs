@@ -242,6 +242,7 @@ namespace Famille
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
             DataContext = this;
+            InitializeAiTab();
 
             if (FamilyBrowserCommand.uiapp?.Application?.VersionNumber != null &&
                 int.TryParse(FamilyBrowserCommand.uiapp.Application.VersionNumber, out var major))
@@ -5642,6 +5643,7 @@ namespace Famille
         {
             if (!ReferenceEquals(sender, e.OriginalSource)) return;
             UpdateGhostFollowMode();
+            if (AiTabItem?.IsSelected == true) RefreshAiFamilies();
             if (_tutorialCatalogActive && SettingsTabItem?.IsSelected == true)
                 BIMaestro.Tutorials.DemoTourService.ReportAction(this, "settings-open");
             if (_tutorialCatalogActive && FavoritesTabItem?.IsSelected == true &&

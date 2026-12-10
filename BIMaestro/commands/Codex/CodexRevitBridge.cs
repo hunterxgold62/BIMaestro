@@ -37,6 +37,9 @@ namespace BIMaestro.Codex
         internal bool ApplyDirectly { get; set; }
         internal bool DedicatedSession { get; set; }
         internal bool MepMode { get; set; }
+        // Création rapide du navigateur de familles : le RFA est construit en mémoire,
+        // sans ouvrir de fenêtre ni d'éditeur de famille, et sans suivre le document actif.
+        internal bool BackgroundCreation { get; set; }
         internal string FamilyOutputRoot { get; set; } = CodexFamilyBuilder.OutputRoot;
         internal string DocumentTitle { get; private set; }
         internal bool IsAttachedFamilyDocument => document?.IsFamilyDocument == true;
@@ -199,7 +202,7 @@ namespace BIMaestro.Codex
             var properties = (JObject)barrier["inputSchema"]["properties"];
             properties.Remove("wall_type_id"); properties["width_mm"] = Number("Épaisseur de la muraille", 10, 10000);
             barrier["inputSchema"]["required"] = new JArray(properties.Properties().Select(p => p.Name));
-            catalog.Add(barrier); catalog.Add(CodexFamilyDesign.ProjectTool());
+            catalog.Add(barrier); catalog.Add(CodexFamilyDesign.ProjectTool()); catalog.Add(CodexRailingBuilder.Tool());
             catalog.Add(Tool("revit_set_family_angle", "Modifie un paramètre d'angle existant et modifiable du type courant dans la famille ouverte, entre 0 et 180 degrés. Pour les inclinaisons créées par BIMaestro. Une transaction annulable, sans sauvegarde automatique.", new JObject {
                 ["name"] = new JObject { ["type"] = "string", ["maxLength"] = 200 }, ["value_deg"] = Number("Angle en degrés", 0, 180) }));
             foreach (var tool in CodexFamilyTools.Definitions()) catalog.Add(tool);
@@ -285,8 +288,8 @@ namespace BIMaestro.Codex
                 {
                     creation = steps.GetEnumerator();
                     creationApplication = app;
-                    creationActiveDocument = app.ActiveUIDocument?.Document;
-                    creationVisible = creationTool == "revit_create_family" || creationTool == "revit_create_parametric_family";
+                    creationActiveDocument = BackgroundCreation ? null : app.ActiveUIDocument?.Document;
+                    creationVisible = !BackgroundCreation && (creationTool == "revit_create_family" || creationTool == "revit_create_parametric_family");
                     cancelCreation = false;
                     creationStep = 0;
                     if (creationVisible)
@@ -320,6 +323,27 @@ namespace BIMaestro.Codex
             catch (Exception ex) { pending = null; completion.TrySetException(ex); }
         }
 
+        private const long BackgroundSliceMilliseconds = 3000;
+        // Separate Revit started only for quick creation: nobody works in it. Long slices,
+        // still returning to Revit between them so a cancellation request gets through.
+        private const long UnattendedSliceMilliseconds = 20000;
+        internal bool Unattended { get; set; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        private static readonly uint revitProcessId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+        // True when the window in front belongs to Revit (main window, browser or any panel).
+        private static bool RevitInFront()
+        {
+            IntPtr window = GetForegroundWindow();
+            if (window == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(window, out uint processId);
+            return processId == revitProcessId;
+        }
+
         private void ContinueCreation(object sender, Autodesk.Revit.UI.Events.IdlingEventArgs args)
         {
             var completion = pending;
@@ -328,21 +352,31 @@ namespace BIMaestro.Codex
             bool finished = false;
             try
             {
-                if (disposed || cancelCreation || !ShareContext || !AllowChanges)
-                    throw new OperationCanceledException("Création arrêtée entre deux étapes : " + (disposed ? "panneau fermé" : !ShareContext ? "partage du contexte désactivé" : !AllowChanges ? "modifications désactivées" : cancellationReason ?? "annulation demandée") +
-                        (creationVisible ? ". La famille visible reste ouverte ; son dernier état enregistré est conservé." : ". Aucun RFA partiel n'a été enregistré."));
-                if (creationActiveDocument != null && (!creationActiveDocument.IsValidObject || !creationActiveDocument.Equals(creationApplication.ActiveUIDocument?.Document)))
-                    throw new InvalidOperationException("Le document actif a changé. Création arrêtée avant l'étape suivante.");
-                CreationProgress?.Invoke("Création Revit — étape " + (++creationStep));
-                if (!creation.MoveNext()) throw new InvalidOperationException("Création terminée sans résultat.");
-                creationActiveDocument = creationApplication.ActiveUIDocument?.Document;
-                result = creation.Current;
-                finished = result != null;
+                // Background creation: Revit raises Idling rarely while another application is in
+                // front (about one step every 10 s measured), so several steps share one callback.
+                // While Revit itself is in front, one step per callback keeps it responsive.
+                var slice = System.Diagnostics.Stopwatch.StartNew();
+                do
+                {
+                    if (disposed || cancelCreation || !ShareContext || !AllowChanges)
+                        throw new OperationCanceledException("Création arrêtée entre deux étapes : " + (disposed ? "panneau fermé" : !ShareContext ? "partage du contexte désactivé" : !AllowChanges ? "modifications désactivées" : cancellationReason ?? "annulation demandée") +
+                            (creationVisible ? ". La famille visible reste ouverte ; son dernier état enregistré est conservé." : ". Aucun RFA partiel n'a été enregistré."));
+                    if (creationActiveDocument != null && (!creationActiveDocument.IsValidObject || !creationActiveDocument.Equals(creationApplication.ActiveUIDocument?.Document)))
+                        throw new InvalidOperationException("Le document actif a changé. Création arrêtée avant l'étape suivante.");
+                    CreationProgress?.Invoke("Création Revit — étape " + (++creationStep));
+                    if (!creation.MoveNext()) throw new InvalidOperationException("Création terminée sans résultat.");
+                    if (!BackgroundCreation) creationActiveDocument = creationApplication.ActiveUIDocument?.Document;
+                    result = creation.Current;
+                    finished = result != null;
+                    // Return to Revit with every transaction closed. The next Idling
+                    // callback continues the same temporary family, without rebuilding.
+                }
+                while (!finished && !creationVisible && BackgroundCreation &&
+                       (Unattended ? slice.ElapsedMilliseconds < UnattendedSliceMilliseconds
+                                   : slice.ElapsedMilliseconds < BackgroundSliceMilliseconds && !RevitInFront()));
                 if (creationVisible && !finished)
                     foreach (var view in creationApplication.ActiveUIDocument?.GetOpenUIViews() ?? new List<UIView>())
                         if (view.ViewId == creationApplication.ActiveUIDocument.ActiveView.Id) { view.ZoomToFit(); break; }
-                // Return to Revit with every transaction closed. The next Idling
-                // callback continues the same temporary family, without rebuilding.
             }
             catch (Exception ex) { failure = ex; finished = true; }
             if (!finished) { if (!creationVisible) args.SetRaiseWithoutDelay(); return; }
@@ -403,6 +437,8 @@ namespace BIMaestro.Codex
             if (tool == "revit_family_api") return CodexFamilyProgram.Api(args);
             if (tool == "revit_family_contract") { RequireKeys(args); return new { schema = CodexParametricDesign.Tool()["inputSchema"],
                 note = "Coordonnées [X,Y,Z], expressions {offset_mm:25,terms:[]} ou {offset_mm:-25,terms:[{parameter:Largeur,factor:1}]}. family_options.parameters utilise kind, instance et group=geometry/constraints/visibility/identity/data. types.values est une liste {parameter,value}. Respecter les champs du schéma ; pas de dimensions inventées." }; }
+            if (BackgroundCreation && (tool == "revit_open_created_family" || tool == "revit_test_family_engine"))
+                throw new InvalidOperationException("Outil indisponible en création rapide : la famille est enregistrée sans être ouverte, l'utilisateur la charge depuis le navigateur.");
             if (tool == "revit_test_family_engine")
             {
                 RequireKeys(args);
@@ -438,7 +474,7 @@ namespace BIMaestro.Codex
                 if (!Confirm(UiLanguage.Get("CodexRevitBridge.CreateParametricFamily") + design.Metadata.Name + UiLanguage.Get("CodexRevitBridge.Text"),
                     UiLanguage.Format("CodexRevitBridge.StatusMessage1", (object)(design.Parts.Count), (object)(design.Arrays.Count), (object)(design.SolidCount), (object)(string.Join(", ", design.Parameters.Select(p => p.Name).Concat(design.Angles.Select(p => p.Name + " = " + p.Value + "°")))), (object)(design.Metadata.Load), (object)(design.Metadata.Place))))
                     throw new InvalidOperationException("Création refusée par l'utilisateur. Ne pas réessayer sans nouvelle demande.");
-                return CodexFamilyBuilder.CreateSteps(app, document, design.Metadata, false, design, outputRoot: FamilyOutputRoot, showDuringCreation: true);
+                return CodexFamilyBuilder.CreateSteps(app, document, design.Metadata, false, design, outputRoot: FamilyOutputRoot, showDuringCreation: !BackgroundCreation);
             }
             if (tool == "revit_create_family" || tool == "revit_validate_family")
             {
@@ -449,7 +485,7 @@ namespace BIMaestro.Codex
                 if (tool == "revit_validate_family") return CodexFamilyBuilder.CreateSteps(app, document, design, true, outputRoot: FamilyOutputRoot);
                 if (!Confirm(UiLanguage.Get("CodexRevitBridge.CreateFamily") + design.Name + UiLanguage.Get("CodexRevitBridge.Text"), UiLanguage.Format("CodexRevitBridge.0Solids1MaterialsCategory2ANew", (object)design.SolidCount, (object)design.Materials.Count, (object)design.Category, (object)design.Load, (object)design.Place) + string.Join(" ; ", design.Assumptions)))
                     throw new InvalidOperationException("Création de famille refusée. Ne pas réessayer sans nouvelle demande.");
-                return CodexFamilyBuilder.CreateSteps(app, document, design, outputRoot: FamilyOutputRoot, showDuringCreation: true);
+                return CodexFamilyBuilder.CreateSteps(app, document, design, outputRoot: FamilyOutputRoot, showDuringCreation: !BackgroundCreation);
             }
             // Revit may return another managed wrapper for the same native document.
             if (tool != "revit_open_created_family" && (document == null || !document.IsValidObject || activeDocument == null || !document.Equals(activeDocument)))
@@ -567,6 +603,15 @@ namespace BIMaestro.Codex
                 if (!Confirm(UiLanguage.Get("CodexRevitBridge.CreateFreeFormComposition") + design.Name + UiLanguage.Get("CodexRevitBridge.Text"), UiLanguage.Format("CodexRevitBridge.StatusMessage2", (object)(design.SolidCount), (object)(design.Materials.Count), (object)(string.Join(", ", origin)), (object)(rotation))))
                     throw new InvalidOperationException("Création refusée par l'utilisateur. Ne pas réessayer sans nouvelle demande.");
                 return CodexProjectBuilder.Create(document, design, origin, rotation);
+            }
+            if (tool == CodexRailingBuilder.ToolName)
+            {
+                if (!AllowChanges) throw new InvalidOperationException("Mode lecture seule : activez les modifications dans le panneau.");
+                if (document.IsFamilyDocument || document.IsReadOnly || document.IsModifiable)
+                    throw new InvalidOperationException("Ouvrez un projet modifiable, hors de toute autre commande : un type de garde-corps vit dans le projet, pas dans une famille.");
+                if (!CodexRailingBuilder.IsValidateOnly(args) && !Confirm("Créer le type de garde-corps natif", CodexRailingBuilder.Summary(args)))
+                    throw new InvalidOperationException("Création refusée par l'utilisateur. Ne pas réessayer sans nouvelle demande.");
+                return CodexRailingBuilder.Create(app, document, args, FamilyOutputRoot);
             }
             if (tool == "revit_cut_floor_with_family")
             {

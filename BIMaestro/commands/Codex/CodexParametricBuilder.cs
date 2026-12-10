@@ -22,6 +22,7 @@ namespace BIMaestro.Codex
         private CodexConnectorBuilder connectorBuilder;
         private CodexSymbolicBuilder symbolicBuilder;
         internal CodexHostOpeningBuilder HostOpening { get; private set; }
+        internal Extrusion CoarseElement { get; private set; } // Boîte visible seulement en Faible.
 
         internal CodexParametricBuilder(Document doc, CodexParametricDesign design)
         {
@@ -71,45 +72,10 @@ namespace BIMaestro.Codex
                     CodexCreationGuard.Check("construction de « " + part.Name + " »");
                     try
                     {
-                        var min = part.Min.Select(e => Feet(e.Value(design.Initial))).ToArray();
-                        var max = part.Max.Select(e => Feet(e.Value(design.Initial))).ToArray();
-                        int[] uv = part.ProfileAxes;
-                        var profile = new CurveArrArray();
-                        profile.Append(part.Profile == null ? Rectangle(part.Axis, min[part.Axis], min[uv[0]], min[uv[1]], max[uv[0]], max[uv[1]], false) : CodexProfileBuilder.Profile(part, design.Initial));
-                        foreach (var hole in part.Openings)
-                            profile.Append(Rectangle(part.Axis, min[part.Axis], Feet(hole.Min[0].Value(design.Initial)), Feet(hole.Min[1].Value(design.Initial)),
-                                Feet(hole.Max[0].Value(design.Initial)), Feet(hole.Max[1].Value(design.Initial)), true));
-                        // Associative work plane: movement of the minimum plane moves the sketch.
-                        var workPlane = SketchPlane.Create(doc, PlaneAt(part.Axis, part.Min[part.Axis]).Id);
-                        var extrusion = doc.FamilyCreate.NewExtrusion(true, profile, workPlane, max[part.Axis] - min[part.Axis]);
-                        AssociateLength(extrusion.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM), LengthExpression.Combine(part.Max[part.Axis], part.Min[part.Axis], -1));
-                        manager.AssociateElementParameterToFamilyParameter(extrusion.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM), materials[part.Material]);
-                        extrusion.Subcategory = doc.Settings.Categories.NewSubcategory(doc.OwnerFamily.FamilyCategory, CodexFamilyBuilder.SafeName(part.Name));
-                        extrusion.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(part.Name);
-                        doc.Regenerate();
-                        var boundaries = new List<Tuple<int, LengthExpression>>();
-                        foreach (int a in uv) { boundaries.Add(Tuple.Create(a, part.Min[a])); boundaries.Add(Tuple.Create(a, part.Max[a])); }
-                        foreach (var hole in part.Openings)
-                            for (int a = 0; a < 2; a++) { boundaries.Add(Tuple.Create(uv[a], hole.Min[a])); boundaries.Add(Tuple.Create(uv[a], hole.Max[a])); }
-                        if (part.Profile != null) { CodexProfileBuilder.Constrain(doc, extrusion, part, design.Initial, this); boundaries.Clear(); }
-                        foreach (var boundary in boundaries.GroupBy(b => b.Item1 + ":" + b.Item2.Formula()).Select(g => g.First()))
-                        {
-                            var plane = PlaneAt(boundary.Item1, boundary.Item2);
-                            doc.Regenerate();
-                            using (var geometry = extrusion.get_Geometry(new Options { ComputeReferences = true, IncludeNonVisibleObjects = true }))
-                            {
-                                var faces = geometry.OfType<Solid>().SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>()
-                                    .Where(f => Math.Abs(f.FaceNormal.DotProduct(Basis(boundary.Item1))) > 0.999999 &&
-                                        Math.Abs(f.Origin.DotProduct(Basis(boundary.Item1)) - Feet(boundary.Item2.Value(design.Initial))) < 1e-6).ToList();
-                                if (faces.Count == 0) throw new InvalidOperationException("Face de référence introuvable pour " + boundary.Item2.Formula());
-                                foreach (var face in faces)
-                                {
-                                    if (face.Reference == null) throw new InvalidOperationException("Référence de face absente.");
-                                    doc.FamilyCreate.NewAlignment(views[part.Axis], plane.GetReference(), face.Reference);
-                                }
-                            }
-                        }
+                        var extrusion = BuildPart(part, materials);
                         registryBuilder?.Display(extrusion, part.Name);
+                        if (registryBuilder == null && design.CoarseEnvelope?.Applies == true && design.CoarseEnvelope.Hidden.Contains(part.Name))
+                            CodexCoarseRepresentation.HideInCoarse(extrusion);
                         extrusions.Add(extrusion);
                     }
                     catch (Exception ex) { throw new InvalidOperationException("Contraintes de « " + part.Name + " » : " + ex.Message, ex); }
@@ -136,11 +102,66 @@ namespace BIMaestro.Codex
             }
             yield return () =>
             {
+                if (design.CoarseEnvelope?.Applies != true) return;
+                CodexCreationGuard.Check("représentation simplifiée Faible");
+                var plan = design.CoarseEnvelope;
+                var envelope = new ParametricPart { Name = CoarseEnvelope.ElementName, Material = plan.Material, Axis = 2,
+                    Min = (LengthExpression[])plan.Min.Clone(), Max = (LengthExpression[])plan.Max.Clone() };
+                try { CoarseElement = BuildPart(envelope, materials); }
+                catch (Exception ex) { throw new InvalidOperationException("Boîte d'encombrement Faible : " + ex.Message, ex); }
+                CodexCoarseRepresentation.ShowOnlyInCoarse(CoarseElement);
+            };
+            yield return () =>
+            {
                 connectorBuilder = new CodexConnectorBuilder(doc, design, extrusions, this);
                 symbolicBuilder = new CodexSymbolicBuilder(doc, design, this);
                 if (design.Metadata?.HostOpening != null) HostOpening = new CodexHostOpeningBuilder(doc, design.Metadata.HostOpening, design.Initial, this);
                 doc.Regenerate(); Check(design.Initial);
             };
+        }
+
+        // Extrusion native contrainte : profil, limites associées aux plans de référence, matériau et sous-catégorie.
+        private Extrusion BuildPart(ParametricPart part, Dictionary<string, FamilyParameter> materials)
+        {
+            var min = part.Min.Select(e => Feet(e.Value(design.Initial))).ToArray();
+            var max = part.Max.Select(e => Feet(e.Value(design.Initial))).ToArray();
+            int[] uv = part.ProfileAxes;
+            var profile = new CurveArrArray();
+            profile.Append(part.Profile == null ? Rectangle(part.Axis, min[part.Axis], min[uv[0]], min[uv[1]], max[uv[0]], max[uv[1]], false) : CodexProfileBuilder.Profile(part, design.Initial));
+            foreach (var hole in part.Openings)
+                profile.Append(Rectangle(part.Axis, min[part.Axis], Feet(hole.Min[0].Value(design.Initial)), Feet(hole.Min[1].Value(design.Initial)),
+                    Feet(hole.Max[0].Value(design.Initial)), Feet(hole.Max[1].Value(design.Initial)), true));
+            // Associative work plane: movement of the minimum plane moves the sketch.
+            var workPlane = SketchPlane.Create(doc, PlaneAt(part.Axis, part.Min[part.Axis]).Id);
+            var extrusion = doc.FamilyCreate.NewExtrusion(true, profile, workPlane, max[part.Axis] - min[part.Axis]);
+            AssociateLength(extrusion.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM), LengthExpression.Combine(part.Max[part.Axis], part.Min[part.Axis], -1));
+            manager.AssociateElementParameterToFamilyParameter(extrusion.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM), materials[part.Material]);
+            extrusion.Subcategory = doc.Settings.Categories.NewSubcategory(doc.OwnerFamily.FamilyCategory, CodexFamilyBuilder.SafeName(part.Name));
+            extrusion.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(part.Name);
+            doc.Regenerate();
+            var boundaries = new List<Tuple<int, LengthExpression>>();
+            foreach (int a in uv) { boundaries.Add(Tuple.Create(a, part.Min[a])); boundaries.Add(Tuple.Create(a, part.Max[a])); }
+            foreach (var hole in part.Openings)
+                for (int a = 0; a < 2; a++) { boundaries.Add(Tuple.Create(uv[a], hole.Min[a])); boundaries.Add(Tuple.Create(uv[a], hole.Max[a])); }
+            if (part.Profile != null) { CodexProfileBuilder.Constrain(doc, extrusion, part, design.Initial, this); boundaries.Clear(); }
+            foreach (var boundary in boundaries.GroupBy(b => b.Item1 + ":" + b.Item2.Formula()).Select(g => g.First()))
+            {
+                var plane = PlaneAt(boundary.Item1, boundary.Item2);
+                doc.Regenerate();
+                using (var geometry = extrusion.get_Geometry(new Options { ComputeReferences = true, IncludeNonVisibleObjects = true }))
+                {
+                    var faces = geometry.OfType<Solid>().SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>()
+                        .Where(f => Math.Abs(f.FaceNormal.DotProduct(Basis(boundary.Item1))) > 0.999999 &&
+                            Math.Abs(f.Origin.DotProduct(Basis(boundary.Item1)) - Feet(boundary.Item2.Value(design.Initial))) < 1e-6).ToList();
+                    if (faces.Count == 0) throw new InvalidOperationException("Face de référence introuvable pour " + boundary.Item2.Formula());
+                    foreach (var face in faces)
+                    {
+                        if (face.Reference == null) throw new InvalidOperationException("Référence de face absente.");
+                        doc.FamilyCreate.NewAlignment(views[part.Axis], plane.GetReference(), face.Reference);
+                    }
+                }
+            }
+            return extrusion;
         }
 
         internal void AssociateLength(Parameter target, LengthExpression expression, bool constrainConstant = false)
@@ -266,6 +287,18 @@ namespace BIMaestro.Codex
             symbolicBuilder?.Check(values);
             HostOpening?.Check(values);
             foreach (var array in arrays) array.Check(values);
+            if (CoarseElement != null)
+            {
+                var envelopeBox = CoarseElement.get_BoundingBox(null);
+                if (envelopeBox == null) throw new InvalidOperationException("Encombrement absent : boîte Faible.");
+                for (int a = 0; a < 3; a++)
+                {
+                    double low = Math.Min(envelopeBox.Min.DotProduct(Basis(a)), envelopeBox.Max.DotProduct(Basis(a))) * 304.8;
+                    double high = Math.Max(envelopeBox.Min.DotProduct(Basis(a)), envelopeBox.Max.DotProduct(Basis(a))) * 304.8;
+                    if (Math.Abs(low - design.CoarseEnvelope.Min[a].Value(values)) > 0.5 || Math.Abs(high - design.CoarseEnvelope.Max[a].Value(values)) > 0.5)
+                        throw new InvalidOperationException("La boîte de représentation Faible ne suit pas l'encombrement " + "XYZ"[a] + ".");
+                }
+            }
             for (int i = 0; i < extrusions.Count; i++)
             {
                 var part = design.Parts[i];

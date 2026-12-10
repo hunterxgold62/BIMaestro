@@ -4,6 +4,16 @@ Le bouton **Outils IA → Codex** ouvre une discussion dans Revit. Le compte Cha
 
 Le panneau reprend le thème commun BIMaestro : en-tête vert, cartes blanches, champs arrondis et bouton principal **Envoyer**. Les cases se trouvent dans **Contexte et autorisations Revit** ; le chemin de l'exécutable est dans sa section **Installation Codex**. Après connexion, les boutons de compte se replient dans **Compte ChatGPT**, que l'on peut rouvrir. Les réglages défilent lorsque la fenêtre est réduite ; leur hauteur s'adapte pour préserver la discussion. La saisie et sa barre de boutons sont compactes. Les rendus automatisés vérifient les tailles normale et minimale, avec les autorisations dépliées. Cet habillage ne change pas les autorisations ni les outils disponibles.
 
+## Onglet IA du navigateur de familles (création rapide)
+
+Le navigateur de familles a un 4e onglet **✦ IA**, en violet. Il regroupe :
+
+- **toutes les familles créées par IA sur ce poste** (Famille IA avec Claude ou Codex, et l'onglet lui-même), les plus récentes en premier. Double-clic pour charger dans le projet ; clic droit pour rentrer dans la famille, ouvrir l'emplacement, l'ajouter à la collection active ou copier la demande d'origine. La demande s'affiche au survol ;
+- **une saisie rapide** : on décrit l'objet puis **Créer** (ou Ctrl+Entrée). Claude Opus 5.5 en effort moyen travaille en arrière-plan avec le compte Claude Code du poste et la recherche Web. Il ne pose pas de questions et fait des hypothèses courantes. Le RFA est construit en mémoire (`CodexRevitBridge.BackgroundCreation`), sans ouvrir de fenêtre ni d'éditeur de famille. Il n'est ni chargé ni placé ;
+- **des cartes de suivi** : en cours (barre et étape), « Nouvelle famille prête » avec **Charger**, ou échec avec **Réessayer**. Plusieurs demandes peuvent s'enchaîner : Claude réfléchit en parallèle, mais les opérations Revit passent une par une. Les créations continuent si le navigateur est fermé.
+
+Une pastille violette marque une famille de l'onglet jamais chargée ni ouverte ; le compteur de l'onglet en fait le total. Les RFA sont rangés dans `%LOCALAPPDATA%\BIMaestro\Claude\Families`, avec `bimaestro-ia.json` (demande, résumé, modèle). Le service est dans `QuickFamilyService.cs`, l'onglet dans `FamilyBrowserPlugin.Ia.cs`. Seul Claude est branché pour l'instant ; Codex viendra ensuite.
+
 ## Créer une famille
 
 Le bouton **Micro** place le curseur dans la demande et ouvre la dictée Windows (Win+H), avec Codex comme avec Claude Code. Utilisez le micro de la barre Windows pour démarrer ou arrêter, relisez la transcription puis cliquez sur **Envoyer** (ou Ctrl+Entrée). Le texte existant est conservé et la dictée s'insère au curseur ; une sélection peut être remplacée, comme lors de la saisie au clavier. Aucun envoi automatique n'est déclenché. La dictée utilise le micro, la langue de saisie et les autorisations de reconnaissance vocale de Windows ; une connexion Internet est nécessaire. Les erreurs de micro ou de configuration sont affichées par Windows. Si le raccourci automatique est bloqué, appuyez directement sur Win+H dans le champ. Cette saisie est également disponible dans le panneau MEP partagé.
@@ -99,6 +109,20 @@ Dans un projet, sélectionner le ou les sols puis demander, par exemple : « Lis
 `revit_walls_from_floor_edges` reprend directement les arêtes natives choisies, sans reconstruction des coordonnées par le modèle. Il vérifie que les sols sont encore sélectionnés et que leurs contours n'ont pas changé, puis crée les murs en une transaction annulable. Le niveau utilise son élévation interne ; l'axe du mur suit la limite choisie, avec la base au-dessus du sol et le décalage vertical demandé. Le projet n'est pas enregistré automatiquement.
 
 Limites : segments et arcs de faces horizontales, 200 murs maximum, types de murs de base existants. Pas de fusion automatique des sols, pas de gestion des pentes ni de créneaux. Les réservations sont visibles dans la lecture et ne doivent pas être entourées sans demande. Pour plusieurs sols voisins, l'assistant doit choisir les arêtes utiles ; deux arêtes exactement superposées dans un lot sont refusées. Il n'y a pas de contrôle général des collisions avec des murs déjà présents.
+
+### Garde-corps natifs
+
+Un garde-corps Revit est une famille système : il ne s'enregistre pas dans un RFA. `revit_create_railing_type` (dans un projet ouvert) crée les pièces chargeables à partir de formes simples : barreaux, poteaux et panneaux (gabarits « Barreau métrique », « -Poteau », « -Panneau », ou leurs équivalents anglais) dont les faces haute et basse sont verrouillées sur les plans de hauteur du gabarit, puis les profils de main courante et de lisses (« Profil métrique-Traverse »). Il duplique ensuite un type de garde-corps existant et configure la main courante, la structure des lisses, le motif des barreaux, la justification et les poteaux de début, d'angle et de fin. Tout se fait dans un seul groupe de transactions : un échec ou `validate_only=true` laisse le projet inchangé, et un Ctrl+Z annule le lot entier, familles chargées comprises. Les RFA des pièces et `construction.json` sont enregistrés dans le dossier des familles. `preview_length_mm` pose un tronçon droit dans la vue active. Non pris en charge : mains courantes secondaires avec supports, terminaisons, motifs décoratifs (à représenter par un panneau).
+
+### Représentation au niveau de détail Faible
+
+Par défaut, les familles créées par `revit_create_family` et `revit_create_parametric_family` montrent au niveau Faible une boîte d'encombrement unique (« Représentation simplifiée (Faible) »). Les pièces détaillées ne sont visibles qu'en Moyen et Fin.
+
+- Famille paramétrique : chaque face de la boîte est contrainte au plan de référence de la pièce la plus extrême, choisie pour l'être dans tous les scénarios testés. Les tests de variation vérifient que la boîte suit l'encombrement. Les réseaux imbriqués contenus dans la boîte sont masqués en Faible, et ceux qui en dépassent restent visibles.
+- Famille à géométrie fixe : la boîte englobe les solides créés.
+- Matériau : celui de la plus grosse pièce.
+- Pas de boîte si la description règle elle-même `coarse/medium/fine` d'un composant, si la famille ne compte qu'un volume ou si elle n'a aucune pièce principale. Le rapport l'indique dans `coarse_representation`.
+- Les familles écrites avec `revit_run_family_program` et les composants de garde-corps ne sont pas concernés.
 
 ## Géométrie et qualité
 

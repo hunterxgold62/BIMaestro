@@ -60,15 +60,24 @@ namespace BIMaestro.Codex
             if (!validateOnly && design.Load && (source == null || source.IsFamilyDocument || source.IsReadOnly || source.IsModifiable))
                 throw new InvalidOperationException("Le chargement nécessite un projet actif modifiable, hors d'une autre commande.");
             string template = FindTemplate(app, parametric?.Hosting ?? design.Hosting);
-            string fileName = SafeName(design.Name);
+            // cleanName is the delivered RFA (and family) name. fileName is the document's name
+            // while building: different only when an earlier attempt with that name is still
+            // open in Revit; the RFA is renamed to cleanName when it is saved.
+            string cleanName = SafeName(design.Name);
             var warnings = new List<string>();
-            if (app.Application.Documents.Cast<Document>().Any(d => d.Title.Equals(fileName, StringComparison.OrdinalIgnoreCase)) ||
-                design.Load && source != null && !source.IsFamilyDocument && new FilteredElementCollector(source).OfClass(typeof(Family)).Cast<Family>().Any(f => f.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase)))
+            if (design.Load && source != null && !source.IsFamilyDocument)
             {
-                fileName += "_v" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 4);
-                warnings.Add("Une famille homonyme est déjà ouverte ou chargée. Nouvelle version distincte : " + fileName + ". Les anciennes instances ne sont pas remplacées.");
+                var loadedNames = new FilteredElementCollector(source).OfClass(typeof(Family)).Cast<Family>().Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (loadedNames.Contains(cleanName))
+                {
+                    string baseName = cleanName;
+                    for (int n = 2; loadedNames.Contains(cleanName); n++) cleanName = baseName + " (" + n + ")";
+                    warnings.Add("Une famille « " + baseName + " » est déjà chargée dans le projet : la nouvelle s'appelle « " + cleanName + " ». Les anciennes instances ne sont pas remplacées.");
+                }
             }
-            string folder = Path.Combine(outputRoot ?? OutputRoot, fileName + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string fileName = TitleFree(app.Application, null, cleanName) ? cleanName : WorkingName(cleanName);
+            string folder = Path.Combine(outputRoot ?? OutputRoot, cleanName + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string workingFileToDelete = null;
             Document family = null;
             string stage = "création du document temporaire";
             try
@@ -107,6 +116,15 @@ namespace BIMaestro.Codex
                     guard.Resume();
                 }
                 guard.Pause(); yield return null; guard.Resume();
+                stage = "plan de la représentation Faible";
+                // Par défaut, le niveau de détail Faible montre une boîte d'encombrement simple.
+                // Planifié une seule fois : la description reçoit ensuite les réglages Faible.
+                if (parametric != null && parametric.CoarseEnvelope == null)
+                {
+                    parametric.CoarseEnvelope = CodexCoarseRepresentation.Plan(parametric);
+                    CodexCoarseRepresentation.ApplyToDesign(parametric, parametric.CoarseEnvelope);
+                }
+                object coarseReport = parametric?.CoarseEnvelope?.Report();
                 stage = "préparation des barres imbriquées";
                 var prototypes = new Dictionary<string, FamilySymbol>();
                 if (parametric != null)
@@ -234,6 +252,13 @@ namespace BIMaestro.Codex
                     if (parametric != null && bounds.Min.X == double.MaxValue)
                     { bounds.Min = XYZ.Zero; bounds.Max = XYZ.Zero; warnings.Add("Aucune barre visible dans le type initial ; encombrement visible nul."); }
                     design.CheckDimensions(new[] { Mm(bounds.Max.X - bounds.Min.X), Mm(bounds.Max.Y - bounds.Min.Y), Mm(bounds.Max.Z - bounds.Min.Z) });
+                    stage = "représentation simplifiée Faible";
+                    if (parametric == null)
+                    {
+                        var coarseBox = CodexCoarseRepresentation.ApplyFixed(family, createdElements, bounds, new List<string>(), out coarseReport);
+                        if (coarseBox != null) createdElements.Add(coarseBox);
+                    }
+                    else if (parametricBuilder?.CoarseElement != null) createdElements.Add(parametricBuilder.CoarseElement);
                     if (parametric == null)
                     {
                         AddReferenceDimension(manager, "Encombrement X (calculé)", bounds.Max.X - bounds.Min.X);
@@ -296,7 +321,7 @@ namespace BIMaestro.Codex
                 CodexCreationGuard.Check("validation terminée");
                 if (validateOnly) { guard.Complete(); yield return new CodexFamilyArtifact { Report = new {
                     validated = true, saved = false, loaded = false, solidCount = parametric?.SolidCount ?? design.SolidCount,
-                    revit_version = app.Application.VersionNumber, flex_tests = flexTests, host_opening = hostOpening?.Report(), host_placement_test = hostPlacementTest, representation_2d = representationReport,
+                    revit_version = app.Application.VersionNumber, flex_tests = flexTests, host_opening = hostOpening?.Report(), host_placement_test = hostPlacementTest, representation_2d = representationReport, coarse_representation = coarseReport,
                     parameters = parametric?.Registry == null ? null : CodexFamilyTools.Read(family), connectors = parametricBuilder?.ConnectorReports(),
                     dimensions_mm = new[] { Mm(bounds.Max.X - bounds.Min.X), Mm(bounds.Max.Y - bounds.Min.Y), Mm(bounds.Max.Z - bounds.Min.Z) },
                     warnings = warnings.ToArray(), next = "Validation native terminée pour les cas demandés. Appeler " + (parametric == null ? "revit_create_family" : "revit_create_parametric_family") + " avec la même description pour enregistrer." } }; yield break; }
@@ -307,12 +332,30 @@ namespace BIMaestro.Codex
                 operationClock.Restart();
                 CodexCreationGuard.Check(stage);
                 Directory.CreateDirectory(folder);
-                string path = Path.Combine(folder, fileName + ".rfa");
+                string path = Path.Combine(folder, cleanName + ".rfa");
                 var options = new SaveAsOptions { OverwriteExistingFile = false, Compact = true, MaximumBackups = 1, PreviewViewId = preview.Id };
-                if (showDuringCreation)
-                    family.Save();
-                else
+                if (fileName == cleanName)
+                {
+                    if (showDuringCreation) family.Save();
+                    else family.SaveAs(path, options);
+                }
+                else if (TitleFree(app.Application, family, cleanName))
+                {
+                    // The earlier attempt is closed now: this document takes the clean name.
+                    string working = showDuringCreation ? family.PathName : null;
                     family.SaveAs(path, options);
+                    fileName = cleanName;
+                    DeleteWithBackups(working);
+                }
+                else
+                {
+                    // The homonym is still active or modified: never close it. Deliver a clean copy.
+                    if (showDuringCreation) family.Save();
+                    else family.SaveAs(Path.Combine(folder, fileName + ".rfa"), options);
+                    File.Copy(family.PathName, path);
+                    if (!showDuringCreation) workingFileToDelete = family.PathName;
+                    warnings.Add("Une famille « " + cleanName + " » modifiée ou active est encore ouverte dans Revit : elle n'a pas été fermée. Le RFA livré porte bien le nom « " + cleanName + " ».");
+                }
                 timings["save_seconds"] = operationClock.Elapsed.TotalSeconds;
                 operationClock.Restart();
                 string previewPath = null;
@@ -327,6 +370,8 @@ namespace BIMaestro.Codex
                     previewPaths = Directory.EnumerateFiles(folder, "apercu*.png").OrderBy(p => p).Take(3).ToArray();
                     previewPath = previewPaths.FirstOrDefault();
                     if (previewPath == null) warnings.Add("Aucun aperçu PNG renvoyé par Revit.");
+                    // Catalogue thumbnail (<name>.png, transparent background) for the family browser.
+                    else if (CodexFamilyThumbnail.Ensure(path) == null) warnings.Add("Miniature du navigateur de familles non créée.");
                 }
                 catch (Exception ex) { warnings.Add("RFA enregistré, aperçu non disponible : " + ex.Message); }
                 timings["preview_export_seconds"] = operationClock.Elapsed.TotalSeconds;
@@ -344,9 +389,18 @@ namespace BIMaestro.Codex
                             group.Start();
                             // Unique filename per output folder is not enough: family names can collide.
                             // Refuse an existing family rather than silently overwrite users' types.
-                            if (new FilteredElementCollector(source).OfClass(typeof(Family)).Cast<Family>().Any(f => f.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase)))
+                            if (new FilteredElementCollector(source).OfClass(typeof(Family)).Cast<Family>().Any(f => f.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase)))
                                 throw new InvalidOperationException("Une famille portant ce nom est déjà chargée. Le nouveau RFA est conservé séparément ; choisissez un autre nom pour le charger.");
-                            var loaded = family.LoadFamily(source);
+                            Family loaded;
+                            if (fileName == cleanName) loaded = family.LoadFamily(source);
+                            else
+                                // The open document still has its working name: load the clean RFA instead.
+                                using (var load = new Transaction(source, "BIMaestro — charger " + cleanName))
+                                {
+                                    load.Start();
+                                    if (!source.LoadFamily(path, out loaded)) loaded = null;
+                                    if (load.Commit() != TransactionStatus.Committed) loaded = null;
+                                }
                             if (loaded == null) throw new InvalidOperationException("Revit n'a pas chargé la famille.");
                             loadedId = loaded.Id.ToString();
                             if (design.Place)
@@ -397,6 +451,7 @@ namespace BIMaestro.Codex
                     hosting = parametric?.Hosting ?? design.Hosting,
                     host_opening = hostOpening?.Report(),
                     representation_2d = representationReport,
+                    coarse_representation = coarseReport,
                     flex_tests = flexTests,
                     assumptions = design.Assumptions, warnings = warnings.Distinct().Take(40).ToArray(), loadedFamilyId = loadedId, placedInstanceId = placedId,
                     undo = "Ctrl+Z annule le chargement/placement dans le projet ; le fichier RFA reste sur disque."
@@ -419,7 +474,55 @@ namespace BIMaestro.Codex
                     try { family.Close(false); }
                     catch (Autodesk.Revit.Exceptions.InvalidOperationException) { }
                 }
+                if (family == null || !family.IsValidObject) DeleteWithBackups(workingFileToDelete);
             }
+        }
+
+        // Names of documents opened from a file include ".rfa" when Windows shows extensions.
+        private static bool HasTitle(Document document, string name) =>
+            document.Title.Equals(name, StringComparison.OrdinalIgnoreCase) || document.Title.Equals(name + ".rfa", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsBimaestroOutput(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                return new[] { OutputRoot, ClaudeOutputRoot }.Any(root =>
+                    full.StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { return false; }
+        }
+
+        // Frees a family name held by an earlier BIMaestro attempt still open in Revit:
+        // closes it only when it is not active, has no unsaved change and lies in BIMaestro's
+        // output folders. Never touches the user's own families. True when the name is free.
+        internal static bool TitleFree(Autodesk.Revit.ApplicationServices.Application app, Document keep, string name)
+        {
+            foreach (var document in app.Documents.Cast<Document>().ToList())
+            {
+                if (keep != null && document.Equals(keep) || !HasTitle(document, name)) continue;
+                if (document.IsFamilyDocument && !document.IsModified && IsBimaestroOutput(document.PathName))
+                    try { document.Close(false); } catch (Exception) { /* Active or busy: left open. */ }
+            }
+            return !app.Documents.Cast<Document>().Any(d => d.IsValidObject && !(keep != null && d.Equals(keep)) && HasTitle(d, name));
+        }
+
+        internal static string WorkingName(string cleanName) => cleanName + "_travail_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+        // Removes a working RFA and the Revit backups saved next to it (name.0001.rfa…).
+        internal static void DeleteWithBackups(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                string folder = Path.GetDirectoryName(path), name = Path.GetFileNameWithoutExtension(path);
+                if (!Directory.Exists(folder)) return;
+                foreach (string file in Directory.EnumerateFiles(folder, name + "*.rfa")
+                    .Where(f => System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(f), "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"(\.\d{4})?\.rfa$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
+                    File.Delete(file);
+            }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         internal static object TemplateInfo(UIApplication app, string hosting)

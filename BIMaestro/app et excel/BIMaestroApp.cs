@@ -209,6 +209,7 @@ public class BIMaestroApp : IExternalApplication
         try
         {
             BIMaestro.Codex.CodexCommand.Shutdown();
+            BIMaestro.Codex.QuickFamilyService.Shutdown();
             BIMaestro.Codex.CodexMepCommand.Shutdown();
             BIMaestro.Codex.CodexCommunityCommand.Shutdown();
             BIMaestro.PropertiesAppearance.PropertiesAppearanceService.Shutdown();
