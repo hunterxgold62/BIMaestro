@@ -82,7 +82,7 @@ public class BIMaestroApp : IExternalApplication
                 revitVersion);
 
             // Username Revit (fallback Windows)
-            string revitUser = TryReadRevitUsernameFromIni(revitVersion)
+            string revitUser = NetSupport.TryReadRevitUsernameFromIni(revitVersion)
                                ?? Environment.UserName;
 
             // --- LICENCE (réseau sinon cache) ---
@@ -558,32 +558,6 @@ public class BIMaestroApp : IExternalApplication
             return v != null ? v.ToString() : "dev";
         }
         catch { return "dev"; }
-    }
-
-    private static string TryReadRevitUsernameFromIni(string versionNumber)
-    {
-        try
-        {
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var iniPath = Path.Combine(appData, "Autodesk", "Revit", $"Autodesk Revit {versionNumber}", "Revit.ini");
-            if (!File.Exists(iniPath)) return null;
-
-            string currentSection = "";
-            foreach (var lineRaw in File.ReadAllLines(iniPath))
-            {
-                var line = lineRaw.Trim();
-                if (line.StartsWith("[") && line.EndsWith("]"))
-                    currentSection = line.Substring(1, line.Length - 2);
-                else if (currentSection.Equals("UserInterface", StringComparison.OrdinalIgnoreCase)
-                         && line.StartsWith("Username=", StringComparison.OrdinalIgnoreCase))
-                {
-                    var v = line.Substring("Username=".Length).Trim();
-                    return string.IsNullOrWhiteSpace(v) ? null : v;
-                }
-            }
-            return null;
-        }
-        catch { return null; }
     }
 
     private static void AppendLog(string txt)
