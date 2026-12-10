@@ -48,7 +48,11 @@ namespace BIMaestro.Navisworks.UI
         private readonly Button _prepare = new Button { Text = "Calculer le poids", AutoSize = true };
         private readonly Label _size = new Label { AutoSize = true };
         private readonly Label _status = new Label { AutoSize = true, MaximumSize = new System.Drawing.Size(550, 0) };
-        private readonly TextBox _license = new TextBox { Dock = DockStyle.Fill, Text = Environment.UserName };
+        private readonly TextBox _license = new TextBox { Dock = DockStyle.Fill };
+        private readonly Label _quota = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
+        private readonly Button _refreshQuota = new Button { Text = "Actualiser le quota", AutoSize = true };
+        private CancellationTokenSource _quotaRequest;
+        private string _quotaToken;
         private readonly Button _publish = new Button { Text = "Publier", AutoSize = true, Enabled = false };
         private readonly Button _export = new Button { Text = "Exporter les GLB", AutoSize = true, Enabled = false };
         private readonly Button _close = new Button { Text = "Fermer", AutoSize = true };
@@ -62,6 +66,8 @@ namespace BIMaestro.Navisworks.UI
         public PublishWebWindow(Document document)
         {
             _document = document;
+            string revitLicense = NetSupport.TryReadRevitUsernameFromIni();
+            _license.Text = revitLicense ?? Environment.UserName;
             _title = Path.GetFileNameWithoutExtension(document.FileName);
             _models = document.Models.ToArray();
             _scopes = new WebModelScope[_models.Length];
@@ -113,6 +119,10 @@ namespace BIMaestro.Navisworks.UI
             layout.Controls.Add(new Label { AutoSize = true, Text = "Estimations par fichier hors aperçu et données communes." });
             layout.Controls.Add(new Label { AutoSize = true, Text = "Identifiant de licence BIMaestro (le même que dans Revit)" });
             layout.Controls.Add(_license);
+            var quotaRow = new FlowLayoutPanel { AutoSize = true };
+            quotaRow.Controls.AddRange(new Control[] { _quota, _refreshQuota });
+            layout.Controls.Add(quotaRow);
+            _quota.Text = "Vérifiez l’espace disponible pour cette licence.";
             var buttons = new FlowLayoutPanel { AutoSize = true };
             buttons.Controls.AddRange(new Control[] { _publish, _export, _close });
             layout.Controls.Add(buttons);
@@ -147,8 +157,21 @@ namespace BIMaestro.Navisworks.UI
                 SelectionChanged();
             };
             _prepare.Click += async (_, __) => await RunAsync(PrepareAsync);
-            _license.TextChanged += (_, __) => LoadLinks();
-            _publish.Click += async (_, __) => await RunAsync(PublishAsync);
+            _license.TextChanged += (_, __) =>
+            {
+                _quotaRequest?.Cancel();
+                _quotaToken = null;
+                _quota.Text = "Vérifiez l’espace disponible pour cette licence.";
+                LoadLinks();
+            };
+            Shown += async (_, __) => { if (revitLicense != null) await RefreshQuotaAsync(); };
+            Activated += async (_, __) => { if (_quotaToken != null) await RefreshQuotaAsync(); };
+            _refreshQuota.Click += async (_, __) => await RefreshQuotaAsync();
+            _publish.Click += async (_, __) =>
+            {
+                await RunAsync(PublishAsync);
+                if (_quotaToken != null) await RefreshQuotaAsync();
+            };
             _export.Click += async (_, __) => await SaveGlbsAsync();
             _close.Click += (_, __) => { if (_operation != null) _operation.Cancel(); else Close(); };
         }
@@ -426,7 +449,7 @@ namespace BIMaestro.Navisworks.UI
             long geometryBytes = scene.WebTiles.Sum(tile => tile.DecodedBytes) + scene.WebOverviewGlb.LongLength;
             long transferBytes = package.Bytes.LongLength + package.Assets.Sum(asset => asset.Size);
             _canPublish = GameMepPublishClient.FitsPublication(package, PublicationLimitMb);
-            _size.Text = $"Géométrie GLB : {geometryBytes / 1048576d:F1} Mo · Transfert : {transferBytes / 1048576d:F1} Mo / 2 Go";
+            _size.Text = $"Géométrie GLB : {geometryBytes / (double)GameMepPublishClient.Megabyte:F1} Mo · Transfert : {transferBytes / (double)GameMepPublishClient.Megabyte:F1} Mo";
             _status.Text = _canPublish
                 ? $"Prêt à publier en {package.Assets.Count:N0} zones."
                 : package.Bytes.LongLength > GameMepPublishClient.MaxAssetBytes
@@ -441,9 +464,47 @@ namespace BIMaestro.Navisworks.UI
 
         private static string FormatEstimate(double bytes)
         {
-            double megabytes = bytes / 1048576d;
+            double megabytes = bytes / GameMepPublishClient.Megabyte;
             return megabytes > 0 && megabytes < 0.05 ? "< 0,1 Mo" : $"≈ {megabytes:F1} Mo";
         }
+
+        private async Task RefreshQuotaAsync()
+        {
+            string user = _license.Text.Trim();
+            if (IsDisposed || _operation != null || user.Length == 0) return;
+            _quotaRequest?.Cancel();
+            using var request = new CancellationTokenSource();
+            _quotaRequest = request;
+            _quota.Text = "Vérification de l’espace disponible…";
+            try
+            {
+                string jwt = _quotaToken ?? await ValidateLicenseAsync(user, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                var client = new GameMepPublishClient(() => jwt, PublicationLimitMb);
+                long remaining = await client.GetRemainingStorageBytesAsync(request.Token);
+                if (!request.IsCancellationRequested)
+                {
+                    _quotaToken = jwt;
+                    _quota.Text = $"{GameMepPublishClient.FormatQuotaRemainingMegabytes(remaining)} Mo disponibles sur 1 Go (Revit et Navisworks)";
+                }
+            }
+            catch (Exception exception)
+            {
+                if (!request.IsCancellationRequested)
+                {
+                    _quotaToken = null;
+                    Debug.WriteLine(exception);
+                    _quota.Text = "Impossible de vérifier l’espace disponible. Vérifiez la licence.";
+                }
+            }
+            finally
+            {
+                if (_quotaRequest == request) _quotaRequest = null;
+            }
+        }
+
+        private static Task<string> ValidateLicenseAsync(string user, CancellationToken cancellation) =>
+            Task.Run(() => NetSupport.ValidateLicense(user, NetSupport.ComputeMachineId()), cancellation);
 
         private async Task PublishAsync(CancellationToken cancellation)
         {
@@ -451,8 +512,10 @@ namespace BIMaestro.Navisworks.UI
             if (user.Length == 0)
                 throw new InvalidOperationException("Saisissez votre identifiant de licence BIMaestro.");
             _status.Text = "Validation de la licence…";
-            string jwt = await Task.Run(() => NetSupport.ValidateLicense(user, NetSupport.ComputeMachineId()), cancellation);
+            _quotaRequest?.Cancel();
+            string jwt = await ValidateLicenseAsync(user, cancellation);
             cancellation.ThrowIfCancellationRequested();
+            _quotaToken = jwt;
             SetPublicationKey(user);
             var client = new GameMepPublishClient(() => jwt, PublicationLimitMb);
             var progress = new Progress<GameMepPublishProgress>(value =>
@@ -511,7 +574,7 @@ namespace BIMaestro.Navisworks.UI
             _selectionTimer.Stop();
             _operation = new CancellationTokenSource();
             _modelList.Enabled = _scopeButtons.Enabled = _scope.Enabled = _targetWeight.Enabled = false;
-            _publish.Enabled = _export.Enabled = _license.Enabled = false;
+            _publish.Enabled = _export.Enabled = _license.Enabled = _refreshQuota.Enabled = false;
             _close.Text = "Annuler";
             try { await action(_operation.Token); }
             catch (OperationCanceledException) { _status.Text = "Opération annulée."; }
@@ -522,7 +585,7 @@ namespace BIMaestro.Navisworks.UI
                 _operation = null;
                 _publish.Enabled = _canPublish;
                 _export.Enabled = _package != null;
-                _license.Enabled = true;
+                _license.Enabled = _refreshQuota.Enabled = true;
                 _modelList.Enabled = _scopeButtons.Enabled = true;
                 ShowScope();
                 _targetWeight.Enabled = true;
@@ -541,6 +604,7 @@ namespace BIMaestro.Navisworks.UI
             base.OnFormClosing(e);
             if (!e.Cancel)
             {
+                _quotaRequest?.Cancel();
                 _selectionTimer.Dispose();
                 DeleteTileDirectory();
             }

@@ -82,26 +82,20 @@ public partial class AppUI : IExternalApplication
                 })),
                 new RibbonItemDefinition(
                     "RevitGameCommand",
-                    "Maquette MEP",
-                    panel => AddPushButton(
-                        panel,
-                        "RevitGameCommand",
-                        "Maquette\nMEP",
-                       assemblyPath,
-                        "BIMaestro.VideoGames.RevitGameCommand",
-                       "Maquette MEP v2.png",
-                        "Transforme en un clic la vue 3D Revit active en maquette BIM interactive.\r\n\r\n" +
-                        "Fonctionnalités :\r\n" +
-                        "- conserve les éléments visibles, la boîte de coupe et les couleurs de la vue,\r\n" +
-                        "- déplacement à la première personne en ZQSD/WASD,\r\n" +
-                        "- collisions avec les murs et équipements,\r\n" +
-                        "- ouverture et fermeture des portes proches avec E,\r\n" +
-                        "- informations Revit par clic gauche court sur un objet,\r\n" +
-                        "- ouverture ou fermeture contextuelle des vannes par clic droit,\r\n" +
-                        "- accroupissement avec Ctrl pour inspecter les zones basses,\r\n" +
-                        "- montée automatique des escaliers et rampes,\r\n" +
-                        "- saut, course, gravité et mode vol libre.\r\n\r\n" +
-                        "Conseil : préparez une vue 3D en Couleurs uniformes, puis cliquez sur ce bouton."))
+                    "Partager sur le web",
+                    panel => AddSplitButton(panel, "RevitGameCommand",
+                        UiLanguage.T("Partager\nsur le web", "Share\non the web"), assemblyPath,
+                        new List<(string, string, string, string, string)>
+                        {
+                            ("PublishMepWebCommand", UiLanguage.T("Partager\nsur le web", "Share\non the web"),
+                                "BIMaestro.VideoGames.PublishMepWebCommand", "Maquette MEP v2.png",
+                                UiLanguage.T("Prépare la publication de la vue 3D active sur le site BIMaestro.",
+                                    "Prepares the active 3D view for publication on the BIMaestro website.")),
+                            ("RevitGameCommand", UiLanguage.T("Explorer dans Revit", "Explore in Revit"),
+                                "BIMaestro.VideoGames.RevitGameCommand", "Maquette MEP v2.png",
+                                UiLanguage.T("Ouvre la visite interactive de la vue 3D dans Revit.",
+                                    "Opens the interactive walkthrough of the 3D view in Revit."))
+                        }))
             }),
 
              new RibbonPanelDefinition("Modification", new List<RibbonItemDefinition>

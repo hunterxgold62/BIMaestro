@@ -35,10 +35,10 @@ namespace BIMaestro.VideoGames
 
     internal sealed class GameMepPublishClient
     {
-        internal const int RevitLimitMb = 50;
-        internal const int NavisworksLimitMb = 2048;
-        internal const long Megabyte = 1024L * 1024;
-        internal const long MaxAssetBytes = 48 * Megabyte;
+        internal const int RevitLimitMb = 1000;
+        internal const int NavisworksLimitMb = RevitLimitMb;
+        internal const long Megabyte = 1_000_000;
+        internal const long MaxAssetBytes = 48L * 1024 * 1024;
         private const int MaxAssets = 4096;
         private const string FunctionUrl =
             "https://xqovxfgghbqxwsadzhzl.functions.supabase.co/mep-share";
@@ -63,6 +63,26 @@ namespace BIMaestro.VideoGames
             && package.Assets.All(asset => asset.Size <= MaxAssetBytes)
             && package.Bytes.LongLength + package.Assets.Sum(asset => asset.Size) <= packageLimitMb * Megabyte;
 
+        internal async Task<long> GetRemainingStorageBytesAsync(CancellationToken cancellationToken)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            try
+            {
+                dynamic quota = await PostAsync(new { action = "publication-quota" }, timeout.Token);
+                return (long)quota.remainingBytes;
+            }
+            catch (PublicationRequestException exception) when (
+                exception.StatusCode == System.Net.HttpStatusCode.BadRequest &&
+                string.Equals(exception.Message, "Action inconnue", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException("Le service de publication ne fournit pas encore le quota.", exception);
+            }
+        }
+
+        internal static string FormatQuotaRemainingMegabytes(long bytes) =>
+            (bytes / (Megabyte / 10) / 10m).ToString("0.#");
+
         public async Task<GameMepShareState> PublishAsync(
             GameSceneData scene,
             string name,
@@ -80,8 +100,12 @@ namespace BIMaestro.VideoGames
                 var interrupted = Load(scene.MepGraph);
                 if (interrupted.PendingRevision > 0 && !string.IsNullOrWhiteSpace(interrupted.PublicationId))
                 {
-                    try { await PostAsync(new { action = "manage", command = "abort-upload",
-                        publicationId = interrupted.PublicationId, revision = interrupted.PendingRevision }, CancellationToken.None); }
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                        await PostAsync(new { action = "manage", command = "abort-upload",
+                            publicationId = interrupted.PublicationId, revision = interrupted.PendingRevision }, timeout.Token);
+                    }
                     catch { /* The server lease expires if cancellation cannot reach it. */ }
                     interrupted.PendingRevision = 0; Save(scene.MepGraph, interrupted);
                 }
@@ -96,11 +120,11 @@ namespace BIMaestro.VideoGames
             progress?.Report(new GameMepPublishProgress
                 { Message = "Création du paquet web…", Percentage = 0.08 });
             GameMepWebPackageResult package = preparedPackage ?? await Task.Run(
-                () => GameMepWebPackage.Build(scene, name), cancellationToken);
+                () => GameMepWebPackage.Build(scene, name, cancellationToken), cancellationToken);
             var assets = new[] { new GameMepWebAsset { Name = "index.zip", Bytes = package.Bytes, Sha256 = package.Sha256 } }.Concat(package.Assets).ToList();
             long totalBytes = assets.Sum(asset => asset.Size);
             if (!FitsPublication(package, _packageLimitMb))
-                throw new InvalidOperationException($"Export trop volumineux : limite de {_packageLimitMb} Mo au total et {MaxAssetBytes / Megabyte} Mo par fichier. Réduisez la vue publiée.");
+                throw new InvalidOperationException($"Export trop volumineux : limite de {_packageLimitMb} Mo au total et {MaxAssetBytes / (1024 * 1024)} Mio par fichier. Réduisez la vue publiée.");
             GameMepShareState state = Load(scene.MepGraph);
             string modelKey = string.IsNullOrWhiteSpace(scene.MepGraph.ScenarioModelKey)
                 ? scene.MepGraph.DocumentTitle
@@ -172,7 +196,7 @@ namespace BIMaestro.VideoGames
 
             progress?.Report(new GameMepPublishProgress
                 { Message = "Activation de la révision…", Percentage = 0.9 });
-            await PostWithRetryAsync(new
+            dynamic completed = await PostWithRetryAsync(new
             {
                 action = "publish-complete",
                 publicationId,
@@ -184,9 +208,9 @@ namespace BIMaestro.VideoGames
             if (!string.IsNullOrWhiteSpace(viewerToken)) state.ViewerToken = viewerToken;
             if (!string.IsNullOrWhiteSpace(editorToken)) state.EditorToken = editorToken;
             DateTime expires;
-            state.ExpiresAtUtc = DateTime.TryParse((string)start.expiresAt, out expires)
+            state.ExpiresAtUtc = DateTime.TryParse((string)completed.expiresAt ?? (string)start.expiresAt, out expires)
                 ? expires.ToUniversalTime()
-                : DateTime.UtcNow.AddDays(30);
+                : DateTime.UtcNow.AddDays(90);
             Save(scene.MepGraph, state);
             progress?.Report(new GameMepPublishProgress
                 { Message = "Partage prêt", Percentage = 1.0 });
@@ -201,7 +225,8 @@ namespace BIMaestro.VideoGames
                 {
                     using (var request = new HttpRequestMessage(HttpMethod.Put, url))
                     {
-                        if (new Uri(url).Host.EndsWith(".workers.dev", StringComparison.OrdinalIgnoreCase))
+                        bool useR2 = new Uri(url).Host.EndsWith(".workers.dev", StringComparison.OrdinalIgnoreCase);
+                        if (useR2)
                         {
                             string jwt = _getLicenseToken();
                             if (string.IsNullOrWhiteSpace(jwt)) throw new InvalidOperationException("Licence requise pour envoyer la maquette vers Cloudflare.");
@@ -215,7 +240,7 @@ namespace BIMaestro.VideoGames
                         {
                             // A lost response may follow a successful PUT. Final verification
                             // checks every object against the expected size before activation.
-                            if (upload.IsSuccessStatusCode || (attempt > 0 && (int)upload.StatusCode == 409)) return;
+                            if (upload.IsSuccessStatusCode || (!useR2 && attempt > 0 && (int)upload.StatusCode == 409)) return;
                             if ((int)upload.StatusCode >= 500 || (int)upload.StatusCode == 429 || (int)upload.StatusCode == 408)
                                 throw new HttpRequestException("Transfert temporairement indisponible");
                             throw new InvalidOperationException("Transfert de zone refusé : " + await upload.Content.ReadAsStringAsync().ConfigureAwait(false));

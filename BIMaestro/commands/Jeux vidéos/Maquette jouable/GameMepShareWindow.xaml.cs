@@ -21,6 +21,9 @@ namespace BIMaestro.VideoGames
         private long _originalSize, _lighterSize;
         private GameSceneData ExportScene => _useLighter && _lighterScene != null ? _lighterScene : _scene;
         private CancellationTokenSource? _cancellation;
+        private CancellationTokenSource? _quotaRequest;
+        private bool _closed;
+        private bool _quotaSupported;
         private readonly CancellationTokenSource _sizeCalculationCancellation =
             new CancellationTokenSource();
 
@@ -28,6 +31,31 @@ namespace BIMaestro.VideoGames
         {
             InitializeComponent();
             _scene = scene ?? throw new ArgumentNullException(nameof(scene));
+            Title = PageHeading.Text = UiLanguage.T("Partager sur le web", "Share on the web");
+            SourceViewText.Text = string.Format(UiLanguage.T("Vue 3D active · {0}", "Active 3D view · {0}"),
+                string.IsNullOrWhiteSpace(scene.ViewName) ? scene.MepGraph.DocumentTitle : scene.ViewName);
+            ExportDetailsHeading.Text = UiLanguage.T("Publication", "Publication");
+            QuotaHeading.Text = UiLanguage.T("Espace disponible", "Available storage");
+            SharingNotice.Text = UiLanguage.T("Le fichier Revit reste sur votre poste. Toute personne ayant le lien peut le transmettre.",
+                "The Revit file stays on your computer. Anyone with the link can forward it.");
+            ViewerLinkHeading.Text = UiLanguage.T("Consultation", "Viewing");
+            EditorLinkHeading.Text = UiLanguage.T("Édition collaborative", "Collaborative editing");
+            OpenViewerButton.Content = OpenEditorButton.Content = UiLanguage.T("Ouvrir", "Open");
+            CopyViewerButton.Content = CopyEditorButton.Content = UiLanguage.T("Copier", "Copy");
+            System.Windows.Automation.AutomationProperties.SetName(OpenViewerButton, UiLanguage.T("Ouvrir le lien de consultation", "Open viewing link"));
+            System.Windows.Automation.AutomationProperties.SetName(OpenEditorButton, UiLanguage.T("Ouvrir le lien d’édition", "Open editing link"));
+            System.Windows.Automation.AutomationProperties.SetName(CopyViewerButton, UiLanguage.T("Copier le lien de consultation", "Copy viewing link"));
+            System.Windows.Automation.AutomationProperties.SetName(CopyEditorButton, UiLanguage.T("Copier le lien d’édition", "Copy editing link"));
+            EditorLinkNotice.Text = UiLanguage.T("Ce lien autorise la modification des données collaboratives.",
+                "This link allows changes to collaborative data.");
+            ManagePublicationExpander.Header = UiLanguage.T("Gérer la publication", "Manage publication");
+            AdvancedOptions.Header = UiLanguage.T("Options avancées", "Advanced options");
+            CancelOperationButton.Content = UiLanguage.T("Annuler l’estimation", "Cancel estimate");
+            StatusText.Text = scene.MepGraph.ScenarioCanPersist
+                ? string.Empty
+                : UiLanguage.T("Enregistrez le fichier Revit avant de publier cette vue.", "Save the Revit file before publishing this view.");
+            RefreshQuotaButton.Content = UiLanguage.Get("GameMepShareWindow.xaml.RefreshQuota");
+            Activated += async (_, __) => await RefreshQuotaAsync();
             PublicationNameTextBox.Text = string.IsNullOrWhiteSpace(scene.ViewName)
                 ? scene.MepGraph.DocumentTitle
                 : scene.MepGraph.DocumentTitle + " · " + scene.ViewName;
@@ -42,6 +70,9 @@ namespace BIMaestro.VideoGames
                 : string.Join(", ", names);
             EstimatedSizeText.Text = UiLanguage.Get("GameMepShareWindow.xaml.CalculatingCompressedSize");
             ShowState();
+            SetBusy(false);
+            PublishProgressBar.Visibility = Visibility.Visible;
+            PublishProgressBar.IsIndeterminate = true;
             AnalyzeAsync();
         }
 
@@ -54,16 +85,23 @@ namespace BIMaestro.VideoGames
                 var analysis = await Task.Run(() => GameMepWebPackage.AnalyzeExport(_scene, token), token);
                 var sizes = await Task.Run(() => {
                     token.ThrowIfCancellationRequested();
-                    var original = GameMepWebPackage.Build(_scene, name);
-                    var lighter = GameMepWebPackage.Build(analysis.LighterScene, name);
+                    var original = GameMepWebPackage.Build(_scene, name, token);
+                    var lighter = GameMepWebPackage.Build(analysis.LighterScene, name, token);
                     return new[] { original.Bytes.LongLength + original.Assets.Sum(x => x.Size), lighter.Bytes.LongLength + lighter.Assets.Sum(x => x.Size) };
                 }, token);
-                if (token.IsCancellationRequested) return;
+                token.ThrowIfCancellationRequested();
                 _analysis = analysis; _lighterScene = analysis.LighterScene;
                 _originalSize = sizes[0]; _lighterSize = sizes[1];
                 RefreshAnalysis();
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (!_closed)
+                {
+                    EstimatedSizeText.Text = UiLanguage.T("Estimation annulée", "Estimate cancelled");
+                    OptimizationText.Text = UiLanguage.T("Vous pouvez publier la géométrie d’origine.", "You can publish the original geometry.");
+                }
+            }
             catch (Exception exception)
             {
                 Debug.WriteLine(exception);
@@ -72,12 +110,21 @@ namespace BIMaestro.VideoGames
                     OptimizationText.Text = UiLanguage.Get("GameMepShareWindow.xaml.TheOriginalExportRemainsAvailable") + exception.Message;
                 }
             }
-            finally { if (!token.IsCancellationRequested) { _analyzing = false; SetBusy(_busy); } }
+            finally
+            {
+                _analyzing = false;
+                if (!_closed)
+                {
+                    PublishProgressBar.IsIndeterminate = false;
+                    PublishProgressBar.Visibility = Visibility.Collapsed;
+                    SetBusy(false);
+                }
+            }
         }
 
         private void RefreshAnalysis()
         {
-            EstimatedSizeText.Text = UiLanguage.Get("GameMepShareWindow.xaml.CompressedSize") + FormatBytes(_useLighter ? _lighterSize : _originalSize) + UiLanguage.Get("GameMepShareWindow.xaml.50MB");
+            EstimatedSizeText.Text = UiLanguage.Get("GameMepShareWindow.xaml.CompressedSize") + FormatBytes(_useLighter ? _lighterSize : _originalSize);
             long gain = Math.Max(0, _originalSize - _lighterSize);
             OptimizationText.Text = gain > 0
                 ? FormatBytes(_originalSize) + " → " + FormatBytes(_lighterSize) + UiLanguage.Get("GameMepShareWindow.xaml.CalculatedReduction") + FormatBytes(gain) + " (" + (100.0 * gain / _originalSize).ToString("0.0") + " %)"
@@ -85,6 +132,51 @@ namespace BIMaestro.VideoGames
             LightenButton.Content = _useLighter ? UiLanguage.Get("GameMepShareWindow.xaml.RestoreOriginalDetails") : UiLanguage.Get("GameMepShareWindow.xaml.SimplifyDetails");
             EstimatedSizeDetailsText.Text = UiLanguage.Get("GameMepShareWindow.xaml.3DGeometry") + FormatBytes(ExportScene.WebTiles.Sum(x => x.Size)) +
                 " (" + ExportScene.WebTiles.Count + UiLanguage.Get("GameMepShareWindow.xaml.Files") + BuildGeometryDetails();
+        }
+
+        private async void RefreshQuotaButton_Click(object sender, RoutedEventArgs e) =>
+            await RefreshQuotaAsync();
+
+        private async Task RefreshQuotaAsync()
+        {
+            if (_closed) return;
+            _quotaRequest?.Cancel();
+            using var request = new CancellationTokenSource();
+            _quotaRequest = request;
+            QuotaText.Text = UiLanguage.Get("GameMepShareWindow.xaml.QuotaLoading");
+            QuotaMeter.Visibility = Visibility.Collapsed;
+            try
+            {
+                long remaining = await _publishClient.GetRemainingStorageBytesAsync(request.Token);
+                if (!request.IsCancellationRequested)
+                {
+                    _quotaSupported = true;
+                    QuotaText.Text = string.Format(UiLanguage.Get("GameMepShareWindow.xaml.QuotaRemaining"),
+                        GameMepPublishClient.FormatQuotaRemainingMegabytes(remaining));
+                    QuotaMeter.Value = Math.Max(0, Math.Min(1, remaining / (double)(GameMepPublishClient.RevitLimitMb * GameMepPublishClient.Megabyte)));
+                    QuotaMeter.Visibility = Visibility.Visible;
+                    UpdateRetentionText();
+                }
+            }
+            catch (NotSupportedException) when (!request.IsCancellationRequested)
+            {
+                _quotaSupported = false;
+                QuotaText.Text = UiLanguage.T("Le quota sera affiché après la mise à jour du service web.",
+                    "The quota will appear after the web service is updated.");
+                UpdateRetentionText();
+            }
+            catch (Exception exception)
+            {
+                if (!request.IsCancellationRequested)
+                {
+                    Debug.WriteLine(exception);
+                    QuotaText.Text = UiLanguage.Get("GameMepShareWindow.xaml.QuotaUnavailable");
+                }
+            }
+            finally
+            {
+                if (_quotaRequest == request) _quotaRequest = null;
+            }
         }
 
         private void LightenButton_Click(object sender, RoutedEventArgs e)
@@ -136,8 +228,8 @@ namespace BIMaestro.VideoGames
 
         private static string FormatBytes(long bytes)
         {
-            if (bytes >= 1048576) return (bytes / 1048576.0).ToString("0.0") + UiLanguage.Get("GameMepShareWindow.xaml.MB");
-            return Math.Max(1, bytes / 1024).ToString() + UiLanguage.Get("GameMepShareWindow.xaml.KB");
+            if (bytes >= GameMepPublishClient.Megabyte) return (bytes / (double)GameMepPublishClient.Megabyte).ToString("0.0") + UiLanguage.Get("GameMepShareWindow.xaml.MB");
+            return Math.Max(1, bytes / 1000).ToString() + UiLanguage.Get("GameMepShareWindow.xaml.KB");
         }
 
         private async void LocalExportButton_Click(object sender, RoutedEventArgs e)
@@ -155,17 +247,15 @@ namespace BIMaestro.VideoGames
             if (dialog.ShowDialog(this) != true) return;
             var scene = ExportScene;
             string temporaryPath = dialog.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            SetBusy(true);
-            _cancellation = new CancellationTokenSource();
-            var token = _cancellation.Token;
+            var token = BeginCancellableOperation();
             StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.CreatingLocalZIP");
-            PublishProgressBar.Value = 0;
             try
             {
                 await Task.Run(() => GameMepWebPackage.WriteLocalTilesZip(scene, temporaryPath, name, token), token);
                 token.ThrowIfCancellationRequested();
                 if (File.Exists(dialog.FileName)) File.Replace(temporaryPath, dialog.FileName, null);
                 else File.Move(temporaryPath, dialog.FileName);
+                PublishProgressBar.IsIndeterminate = false;
                 PublishProgressBar.Value = 100;
                 StatusText.Text = scene.WebTiles.Count + UiLanguage.Get("GameMepShareWindow.xaml.GLBTilesSaved") + dialog.FileName;
             }
@@ -179,7 +269,7 @@ namespace BIMaestro.VideoGames
             {
                 try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); }
                 catch (Exception exception) { Debug.WriteLine(exception); }
-                SetBusy(false);
+                EndCancellableOperation();
             }
         }
 
@@ -190,23 +280,32 @@ namespace BIMaestro.VideoGames
                 StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.EnterAPublicationName");
                 return;
             }
-            SetBusy(true);
-            _cancellation = new CancellationTokenSource();
+            var token = BeginCancellableOperation();
             var progress = new Progress<GameMepPublishProgress>(value =>
             {
+                if (_closed || _cancellation?.Token != token || token.IsCancellationRequested) return;
                 StatusText.Text = value.Message;
-                PublishProgressBar.Value = value.Percentage * 100.0;
+                PublishProgressBar.IsIndeterminate = value.Percentage < .25;
+                PublishProgressBar.Value = value.Percentage * 100;
+                CancelOperationButton.IsEnabled = value.Percentage < .9;
             });
             try
             {
                 _state = await _publishClient.PublishAsync(
                     ExportScene, PublicationNameTextBox.Text.Trim(), progress,
-                    _cancellation.Token);
+                    token);
                 ShowState();
+                PublishProgressBar.IsIndeterminate = false;
+                PublishProgressBar.Value = 100;
                 StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.Revision") + _state.Revision +
-                    UiLanguage.Get("GameMepShareWindow.xaml.PublishedTheLinksRemainValid");
+                    UiLanguage.T(" publiée. La maquette est disponible sur le site.", " published. The model is available on the website.");
             }
-            catch (OperationCanceledException) { StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.PublicationCanceled"); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                _state = GameMepPublishClient.Load(_scene.MepGraph);
+                ShowState();
+                StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.PublicationCanceled");
+            }
             catch (Exception exception)
             {
                 Debug.WriteLine("Publication MEP impossible : " + exception);
@@ -214,7 +313,8 @@ namespace BIMaestro.VideoGames
                 ShowState();
                 StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.UnableToPublish") + exception.Message;
             }
-            finally { SetBusy(false); }
+            finally { EndCancellableOperation(); }
+            await RefreshQuotaAsync();
         }
 
         private async void ExtendButton_Click(object sender, RoutedEventArgs e)
@@ -257,17 +357,73 @@ namespace BIMaestro.VideoGames
             }
             catch (Exception exception) { StatusText.Text = exception.Message; }
             finally { ShowState(); SetBusy(false); }
+            await RefreshQuotaAsync();
         }
 
         private void ShowState()
         {
-            bool available = !string.IsNullOrWhiteSpace(_state.PublicationId) &&
-                !string.IsNullOrWhiteSpace(_state.ViewerUrl) &&
-                !string.IsNullOrWhiteSpace(_state.EditorUrl);
-            LinksPanel.Visibility = !string.IsNullOrWhiteSpace(_state.PublicationId) ? Visibility.Visible : Visibility.Collapsed;
-            ViewerUrlTextBox.Text = _state.ViewerUrl;
-            EditorUrlTextBox.Text = _state.EditorUrl;
-            PublishButton.Content = available ? UiLanguage.Get("GameMepShareWindow.xaml.PublishANewRevision") : UiLanguage.Get("GameMepShareWindow.xaml.ShareOnTheWeb");
+            bool hasPublication = !string.IsNullOrWhiteSpace(_state.PublicationId);
+            bool active = hasPublication && _state.Revision > 0 && _state.ExpiresAtUtc > DateTime.UtcNow;
+            bool viewable = active && !string.IsNullOrWhiteSpace(_state.ViewerUrl);
+            bool editable = active && !string.IsNullOrWhiteSpace(_state.EditorUrl);
+            LinksPanel.Visibility = hasPublication ? Visibility.Visible : Visibility.Collapsed;
+            ActiveLinksPanel.Visibility = viewable || editable ? Visibility.Visible : Visibility.Collapsed;
+            ViewerLinkRow.Visibility = viewable ? Visibility.Visible : Visibility.Collapsed;
+            EditorLinkRow.Visibility = editable ? Visibility.Visible : Visibility.Collapsed;
+            ViewerUrlTextBox.Text = viewable ? _state.ViewerUrl : string.Empty;
+            EditorUrlTextBox.Text = editable ? _state.EditorUrl : string.Empty;
+            UpdateRetentionText();
+            ExtendButton.IsEnabled = active;
+            CurrentLinkText.Visibility = viewable ? Visibility.Visible : Visibility.Collapsed;
+            CurrentLinkText.Text = UiLanguage.T("Le lien actuel sera conservé.", "The current link will be kept.");
+            PublishButton.Content = active
+                ? UiLanguage.T("Mettre à jour la maquette web", "Update the web model")
+                : UiLanguage.T("Publier la vue", "Publish the view");
+        }
+
+        private void UpdateRetentionText()
+        {
+            if (_state.Revision > 0 && _state.ExpiresAtUtc > DateTime.UtcNow)
+            {
+                RetentionText.Text = string.Format(UiLanguage.T("Lien valide jusqu’au {0:d}", "Link valid until {0:d}"),
+                    _state.ExpiresAtUtc.ToLocalTime());
+                return;
+            }
+
+            RetentionText.Text = _quotaSupported
+                ? UiLanguage.T("Accès pendant 90 jours par défaut.", "Access lasts 90 days by default.")
+                : UiLanguage.T("La date d’expiration sera confirmée après publication.", "The expiry date will be confirmed after publishing.");
+        }
+
+        private CancellationToken BeginCancellableOperation()
+        {
+            _cancellation = new CancellationTokenSource();
+            CancelOperationButton.Content = UiLanguage.T("Annuler", "Cancel");
+            PublishProgressBar.Value = 0;
+            PublishProgressBar.IsIndeterminate = true;
+            PublishProgressBar.Visibility = Visibility.Visible;
+            SetBusy(true);
+            return _cancellation.Token;
+        }
+
+        private void EndCancellableOperation()
+        {
+            _cancellation?.Dispose();
+            _cancellation = null;
+            PublishProgressBar.IsIndeterminate = false;
+            if (PublishProgressBar.Value < 100) PublishProgressBar.Visibility = Visibility.Collapsed;
+            SetBusy(false);
+        }
+
+        private void CancelOperationButton_Click(object sender, RoutedEventArgs e)
+        {
+            var cancellation = _cancellation ?? (_analyzing ? _sizeCalculationCancellation : null);
+            if (cancellation == null) return;
+            cancellation.Cancel();
+            CancelOperationButton.IsEnabled = false;
+            string message = UiLanguage.T("Annulation en cours…", "Cancelling…");
+            if (_cancellation != null) StatusText.Text = message;
+            else EstimatedSizeText.Text = message;
         }
 
         private void SetBusy(bool busy)
@@ -275,9 +431,27 @@ namespace BIMaestro.VideoGames
             _busy = busy;
             LinksPanel.IsEnabled = !busy;
             LightenButton.IsEnabled = !busy && !_analyzing && _lighterSize < _originalSize;
-            PublishButton.IsEnabled = !busy;
-            LocalExportButton.IsEnabled = !busy;
+            PublishButton.IsEnabled = !busy && !_analyzing && _scene.MepGraph.ScenarioCanPersist;
+            LocalExportButton.IsEnabled = !busy && !_analyzing;
+            bool canCancel = _analyzing || (busy && _cancellation != null);
+            CancelOperationButton.Visibility = canCancel ? Visibility.Visible : Visibility.Collapsed;
+            CancelOperationButton.IsEnabled = canCancel;
             PublicationNameTextBox.IsEnabled = !busy;
+        }
+
+        private void OpenViewerButton_Click(object sender, RoutedEventArgs e) => OpenPublishedLink(ViewerUrlTextBox.Text);
+        private void OpenEditorButton_Click(object sender, RoutedEventArgs e) => OpenPublishedLink(EditorUrlTextBox.Text);
+
+        private void OpenPublishedLink(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return;
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception exception)
+            {
+                Debug.WriteLine(exception);
+                StatusText.Text = UiLanguage.T("Impossible d’ouvrir le navigateur. Vous pouvez copier le lien.",
+                    "The browser could not be opened. You can copy the link.");
+            }
         }
 
         private void CopyViewerButton_Click(object sender, RoutedEventArgs e) =>
@@ -293,10 +467,11 @@ namespace BIMaestro.VideoGames
 
         protected override void OnClosed(EventArgs e)
         {
+            _closed = true;
+            _quotaRequest?.Cancel();
             _sizeCalculationCancellation.Cancel();
             _sizeCalculationCancellation.Dispose();
             _cancellation?.Cancel();
-            _cancellation?.Dispose();
             base.OnClosed(e);
         }
     }

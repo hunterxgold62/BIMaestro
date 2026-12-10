@@ -371,9 +371,10 @@ namespace BIMaestro.VideoGames
 
         public static GameMepWebPackageResult Build(
             GameSceneData scene,
-            string publicationName)
+            string publicationName, CancellationToken cancellation = default)
         {
             if (scene == null) throw new ArgumentNullException(nameof(scene));
+            cancellation.ThrowIfCancellationRequested();
             if (scene.WebTiles.Count == 0)
                 throw new InvalidOperationException("La géométrie web n'est plus disponible.");
 
@@ -388,6 +389,7 @@ namespace BIMaestro.VideoGames
                 };
             byte[] mep = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(
                 replay, JsonSettings));
+            cancellation.ThrowIfCancellationRequested();
             byte[] properties = Encoding.UTF8.GetBytes(scene.WebPropertiesJson ?? "[]");
             byte[] viewer = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(
                 new
@@ -447,6 +449,7 @@ namespace BIMaestro.VideoGames
                     pair => pair.Key,
                     pair => new { bytes = pair.Value.LongLength, sha256 = Hash(pair.Value) })
             };
+            cancellation.ThrowIfCancellationRequested();
             string manifestJson = JsonConvert.SerializeObject(manifest, JsonSettings);
             files["manifest.json"] = Encoding.UTF8.GetBytes(manifestJson);
 
@@ -460,12 +463,20 @@ namespace BIMaestro.VideoGames
                         ZipArchiveEntry entry = archive.CreateEntry(
                             file.Key, CompressionLevel.Optimal);
                         using (Stream target = entry.Open())
-                            target.Write(file.Value, 0, file.Value.Length);
+                        {
+                            const int chunkBytes = 256 * 1024;
+                            for (int offset = 0; offset < file.Value.Length; offset += chunkBytes)
+                            {
+                                cancellation.ThrowIfCancellationRequested();
+                                target.Write(file.Value, offset, Math.Min(chunkBytes, file.Value.Length - offset));
+                            }
+                        }
                     }
                 }
                 package = output.ToArray();
             }
 
+            cancellation.ThrowIfCancellationRequested();
             return new GameMepWebPackageResult
             {
                 Assets = scene.WebTiles,
