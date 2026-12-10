@@ -24,13 +24,18 @@ namespace ScanTextRevit
 
         public bool TryGet(string key, out List<CorrectionItem> corrections)
         {
-            return _cache.TryGetValue(key, out corrections);
+            lock (_cache)
+                return _cache.TryGetValue(key, out corrections);
         }
 
         public void Add(string key, List<CorrectionItem> corrections)
         {
-            if (!_cache.ContainsKey(key))
-                _cache[key] = corrections;
+            // Les lots de chaque vue tournent en parallèle.
+            lock (_cache)
+            {
+                if (!_cache.ContainsKey(key))
+                    _cache[key] = corrections;
+            }
         }
     }
 }

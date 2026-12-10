@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="BIMaestro - Correction / Reformulation de Texte"
         Width="640"
-        Height="600"
-        WindowStartupLocation="CenterScreen"
+        Height="700"
+        WindowStartupLocation="CenterOwner"
         Background="{DynamicResource App.Background}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
@@ -97,6 +97,8 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Text="Texte corrigé / reformulé :" Style="{StaticResource H2}" Margin="0,0,0,4"/>
                     <ListBox Grid.Row="1"
@@ -104,6 +106,14 @@
                              SelectionMode="Single"
                              Margin="0,0,0,10"
                              MouseDoubleClick="proposalsListBox_MouseDoubleClick"/>
+                    <TextBlock Grid.Row="2" Text="Texte qui sera appliqué (modifiable) :" Style="{StaticResource H2}" Margin="0,0,0,4"/>
+                    <TextBox Grid.Row="3"
+                             x:Name="finalTextBox"
+                             Height="70"
+                             TextWrapping="Wrap"
+                             AcceptsReturn="True"
+                             VerticalScrollBarVisibility="Auto"
+                             Margin="0,0,0,10"/>
                 </Grid>
 
                 <TextBlock Grid.Row="4" Text="Style de reformulation :" Style="{StaticResource H2}" Margin="0,0,0,4"/>

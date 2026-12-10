@@ -26,5 +26,20 @@
         /// Identifiant de la vue ou feuille où se trouve le texte.
         /// </summary>
         public string ViewId { get; set; }
+
+        /// <summary>
+        /// Phrase exacte lue dans Revit (avant passage par l'IA), utilisée pour retrouver le texte à corriger.
+        /// </summary>
+        public string SourceText { get; set; }
+
+        /// <summary>
+        /// Origine du texte : seul un TextNote peut être corrigé depuis l'audit.
+        /// </summary>
+        public TextSourceKind SourceKind { get; set; }
+
+        /// <summary>
+        /// Texte réellement appliqué dans Revit (null tant que rien n'a été appliqué).
+        /// </summary>
+        public string AppliedText { get; set; }
     }
 }

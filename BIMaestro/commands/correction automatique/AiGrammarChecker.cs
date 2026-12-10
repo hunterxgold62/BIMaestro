@@ -108,6 +108,17 @@ namespace ScanTextRevit
                             _cache.Add(promptHash, corrections);
                         }
 
+                        // Copies propres à ce lot : une réponse en cache peut servir à une autre vue,
+                        // et chaque copie reçoit ici son propre élément cible.
+                        corrections = corrections.Select(c => new CorrectionItem
+                        {
+                            LineNumber = c.LineNumber,
+                            OriginalText = c.OriginalText,
+                            CorrectedText = c.CorrectedText,
+                            Explanation = c.Explanation,
+                            Category = c.Category
+                        }).ToList();
+
                         // 4) Mapper LineNumber -> ElementId
                         for (int i = 0; i < corrections.Count; i++)
                         {
@@ -115,6 +126,8 @@ namespace ScanTextRevit
                             if (lineNum >= 1 && lineNum <= chunk.Count)
                             {
                                 corrections[i].ElementId = chunk[lineNum - 1].ElementId;
+                                corrections[i].SourceText = chunk[lineNum - 1].Text;
+                                corrections[i].SourceKind = chunk[lineNum - 1].Kind;
                             }
                         }
 
@@ -199,7 +212,8 @@ namespace ScanTextRevit
                     currentChunk.Add(new ScannedTextItem
                     {
                         Text = sentence,
-                        ElementId = item.ElementId
+                        ElementId = item.ElementId,
+                        Kind = item.Kind
                     });
                     currentSize += sentence.Length + 1;
                 }
