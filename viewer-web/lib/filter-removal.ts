@@ -109,11 +109,19 @@ function flatDistanceToSegment(point: THREE.Vector3, a: THREE.Vector3, b: THREE.
  * sort en biais vers le bas laisse la place de se tenir de côté). Retourne un
  * plan compatible avec le contrôle de poste des vannes (`center` = prise).
  */
-export function removalOperatorPlan(plan: RemovalPlan, approach: THREE.Vector3, pipeAxis: THREE.Vector3): ValveProxyPlan | null {
+/**
+ * Poste essayé pour une approche : à côté de la face de sortie, à portée de main,
+ * reculé de `back` pieds quand la place manque tout près (massif, tuyauterie).
+ */
+export function removalStandPoint(plan: RemovalPlan, approach: THREE.Vector3, back = 0) {
+  return leadingFace(plan).addScaledVector(approach.clone().setY(0).normalize(), Math.max(plan.size.x, plan.size.y) / 2 + 1.3 + back);
+}
+
+export function removalOperatorPlan(plan: RemovalPlan, approach: THREE.Vector3, pipeAxis: THREE.Vector3, back = 0): ValveProxyPlan | null {
   const towards = approach.clone().setY(0).normalize();
   const grip = leadingFace(plan);
   const half = Math.max(plan.size.x, plan.size.y) / 2;
-  const stand = grip.clone().addScaledVector(towards, half + 1.3);
+  const stand = removalStandPoint(plan, approach, back);
   if (flatDistanceToSegment(stand, plan.start, leadingFace(plan, plan.travel)) < half + BODY_RADIUS) return null;
   return { kind: 'wheel', center: grip, normal: plan.axis.clone(), size: half, pipeAxis: pipeAxis.clone().normalize(), approach: towards,
     stand, stemAssumed: plan.assumed, closingClockwise: true };

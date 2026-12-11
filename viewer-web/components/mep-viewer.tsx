@@ -8,7 +8,8 @@ import { advanceVisitDoor, findVisitDoor, toggleVisitDoor, type VisitDoor } from
 import { ThirdPersonView } from '@/lib/third-person-view';
 import { chainLayout, chainPose, chainVerdict, closedLeverAngle, handTargets as valveHandTargets, leverRestDirection, planFromSheet, planValveProxy, reachVerdict, sheetFace, turnPose, valveGestureKind, type ManeuverVerdict, type ValveGestureKind, type ValveProxyPlan } from '@/lib/valve-maneuver';
 import { closingLabel, formatSheetDate, GESTURE_LABELS, readMaintenanceSheet, removalLabel, sheetDetected, sheetLocatesOrgan, sheetOrigin, SOURCE_LABELS, type MaintenanceSheet } from '@/lib/maintenance-sheet';
-import { assumedRemoval, looksLikeFilter, pullDistance, PULL_SECONDS, removalBase, removalFromSheet, removalHands, removalOperatorPlan, removalProbes, removalQuaternion, removalVerdict, type RemovalPlan } from '@/lib/filter-removal';
+import { assumedRemoval, looksLikeFilter, pullDistance, PULL_SECONDS, removalBase, removalFromSheet, removalHands, removalOperatorPlan, removalProbes, removalQuaternion, removalStandPoint, removalVerdict, type RemovalPlan } from '@/lib/filter-removal';
+import { clearanceMessage, mainRejection, upperBodyWarning, type ClearanceIntrusion, type ClearanceZoneKind, type StandRejection } from '@/lib/stand-diagnosis';
 import { MepVrVisit } from '@/lib/mep-vr';
 import { VrEntry } from './vr-entry';
 import { MepGamepad, MepWalkGamepad, maquetteXbox, readBrowserPads, xbox } from '@/lib/mep-gamepad';
@@ -947,12 +948,32 @@ export function MepViewer() {
         for (const [material, side] of sides) material.side = side;
       }
     };
+    /** Élément dont la face intérieure est la plus proche : le volume qui enferme le point. */
+    const containingSolid = (point: THREE.Vector3, ignore: Set<number>, obstacles: THREE.Object3D[]) => {
+      const sides = new Map<THREE.Material, THREE.Side>();
+      for (const object of obstacles) {
+        const material = (object as THREE.Mesh).material;
+        for (const item of Array.isArray(material) ? material : material ? [material] : []) if (!sides.has(item)) { sides.set(item, item.side); item.side = THREE.DoubleSide; }
+      }
+      try {
+        let best: THREE.Intersection | null = null;
+        const normal = new THREE.Vector3();
+        for (const direction of INSIDE_PROBES) {
+          maneuverRay.set(point, direction); maneuverRay.near = 0; maneuverRay.far = 60; maneuverRay.firstHitOnly = false;
+          const hit = maneuverRay.intersectObjects(obstacles, false).find(item => item.face && visibleSupport(item) && !ignore.has(elementIndexOfHit(item) ?? -1));
+          if (hit?.face && normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).dot(direction) > 0 && (!best || hit.distance < best.distance)) best = hit;
+        }
+        return best ? elementIndexOfHit(best) : null;
+      } finally {
+        for (const [material, side] of sides) material.side = side;
+      }
+    };
     /**
      * Sol sous un point, hors réseaux MEP (on ne marche pas sur une canalisation). Si la maquette
      * publie ses sols, seuls sols, escaliers, rampes et terrain comptent, comme dans Revit : un
      * massif ou un équipement dont le dessus est à moins de 1,9 m de ce sol occupe la place.
      */
-    const standFloorY = (x: number, z: number, fromY: number, notFloor: Set<number>, obstacles: THREE.Object3D[]) => {
+    const standFloorY = (x: number, z: number, fromY: number, notFloor: Set<number>, obstacles: THREE.Object3D[], occupied?: { index: number | null; y: number | null; top: number | null }) => {
       maneuverRay.set(new THREE.Vector3(x, fromY, z), new THREE.Vector3(0, -1, 0)); maneuverRay.near = 0; maneuverRay.far = 16; maneuverRay.firstHitOnly = false;
       const normal = new THREE.Vector3();
       let occupiedFrom: number | null = null;
@@ -961,34 +982,269 @@ export function MepViewer() {
         if (!visibleSupport(hit) || notFloor.has(index) || !hit.face) continue;
         normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
         if (normal.y <= .45) continue;
-        if (!walkableIndices.size || walkableIndices.has(index)) return occupiedFrom !== null && occupiedFrom - hit.point.y < 6.2 ? null : hit.point.y;
+        if (!walkableIndices.size || walkableIndices.has(index)) {
+          if (occupiedFrom !== null && occupiedFrom - hit.point.y < 6.2) { if (occupied) { occupied.y = hit.point.y; occupied.top = occupiedFrom; } return null; }
+          return hit.point.y;
+        }
+        if (occupied) occupied.index = index;
         occupiedFrom = hit.point.y;
       }
       return null;
     };
     /** Sol, encombrement du corps, vue sur l'organe et hauteur libre d'un poste candidat. */
-    const evaluateStand = (plan: ValveProxyPlan, ignore: Set<number>, notFloor: Set<number>, obstacles: THREE.Object3D[]) => {
-      let footY = standFloorY(plan.stand.x, plan.stand.z, plan.center.y + .5, notFloor, obstacles);
-      if (footY === null) { if (hasModelFloor()) return null; footY = plan.center.y - 3.6; }
-      if (plan.center.y - footY < -.5) return null;
+    /** Inclinaison du buste vers l'organe que prendra le personnage (rad, + = vers l'avant). */
+    const postureLean = (organHeight: number, reachDistance: number, crouch: boolean) =>
+      (crouch ? .3 : organHeight < 3.3 ? THREE.MathUtils.clamp((3.3 - organHeight) / 1.6, 0, 1) * .8 : organHeight > 5.8 ? -.18 : 0)
+      + THREE.MathUtils.clamp((reachDistance - 1.9) * .35, 0, .3);
+    /** Taille du personnage (0,97 m) : pivot du buste quand il se penche. */
+    const WAIST_HEIGHT = 3.18;
+    /** Mur : le technicien peut s'y adosser, tant que son corps reste à ~11 cm au moins de la face. */
+    const WALL_CONTACT = .35;
+    const isWall = (index: number | null | undefined) => index != null && /^(murs?|walls?)$/i.test(propertiesByIndex.get(index)?.category?.trim() || '');
+    const elementName = (index: number | null | undefined) => index == null ? null : propertiesByIndex.get(index)?.name || propertiesByIndex.get(index)?.typeName || null;
+    const evaluateStand = (plan: ValveProxyPlan, ignore: Set<number>, notFloor: Set<number>, obstacles: THREE.Object3D[], reject?: (rejection: RejectedStand) => void) => {
+      const occupied: { index: number | null; y: number | null; top: number | null } = { index: null, y: null, top: null };
+      let footY = standFloorY(plan.stand.x, plan.stand.z, plan.center.y + .5, notFloor, obstacles, occupied);
+      if (footY === null) {
+        if (hasModelFloor()) {
+          reject?.(occupied.y !== null ? { reason: 'occupe', obstacle: elementName(occupied.index), at: plan.stand.clone().setY(occupied.y), hit: null }
+            : { reason: 'sol', at: plan.stand.clone().setY(Number.NaN), hit: null });
+          return null;
+        }
+        footY = plan.center.y - 3.6;
+      }
+      if (plan.center.y - footY < -.5) { reject?.({ reason: 'sol-haut', at: plan.stand.clone().setY(footY), hit: null }); return null; }
       const foot = new THREE.Vector3(plan.stand.x, footY, plan.stand.z);
       // Encombrement du corps : jambes et torse libres, seuls bras et tête tolèrent un frôlement.
-      let collisions = 0, body = 0;
-      for (const [height, radius] of [[.4, .5], [1.4, .55], [2.8, .65], [4.6, .72]]) for (let k = 0; k < 8; k++) {
-        const angle = k * Math.PI / 4;
-        if (!blockedBy(foot.clone().setY(footY + height), new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)), radius, ignore, obstacles)) continue;
-        collisions++; if (height < 4) body++;
+      // Épaules (1,40 m) et casque (1,60 et 1,77 m), là où ils seront une fois le buste penché
+      // vers l'organe : un frôlement ne bloque pas mais il est relevé ; une tête dans un élément, si.
+      const toward = plan.center.clone().sub(foot).setY(0), reachDistance = toward.length();
+      toward.normalize();
+      const lean = postureLean(plan.center.y - footY, reachDistance, false);
+      let collisions = 0, body = 0, upperHits = 0, firstHit: THREE.Intersection | null = null;
+      const upper = new Map<number, number>();
+      for (const [height, radius] of [[.4, .5], [1.4, .55], [2.8, .65], [4.6, .72], [5.25, .55], [5.8, .42]]) for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4, origin = foot.clone().setY(footY + height);
+        if (height > WAIST_HEIGHT) origin.addScaledVector(toward, (height - WAIST_HEIGHT) * Math.sin(lean)).setY(footY + WAIST_HEIGHT + (height - WAIST_HEIGHT) * Math.cos(lean));
+        const hit = blockedBy(origin, new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)), radius, ignore, obstacles);
+        if (!hit || (hit.distance >= WALL_CONTACT && isWall(elementIndexOfHit(hit)))) continue;
+        collisions++;
+        if (height < 4) { body++; firstHit ??= hit; continue; }
+        upperHits++; firstHit ??= hit;
+        const index = elementIndexOfHit(hit); if (index !== null) upper.set(index, (upper.get(index) ?? 0) + 1);
       }
-      if (body > 0 || collisions > 2) return null;
+      if (body > 0 || upperHits >= 8) { reject?.({ reason: 'corps', obstacle: firstHit ? elementName(elementIndexOfHit(firstHit)) : null, at: foot, hit: firstHit?.point.clone() ?? null }); return null; }
       // Rayons partis de l'intérieur d'un mur : aucun impact, d'où ce contrôle à part.
-      if ([1, 3.2].some(height => insideSolid(foot.clone().setY(footY + height), ignore, obstacles))) return null;
+      if ([1, 3.2].some(height => insideSolid(foot.clone().setY(footY + height), ignore, obstacles))) {
+        reject?.({ reason: 'dans-volume', obstacle: elementName(containingSolid(foot.clone().setY(footY + 1), ignore, obstacles)), at: foot, hit: null });
+        return null;
+      }
       const chest = foot.clone().setY(footY + 4.3), toOrgan = plan.center.clone().sub(chest);
       const reachBlocked = !!blockedBy(chest, toOrgan.clone().normalize(), toOrgan.length() - .3, ignore, obstacles);
       const head = blockedBy(foot.clone().setY(footY + 1), UP, 6, ignore, obstacles);
       const headroom = head ? head.distance + 1 : null;
       const score = collisions * 3 + (reachBlocked ? 5 : 0) + (headroom !== null && headroom < 5.9 ? 2 : 0) + Math.abs(plan.approach.dot(plan.pipeAxis)) * 2;
-      return { foot, headroom, reachBlocked, score };
+      return { foot, headroom, reachBlocked, score, upper };
     };
+    type RejectedStand = StandRejection & { at: THREE.Vector3; hit: THREE.Vector3 | null; grip?: THREE.Vector3 };
+    /** Place d'un technicien debout (0,6 m × 0,6 m × 1,8 m) et marge des mains autour de la pièce (10 cm), en pieds. */
+    const OPERATOR_WIDTH = 1.97, OPERATOR_HEIGHT = 5.9, HAND_MARGIN = .33;
+    /** Partie de la zone de dégagement : pavé orienté, en pieds. */
+    type ClearanceZone = { kind: ClearanceZoneKind; center: THREE.Vector3; quaternion: THREE.Quaternion; size: THREE.Vector3 };
+    /** Passage de la pièce : sa section plus la marge des mains, de la face de sortie jusqu'au bout de la course. */
+    const pieceZone = (removal: RemovalPlan): ClearanceZone => {
+      const length = removal.travel + HAND_MARGIN;
+      return { kind: 'piece', quaternion: removalQuaternion(removal), center: removal.start.clone().addScaledVector(removal.axis, removal.size.z / 2 + length / 2),
+        size: new THREE.Vector3(removal.size.x + 2 * HAND_MARGIN, removal.size.y + 2 * HAND_MARGIN, length) };
+    };
+    /** Place du technicien debout face à la prise, puis l'espace de ses bras jusqu'à elle. */
+    const operatorZones = (foot: THREE.Vector3, grip: THREE.Vector3): ClearanceZone[] => {
+      const toward = grip.clone().sub(foot).setY(0);
+      if (toward.lengthSq() < 1e-6) toward.set(0, 0, 1);
+      const reach = toward.length(); toward.normalize();
+      const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), toward);
+      // Le bas de la place part juste au-dessus du sol, pour ne pas compter la dalle.
+      const zones: ClearanceZone[] = [{ kind: 'technicien', quaternion, center: foot.clone().setY(foot.y + .1 + (OPERATOR_HEIGHT - .1) / 2), size: new THREE.Vector3(OPERATOR_WIDTH, OPERATOR_HEIGHT - .1, OPERATOR_WIDTH) }];
+      // Bras : du buste jusqu'à une main de la prise, entre la hauteur des mains et celle du buste.
+      const length = reach - OPERATOR_WIDTH / 2 - HAND_MARGIN;
+      if (length > .2) {
+        const chest = foot.y + 4.3, low = Math.max(foot.y + 1, Math.min(chest, grip.y) - .8), high = Math.min(foot.y + OPERATOR_HEIGHT, Math.max(chest, grip.y) + .8);
+        if (high > low) zones.push({ kind: 'bras', quaternion, center: foot.clone().addScaledVector(toward, OPERATOR_WIDTH / 2 + length / 2).setY((low + high) / 2), size: new THREE.Vector3(OPERATOR_WIDTH, high - low, length) });
+      }
+      return zones;
+    };
+    /** Épaules et tête du technicien tourné vers la prise, buste penché de `lean` rad. */
+    const upperBodyZone = (foot: THREE.Vector3, grip: THREE.Vector3, lean: number): ClearanceZone => {
+      const toward = grip.clone().sub(foot).setY(0);
+      if (toward.lengthSq() < 1e-6) toward.set(0, 0, 1);
+      toward.normalize();
+      const arm = 5.15 - WAIST_HEIGHT, facing = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), toward);
+      return { kind: 'epaules', quaternion: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0).applyQuaternion(facing), lean).multiply(facing),
+        center: foot.clone().addScaledVector(toward, arm * Math.sin(lean)).setY(foot.y + WAIST_HEIGHT + arm * Math.cos(lean)), size: new THREE.Vector3(1.75, 1.7, 1.25) };
+    };
+    const zoneAxes = (zone: ClearanceZone) => [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)].map(axis => axis.applyQuaternion(zone.quaternion));
+    /** Faces vues de dos comprises : un rayon parti de l'intérieur d'un volume doit en voir la sortie. */
+    const withBothSides = <T,>(obstacles: THREE.Object3D[], run: () => T) => {
+      const sides = new Map<THREE.Material, THREE.Side>();
+      for (const object of obstacles) {
+        const material = (object as THREE.Mesh).material;
+        for (const item of Array.isArray(material) ? material : material ? [material] : []) if (!sides.has(item)) { sides.set(item, item.side); item.side = THREE.DoubleSide; }
+      }
+      try { return run(); } finally { for (const [material, side] of sides) material.side = side; }
+    };
+    /**
+     * Éléments qui entrent dans une zone : des lignes parallèles la traversent selon ses trois axes
+     * et chaque élément y occupe des segments (entrée puis sortie de son volume). Volume occupé
+     * (pieds³) et profondeur : de combien il faudrait le repousser pour libérer la zone, le long
+     * de l'axe où c'est le plus court. À appeler dans `withBothSides`.
+     */
+    const zoneIntrusions = (zone: ClearanceZone, ignore: Set<number>, obstacles: THREE.Object3D[], steps: number) => {
+      const axes = zoneAxes(zone), sizes = [zone.size.x, zone.size.y, zone.size.z], normal = new THREE.Vector3();
+      const found = new Map<number, { length: number; depth: number[] }>();
+      let total = 0;
+      for (let a = 0; a < 3; a++) {
+        const b = (a + 1) % 3, c = (a + 2) % 3, length = sizes[a];
+        for (let i = 0; i < steps; i++) for (let j = 0; j < steps; j++) {
+          const origin = zone.center.clone().addScaledVector(axes[a], -length / 2)
+            .addScaledVector(axes[b], ((i + .5) / steps - .5) * sizes[b]).addScaledVector(axes[c], ((j + .5) / steps - .5) * sizes[c]);
+          maneuverRay.set(origin, axes[a]); maneuverRay.near = 0; maneuverRay.far = length; maneuverRay.firstHitOnly = false;
+          total += length;
+          const open = new Map<number, number>(), seen = new Set<number>(), segments: [number, number, number][] = [];
+          for (const hit of maneuverRay.intersectObjects(obstacles, false)) {
+            const index = elementIndexOfHit(hit);
+            if (index === null || ignore.has(index) || !hit.face || !visibleSupport(hit)) continue;
+            const leaving = normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).dot(axes[a]) > 0;
+            // Première face vue de l'intérieur : la ligne part déjà dans le volume.
+            if (!seen.has(index)) { seen.add(index); if (leaving) { segments.push([index, 0, hit.distance]); continue; } }
+            if (!leaving) { if (!open.has(index)) open.set(index, hit.distance); }
+            else if (open.has(index)) { segments.push([index, open.get(index)!, hit.distance]); open.delete(index); }
+          }
+          for (const [index, from] of open) segments.push([index, from, length]);
+          for (const [index, from, to] of segments) {
+            if (to - from < .02) continue;
+            const item = found.get(index) ?? { length: 0, depth: [0, 0, 0] };
+            item.length += to - from; item.depth[a] = Math.max(item.depth[a], Math.min(to, length - from));
+            found.set(index, item);
+          }
+        }
+      }
+      const volume = zone.size.x * zone.size.y * zone.size.z;
+      return [...found].map(([index, item]) => ({ index, zone: zone.kind, volume: item.length / total * volume, depth: Math.min(...item.depth.filter(depth => depth > 0)) }))
+        // Technicien adossé au mur : le mur peut entrer dans sa place jusqu'au contact du corps.
+        .filter(entry => !(zone.kind === 'technicien' && isWall(entry.index) && entry.depth <= zone.size.x / 2 - WALL_CONTACT));
+    };
+    /** Quand aucun poste ne convient : technicien au poste le moins gêné, pièce sortie, zone de dégagement et parties gênantes en rouge. */
+    let standDiagnosis: { group: THREE.Group; geometries: THREE.BufferGeometry[]; materials: THREE.Material[]; ghosted: Map<THREE.Material, [boolean, number, boolean]> } | null = null;
+    const clearStandDiagnosis = () => {
+      if (!standDiagnosis) return;
+      standDiagnosis.group.removeFromParent();
+      standDiagnosis.geometries.forEach(geometry => geometry.dispose());
+      standDiagnosis.materials.forEach(material => material.dispose());
+      for (const [material, [transparent, opacity, depthWrite]] of standDiagnosis.ghosted) { material.transparent = transparent; material.opacity = opacity; material.depthWrite = depthWrite; material.needsUpdate = true; }
+      standDiagnosis = null;
+      actor.setHandTargets(null, null, 0); actor.setPosture(0, null); actor.body.visible = false;
+    };
+    const ZONE_COLORS: Record<ClearanceZoneKind, string> = { technicien: '#7fb0ff', bras: '#7fb0ff', piece: '#c9f0ff', epaules: '#f59e0b' };
+    const showClearance = (zones: ClearanceZone[], blocking: Set<number>, removal: RemovalPlan | null, stand: { foot: THREE.Vector3; grip: THREE.Vector3 } | null, obstacles: THREE.Object3D[]) => {
+      clearStandDiagnosis();
+      const group = new THREE.Group(); group.name = 'Zone de dégagement';
+      const geometries: THREE.BufferGeometry[] = [], materials: THREE.Material[] = [];
+      const keep = <M extends THREE.Material>(material: M) => { materials.push(material); return material; };
+      for (const zone of zones) {
+        // Boîte transparente, arêtes visibles à travers la maquette.
+        const box = new THREE.BoxGeometry(zone.size.x, zone.size.y, zone.size.z); geometries.push(box);
+        const faces = new THREE.Mesh(box, keep(new THREE.MeshBasicMaterial({ color: ZONE_COLORS[zone.kind], transparent: true, opacity: .1, depthWrite: false, side: THREE.DoubleSide })));
+        const edges = new THREE.EdgesGeometry(box); geometries.push(edges);
+        const outline = new THREE.LineSegments(edges, keep(new THREE.LineBasicMaterial({ color: ZONE_COLORS[zone.kind], transparent: true, opacity: .75, depthTest: false })));
+        for (const object of [faces, outline]) { object.raycast = () => {}; object.renderOrder = 20; object.position.copy(zone.center); object.quaternion.copy(zone.quaternion); group.add(object); }
+      }
+      if (blocking.size) {
+        // Parties gênantes : la surface de chaque élément, découpée aux limites de chaque boîte.
+        renderer.localClippingEnabled = true;
+        const subsets = new Map<THREE.Mesh, number[]>();
+        for (const object of obstacles) {
+          const mesh = object as THREE.Mesh, geometry = mesh.geometry, attribute = geometry?.getAttribute('_element') || geometry?.getAttribute('_ELEMENT');
+          if (!attribute) continue;
+          const indices: number[] = [], count = geometry.index?.count ?? geometry.getAttribute('position').count;
+          for (let i = 0; i < count; i += 3) {
+            const first = geometry.index ? geometry.index.getX(i) : i;
+            if (!blocking.has(Math.round(attribute.getX(first)))) continue;
+            for (let j = 0; j < 3; j++) indices.push(geometry.index ? geometry.index.getX(i + j) : i + j);
+          }
+          if (indices.length) subsets.set(mesh, indices);
+        }
+        for (const zone of zones) {
+          const axes = zoneAxes(zone), half = [zone.size.x / 2, zone.size.y / 2, zone.size.z / 2];
+          const planes = axes.flatMap((axis, k) => [new THREE.Plane(axis.clone().negate(), axis.dot(zone.center) + half[k]), new THREE.Plane(axis.clone(), -axis.dot(zone.center) + half[k])]);
+          const solid = keep(new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: .9, side: THREE.DoubleSide, clippingPlanes: planes, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+          const ghost = keep(new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: .3, side: THREE.DoubleSide, clippingPlanes: planes, depthTest: false, depthWrite: false }));
+          for (const [mesh, indices] of subsets) {
+            const subset = new THREE.BufferGeometry(); subset.setAttribute('position', mesh.geometry.getAttribute('position')); subset.setIndex(indices); geometries.push(subset);
+            mesh.updateWorldMatrix(true, false);
+            for (const material of [solid, ghost]) {
+              const overlay = new THREE.Mesh(subset, material); overlay.matrixAutoUpdate = false; overlay.matrix.copy(mesh.matrixWorld); overlay.raycast = () => {};
+              overlay.renderOrder = material === ghost ? 22 : 21; group.add(overlay);
+            }
+          }
+        }
+      }
+      if (removal) {
+        // Pièce sortie au bout de sa course.
+        const { x, y, z } = removal.size;
+        const piece = removal.part === 'cartouche' ? new THREE.CylinderGeometry(Math.min(x, y) / 2, Math.min(x, y) / 2, z, 24).rotateX(Math.PI / 2) : new THREE.BoxGeometry(x, y, z);
+        geometries.push(piece);
+        const out = new THREE.Mesh(piece, keep(new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#7a4300', emissiveIntensity: .35, roughness: .45, metalness: .25 })));
+        out.position.copy(removal.start).addScaledVector(removal.axis, removal.travel); out.quaternion.copy(removalQuaternion(removal)); out.raycast = () => {};
+        group.add(out);
+      }
+      scene.add(group);
+      standDiagnosis = { group, geometries, materials, ghosted: new Map() };
+      if (stand) {
+        // Technicien translucide : le filtre et la pièce restent visibles derrière lui.
+        const ghosted = standDiagnosis.ghosted;
+        actor.body.traverse(object => {
+          const material = (object as THREE.Mesh).material;
+          for (const item of Array.isArray(material) ? material : material ? [material] : []) {
+            if (ghosted.has(item)) continue;
+            ghosted.set(item, [item.transparent, item.opacity, item.depthWrite]);
+            item.transparent = true; item.opacity = Math.min(item.opacity, .35); item.depthWrite = false; item.needsUpdate = true;
+          }
+        });
+        // Technicien au poste le moins gêné, tourné vers la prise.
+        const facing = stand.grip.clone().sub(stand.foot).setY(0);
+        if (facing.lengthSq() < 1e-6) facing.set(0, 0, -1);
+        const height = stand.grip.y - stand.foot.y;
+        actor.setHandTargets(null, null, 0);
+        actor.setPosture(height < 3.3 ? THREE.MathUtils.clamp((3.3 - height) / 1.6, 0, 1) * .8 : 0, stand.grip);
+        actor.pose(stand.foot, Math.atan2(-facing.x, -facing.z), height < 2.2 ? 1 : 0, 0);
+      }
+    };
+    /**
+     * Diagnostic d'un échec : parmi les postes situés sur un sol, celui dont la place du
+     * technicien et de ses bras est la moins encombrée ; puis tout ce qui entre dans la zone de
+     * dégagement, du plus gênant au moins gênant.
+     */
+    const diagnoseClearance = (rejected: RejectedStand[], removal: RemovalPlan | null, ignore: Set<number>, obstacles: THREE.Object3D[]) => withBothSides(obstacles, () => {
+      const placed = rejected.filter(item => Number.isFinite(item.at.y) && item.grip);
+      const candidates = placed.some(item => item.reason !== 'trajet') ? placed.filter(item => item.reason !== 'trajet') : placed;
+      let stand: { foot: THREE.Vector3; grip: THREE.Vector3 } | null = null, least = Infinity;
+      for (const item of candidates) {
+        const crowd = operatorZones(item.at, item.grip!).flatMap(zone => zoneIntrusions(zone, ignore, obstacles, 4)).reduce((sum, entry) => sum + entry.volume, 0);
+        if (crowd < least - 1e-3) { least = crowd; stand = { foot: item.at, grip: item.grip! }; }
+      }
+      const zones = [...(removal ? [pieceZone(removal)] : []), ...(stand ? operatorZones(stand.foot, stand.grip) : [])];
+      const byElement = new Map<number, { volume: number; depth: number; zone: ClearanceZoneKind }>();
+      for (const entry of zones.flatMap(zone => zoneIntrusions(zone, ignore, obstacles, 7))) {
+        // Moins de 2 cm : frôlement, pas une gêne.
+        if (entry.depth < .066) continue;
+        const item = byElement.get(entry.index);
+        if (!item) byElement.set(entry.index, { volume: entry.volume, depth: entry.depth, zone: entry.zone });
+        else { item.volume += entry.volume; if (entry.depth > item.depth) { item.depth = entry.depth; item.zone = entry.zone; } }
+      }
+      const sorted = [...byElement].sort((a, b) => b[1].volume - a[1].volume);
+      return { zones, stand, blocking: new Set(sorted.map(([index]) => index)),
+        intrusions: sorted.map(([index, item]): ClearanceIntrusion => ({ name: elementName(index), zone: item.zone, depth: item.depth * 30.48 })) };
+    });
     const buildValveProxy = (plan: ValveProxyPlan, closedNow: boolean) => {
       const materials: THREE.MeshStandardMaterial[] = [], geometries: THREE.BufferGeometry[] = [];
       const material = (color: string, emissive = '#000000') => { const m = new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: .35, roughness: .45, metalness: .25 }); materials.push(m); return m; };
@@ -1050,6 +1306,7 @@ export function MepViewer() {
         maneuver.materials.forEach(material => material.dispose());
       }
       maneuver = null;
+      clearStandDiagnosis();
       actor.setHandTargets(null, null, 0); actor.setPosture(0, null); actor.body.visible = false;
       if (clearUi) setManeuverUi(null);
     };
@@ -1067,7 +1324,7 @@ export function MepViewer() {
       const points = (element?.paths?.[0]?.points || []).map(toWebPoint).filter((point): point is THREE.Vector3 => point !== null);
       const sheet = readMaintenanceSheet(property?.maintenance);
       const located = sheetLocatesOrgan(sheet) ? sheet : null;
-      const fail = (message: string) => setManeuverUi({ name, kind: 'wheel', closing, phase: 'bloque', verdict: { level: 'bloque', messages: [message], crouch: false }, stemAssumed: !removalMode && !located, sheet: removalMode ? sheet : located,
+      const fail = (message: string, details: string[] = []) => setManeuverUi({ name, kind: 'wheel', closing, phase: 'bloque', verdict: { level: 'bloque', messages: [message, ...details], crouch: false }, stemAssumed: !removalMode && !located, sheet: removalMode ? sheet : located,
         removal: removalMode ? { part: sheet?.gesture === 'actuator' ? 'servomoteur' : 'cartouche', assumed: !removalFromSheet(sheet), blocked: false } : null });
       if (!element || points.length < 2) { fail(`Géométrie ${removalMode ? 'de l’élément' : 'de la vanne'} indisponible dans cette publication.`); return; }
       const start = points[0], end = points[points.length - 1];
@@ -1127,17 +1384,22 @@ export function MepViewer() {
         : removal ? Array.from({ length: 16 }, (_, k) => removalBase(removal, fromOperator).applyAxisAngle(UP, (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 8))
         : Array.from({ length: 8 }, (_, k) => fromOperator.clone().applyAxisAngle(UP, (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 4));
       // Organe situé par la fiche : poste reculé si besoin pour dégager les pieds (massif, socle).
-      for (const back of located && !removal ? [0, .45, .9] : [0]) for (const approach of approaches) {
+      // Raison du rejet de chaque poste : expliquée et montrée si aucun ne convient.
+      const rejected: RejectedStand[] = [];
+      // Dépose : poste à portée de la face de sortie, puis reculé de 18 et 37 cm si la place manque.
+      for (const back of removal ? [0, .6, 1.2] : located ? [0, .45, .9] : [0]) for (const approach of approaches) {
         // Fiche maintenance : organe placé par Revit ; sinon forme supposée.
-        const plan = removal ? removalOperatorPlan(removal, approach, axis) : located ? planFromSheet(located, center, axis, approach, back) : planValveProxy(center, axis, bounds, approach, kind);
-        if (!plan) continue;
-        const result = evaluateStand(plan, ignore, notFloor, obstacles);
+        const plan = removal ? removalOperatorPlan(removal, approach, axis, back) : located ? planFromSheet(located, center, axis, approach, back) : planValveProxy(center, axis, bounds, approach, kind);
+        if (!plan) {
+          if (removal) { const at = removalStandPoint(removal, approach, back); rejected.push({ reason: 'trajet', at: at.setY(standFloorY(at.x, at.z, removal.start.y + .5, notFloor, obstacles) ?? Number.NaN), hit: null, grip: removal.start.clone().addScaledVector(removal.axis, removal.size.z / 2) }); }
+          continue;
+        }
+        const result = evaluateStand(plan, ignore, notFloor, obstacles, item => rejected.push({ ...item, grip: plan.center.clone() }));
         if (!result) continue;
         const from = approachStart(plan, result.foot);
         const score = result.score + back * 2 + (from ? (9 - from.distanceTo(result.foot)) * .1 : 4);
         if (!best || score < best.score - .01) best = { ...result, score, plan, from };
       }
-      if (!best) { fail(removalMode ? 'Aucun poste de dépose dégagé à côté de la sortie de la pièce : sol introuvable ou encombrement.' : 'Aucun poste de manœuvre dégagé autour de la vanne : sol introuvable ou encombrement.'); return; }
       // Dépose : premier obstacle rencontré par la face de sortie sur toute la course.
       let reachable = removal ? removal.travel : 0, blocker: string | null = null;
       if (removal) for (const origin of removalProbes(removal)) {
@@ -1147,11 +1409,26 @@ export function MepViewer() {
         const index = elementIndexOfHit(hit);
         blocker = index === null ? null : propertiesByIndex.get(index)?.name || null;
       }
+      if (!best) {
+        // Technicien au poste le moins gêné, pièce sortie, zone de dégagement et parties gênantes en rouge.
+        const diagnosis = diagnoseClearance(rejected, removal, ignore, obstacles);
+        showClearance(diagnosis.zones, diagnosis.blocking, removal, diagnosis.stand, obstacles);
+        fail(clearanceMessage(diagnosis.intrusions, removalMode) ?? mainRejection(rejected, removalMode)
+          ?? (removalMode ? 'Aucun poste de dépose dégagé à côté de la sortie de la pièce.' : 'Aucun poste de manœuvre dégagé autour de la vanne.'));
+        return;
+      }
       // Volant à chaîne : la boucle descend vers le sol du poste retenu.
       if (best.plan.kind === 'chain') best.plan.chainFoot = best.foot.y;
       const verdict = removal ? removalVerdict(removal, reachable, blocker, best.plan.center.y - best.foot.y)
         : (best.plan.kind === 'chain' ? chainVerdict : reachVerdict)(best.plan.center.y - best.foot.y, { headroom: best.headroom });
       if (best.reachBlocked) { verdict.level = 'attention'; verdict.messages.push('Un obstacle s’interpose entre l’opérateur et l’organe de manœuvre.'); }
+      // Épaule ou casque contre un élément : possible mais inconfortable, partie touchée en rouge.
+      if (best.upper.size) {
+        if (verdict.level === 'ok') verdict.level = 'attention';
+        verdict.messages.push(upperBodyWarning([...best.upper].sort((a, b) => b[1] - a[1]).map(([index]) => elementName(index))));
+        const lean = postureLean(best.plan.center.y - best.foot.y, Math.hypot(best.plan.center.x - best.foot.x, best.plan.center.z - best.foot.z), verdict.crouch);
+        showClearance([upperBodyZone(best.foot, best.plan.center, lean)], new Set(best.upper.keys()), null, null, obstacles);
+      }
       const built = removal ? buildRemovalProxy(removal, reachable) : buildValveProxy(best.plan, !closing);
       scene.add(built.proxy);
       // L'acteur arrive de quelques pas si un passage est libre.
@@ -1264,14 +1541,8 @@ export function MepViewer() {
       let lean = 0;
       // Volant à chaîne : le regard et la posture suivent la chaîne tenue, pas le volant.
       const focus = m.plan.kind === 'chain' && !m.removal ? chainPose(m.plan, 0, m.closing).focus : m.plan.center;
-      if (m.phase === 'reach' || m.phase === 'turn' || m.phase === 'release') {
-        const organHeight = focus.y - m.at.y;
-        const reachDistance = Math.hypot(m.plan.center.x - m.at.x, m.plan.center.z - m.at.z);
-        if (m.verdict.crouch) lean = .3;
-        else if (organHeight < 3.3) lean = THREE.MathUtils.clamp((3.3 - organHeight) / 1.6, 0, 1) * .8;
-        else if (organHeight > 5.8) lean = -.18;
-        lean += THREE.MathUtils.clamp((reachDistance - 1.9) * .35, 0, .3);
-      }
+      if (m.phase === 'reach' || m.phase === 'turn' || m.phase === 'release')
+        lean = postureLean(focus.y - m.at.y, Math.hypot(m.plan.center.x - m.at.x, m.plan.center.z - m.at.z), m.verdict.crouch);
       actor.setPosture(lean, focus);
       // L'acteur reste en place après le geste, jusqu'à la fermeture du panneau.
       actor.pose(m.at, m.yaw, m.crouch, stride);
