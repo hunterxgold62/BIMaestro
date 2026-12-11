@@ -130,6 +130,8 @@ namespace BIMaestro.VideoGames
                 string elementKey = CreateElementKey(document, elementId);
                 elementData = CreateElementData(document, element, elementKey);
                 elementData.WebElementIndex = _nextWebElementIndex++;
+                elementData.Maintenance = global::BIMaestro.MepBooster.MaintenanceSheetStorage.ReadForExport(
+                    element, _transforms.Count > 0 ? _transforms.Peek() : Transform.Identity);
                 if (element?.Category != null)
                 {
                     int categoryId = element.Category.Id.GetIdValue();
@@ -613,7 +615,7 @@ namespace BIMaestro.VideoGames
     internal static class RevitGameSceneExporter
     {
         public static GameSceneData Export(Document document, View3D view, CancellationToken cancellation = default,
-            Action<string> reportStage = null)
+            Action<string> reportStage = null, bool detectMaintenance = false)
         {
             if (document == null) throw new ArgumentNullException(nameof(document));
             if (view == null) throw new ArgumentNullException(nameof(view));
@@ -636,6 +638,7 @@ namespace BIMaestro.VideoGames
             reportStage?.Invoke(UiLanguage.T("Analyse des réseaux et des propriétés…", "Analyzing systems and properties…"));
             GameSceneData scene = context.Scene;
             scene.ViewName = view.Name;
+            if (detectMaintenance) DetectMaintenanceSheets(document, scene, cancellation, reportStage);
 
             // Les connecteurs Revit doivent être lus tant que la commande est
             // encore sur le thread Revit. La fenêtre WPF ne recevra ensuite que
@@ -705,6 +708,35 @@ namespace BIMaestro.VideoGames
             cancellation.ThrowIfCancellationRequested();
 
             return scene;
+        }
+
+        /// <summary>
+        /// Publication web : vannes et filtres du modèle principal sans fiche enregistrée reçoivent
+        /// la fiche de la détection automatique (ou de la correction mémorisée pour leur géométrie).
+        /// Coordonnées du modèle, avant le recentrage de la scène. Les maquettes liées gardent
+        /// seulement leurs fiches enregistrées.
+        /// </summary>
+        private static void DetectMaintenanceSheets(Document document, GameSceneData scene, CancellationToken cancellation, Action<string> reportStage)
+        {
+            string documentKey = string.IsNullOrWhiteSpace(document.PathName) ? document.Title : document.PathName;
+            var pending = scene.Elements.Where(element => element.Maintenance == null && element.Key.StartsWith(documentKey + "|", StringComparison.Ordinal)).ToList();
+            if (pending.Count == 0) return;
+            try
+            {
+                var outcome = global::BIMaestro.MepBooster.MaintenanceAutoSheets.Detect(document, pending.Select(element => element.ElementId), cancellation,
+                    (index, count, name) => reportStage?.Invoke(string.Format(UiLanguage.T("Détection des vannes et filtres · géométrie {0} sur {1} : {2}",
+                        "Detecting valves and filters · geometry {0} of {1}: {2}"), index, count, name)));
+                foreach (var element in pending)
+                    if (outcome.Sheets.TryGetValue(element.ElementId, out var sheet)) element.Maintenance = sheet;
+                GameRuntimeDiagnostics.Write("Fiches maintenance détectées : " + outcome.Sheets.Count + " élément(s), "
+                    + outcome.DetectedTypes + " géométrie(s) sur " + outcome.Types + ", " + outcome.FailedTypes + " échec(s)");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception exception)
+            {
+                // La détection enrichit la publication ; elle ne doit jamais l'empêcher.
+                GameRuntimeDiagnostics.Write("Détection des fiches maintenance interrompue", exception);
+            }
         }
 
         private static string SafeDocumentTitle(Document document)

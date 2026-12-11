@@ -5,6 +5,7 @@
  "compatibility_flags":["nodejs_compat"],
  "workers_dev":true,
  "preview_urls":false,
+ "triggers":{"crons":["20 9 * * *"]},
  "vars":{"LIBRARY_ENABLED":"false"},
  "observability":{"enabled":true,"logs":{"enabled":true,"invocation_logs":false}},
  "d1_databases":[{"binding":"CATALOG","database_name":"bimaestro-family-catalog","database_id":"1918916c-c5cb-4165-8db2-0532291d859c"}],

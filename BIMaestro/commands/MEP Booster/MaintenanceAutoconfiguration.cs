@@ -9,6 +9,15 @@ namespace BIMaestro.MepBooster
     {
         internal static void Suggest(Document doc, FamilyInstance source, MaintenanceWorkbenchState state, Action<string> progress = null)
         {
+            Recognise(doc,source,state,progress);
+            Reposition(doc,source,state,progress);
+        }
+        /// <summary>
+        /// Identification de l'organe (détection, puis correction mémorisée) sans recherche de poste.
+        /// Retourne la détection brute ; <c>state.CorrectionApplied</c> dit si la mémoire l'a remplacée.
+        /// </summary>
+        internal static MaintenanceFeatureSuggestion Recognise(Document doc, FamilyInstance source, MaintenanceWorkbenchState state, Action<string> progress = null)
+        {
             ClearGestureState(state);state.Confirmed=false;
             state.CorrectionApplied=false;state.CorrectionNote="";state.RotationAssumed=false;
             var requestedOperation=state.Operation;
@@ -47,7 +56,7 @@ namespace BIMaestro.MepBooster
             state.CorrectionApplied=MaintenanceCorrectionMemory.TryApply(doc,source,state,out string correctionNote);
             if(!state.CorrectionApplied)state.Operation=feature.Operation;
             state.CorrectionNote=correctionNote??"";
-            Reposition(doc,source,state,progress);
+            return feature;
         }
         internal static void Reposition(Document doc, FamilyInstance source, MaintenanceWorkbenchState state, Action<string> progress = null)
         {

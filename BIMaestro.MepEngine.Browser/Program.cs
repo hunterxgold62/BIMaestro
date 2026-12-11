@@ -1,13 +1,18 @@
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.JSInterop;
+using System.Runtime.InteropServices.JavaScript;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using BIMaestro.VideoGames;
 
 await WebAssemblyHostBuilder.CreateDefault(args).Build().RunAsync();
 
-public static class MepBrowserEngine
+public static partial class MepBrowserEngine
 {
+    // Appel direct depuis un Web Worker (runtime .NET sans Blazor) : le calcul ne bloque plus la page.
+    [JSExport]
+    public static string CalculateInWorker(string json) => Calculate(json);
+
     [JSInvokable]
     public static string Calculate(string json)
     {

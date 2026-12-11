@@ -63,6 +63,11 @@ namespace BIMaestro.VideoGames
         /// </summary>
         public string SelectionTargetKey { get; set; } = string.Empty;
         /// <summary>
+        /// Fiche maintenance enregistrée sur l'élément, exprimée dans le repère
+        /// de la maquette exportée. Absente pour la plupart des éléments.
+        /// </summary>
+        public global::BIMaestro.MepBooster.MaintenanceSheet? Maintenance { get; set; }
+        /// <summary>
         /// Triangles de collision appartenant réellement à cet élément. La
         /// sélection les réutilise directement : aucune seconde copie de la
         /// géométrie n'est conservée en mémoire.
@@ -104,6 +109,8 @@ namespace BIMaestro.VideoGames
 
         public void Translate(Vector3D delta)
         {
+            // La fiche suit le recentrage de la scène, comme la géométrie et le réseau.
+            Maintenance = Maintenance?.Transformed(p => new[] { p[0] + delta.X, p[1] + delta.Y, p[2] + delta.Z }, v => v);
             if (!HasBounds)
                 return;
             _minX += delta.X;

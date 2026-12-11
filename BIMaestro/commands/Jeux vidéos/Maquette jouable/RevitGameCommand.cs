@@ -58,7 +58,7 @@ namespace BIMaestro.VideoGames
                 {
                     cancellation = preparation?.Cancellation ?? CancellationToken.None;
                     Action<string> reportStage = preparation == null ? null : preparation.SetStage;
-                    scene = RevitGameSceneExporter.Export(document, view3D, cancellation, reportStage);
+                    scene = RevitGameSceneExporter.Export(document, view3D, cancellation, reportStage, detectMaintenance: OpensWebShare);
                 }
                 cancellation.ThrowIfCancellationRequested();
                 if (scene.TriangleCount == 0 || (OpensWebShare && scene.WebTiles.Count == 0))

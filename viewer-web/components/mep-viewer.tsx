@@ -6,6 +6,9 @@ import { ArrowDown, ArrowUp, ArrowLeftRight, Scissors, MessageSquare, Box, Chevr
 import * as THREE from 'three';
 import { advanceVisitDoor, findVisitDoor, toggleVisitDoor, type VisitDoor } from '@/lib/mep-door';
 import { ThirdPersonView } from '@/lib/third-person-view';
+import { chainLayout, chainPose, chainVerdict, closedLeverAngle, handTargets as valveHandTargets, leverRestDirection, planFromSheet, planValveProxy, reachVerdict, sheetFace, turnPose, valveGestureKind, type ManeuverVerdict, type ValveGestureKind, type ValveProxyPlan } from '@/lib/valve-maneuver';
+import { closingLabel, formatSheetDate, GESTURE_LABELS, readMaintenanceSheet, removalLabel, sheetDetected, sheetLocatesOrgan, sheetOrigin, SOURCE_LABELS, type MaintenanceSheet } from '@/lib/maintenance-sheet';
+import { assumedRemoval, looksLikeFilter, pullDistance, PULL_SECONDS, removalBase, removalFromSheet, removalHands, removalOperatorPlan, removalProbes, removalQuaternion, removalVerdict, type RemovalPlan } from '@/lib/filter-removal';
 import { MepVrVisit } from '@/lib/mep-vr';
 import { VrEntry } from './vr-entry';
 import { MepGamepad, MepWalkGamepad, maquetteXbox, readBrowserPads, xbox } from '@/lib/mep-gamepad';
@@ -34,7 +37,7 @@ import { canOpenStreamEarly, ModelStream, tileBounds, disposeModel } from '@/lib
 import { isReservationHost, hostDepthCm } from '@/lib/mep-host';
 import { ModelPreparation } from '@/lib/mep-prepare';
 import { AsyncWallCutouts } from '@/lib/mep-cutouts-async';
-import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory } from '@/lib/mep-walk';
+import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory, isWalkableCategory } from '@/lib/mep-walk';
 import { blocksWalkAtRail, isGuardrail } from '@/lib/mep-rail-collision';
 import { markupObject, disposeMarkups, reservationLot, reservationLabel, dimensionDistance, dimensionFoot, moveToDimension, editMarkupOnFace, type ReservationDimension, type Markup } from '@/lib/mep-markup';
 import { ReservationFields } from './reservation-fields';
@@ -99,6 +102,10 @@ type FlowVisual = {
   radii: { start: number; end: number } | null;
 };
 type ValveVisual = { marker: THREE.Mesh; handle: THREE.Mesh; targetAngle: number; available: boolean; elementKey: string; systemKey: string };
+type ManeuverPhase = 'walk' | 'reach' | 'turn' | 'release' | 'shown' | 'bloque';
+type ManeuverUi = { name: string; kind: ValveGestureKind; closing: boolean; phase: ManeuverPhase; verdict: ManeuverVerdict; stemAssumed: boolean; sheet: MaintenanceSheet | null;
+  /** Dépose (filtre, servomoteur) au lieu d'une manœuvre de vanne. */
+  removal: { part: RemovalPlan['part']; assumed: boolean; blocked: boolean } | null };
 type ModelMaterialState = {
   material: THREE.Material;
   opacity: number;
@@ -132,6 +139,9 @@ type ViewActions = {
   toggleFlight: () => void;
   applyAppearance: () => void;
   updateMepState: (graph: MepGraph | null, hiddenSystems: Set<string>) => void;
+  startValveManeuver: (elementKey: string, closing: boolean) => void;
+  startRemovalManeuver: (elementKey: string) => void;
+  cancelValveManeuver: () => void;
   applyFlowPresentation: () => void;
 };
 const demoNetworks = [
@@ -362,7 +372,16 @@ export function MepViewer() {
   const [resolved, setResolved] = useState<ResolvedShare | null>(null);
   const [viewerPackage, setViewerPackage] = useState<ViewerPackage | null>(null);
   const [scenario, setScenario] = useState<Scenario | null>(null);
-  const { graph, calculating, calculationError } = useMepCalculation(viewerPackage?.replay.graph, scenario);
+  // Manœuvres faites en lecture seule : simulées localement, jamais enregistrées.
+  const [localValves, setLocalValves] = useState<Record<string, boolean>>({});
+  const calculationScenario = useMemo<Scenario | null>(() => {
+    if (!Object.keys(localValves).length) return scenario;
+    const base: Scenario = scenario ?? { revision: 0, state: {}, updated_by: '', updated_at: '' };
+    return { ...base, state: { ...base.state, valves: { ...base.state.valves, ...localValves } } };
+  }, [scenario, localValves]);
+  const { graph, calculating, calculationError } = useMepCalculation(viewerPackage?.replay.graph, calculationScenario);
+  const [maneuverUi, setManeuverUi] = useState<ManeuverUi | null>(null);
+  const maneuverCommitRef = useRef<((elementKey: string, closed: boolean) => void) | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const selectedIndexRef = useRef<number | null>(null);
   const flowPulseRequestRef = useRef(0);
@@ -540,6 +559,9 @@ export function MepViewer() {
     const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 10000);
     const visitor = new ThirdPersonView();
     scene.add(visitor.body);
+    // Acteur des manœuvres : indépendant de la caméra, visible sous tous les angles.
+    const actor = new ThirdPersonView();
+    scene.add(actor.body);
     let viewCamera = camera;
     camera.position.set(11, 8, 13);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -704,6 +726,8 @@ export function MepViewer() {
     let virtualFloorY: number | null = null;
     const floorMeshes = new Set<THREE.Mesh>();
     const hasExportedFloor = [...propertiesByIndex.values()].some(property => isFloorCategory(property.category));
+    // Poste de manœuvre : seuls sols, escaliers, rampes et terrain portent l'opérateur (règle de Revit).
+    const walkableIndices = new Set([...propertiesByIndex.values()].filter(property => isWalkableCategory(property.category)).map(property => property.index));
     const doors = new Map<string, VisitDoor>();
     const frameModel = () => {
       const radius = Math.max(modelSphere.radius, .5);
@@ -867,6 +891,391 @@ export function MepViewer() {
         refreshPulseEnd();
       }
     };
+
+    // ---- Manœuvre illustrative d'une vanne par le personnage ----------------
+    // L'organe (volant ou levier) est une forme simplifiée : on ne fait jamais
+    // tourner la géométrie exportée de la vanne. Unités : pieds.
+    type Maneuver = {
+      elementKey: string; name: string; closing: boolean; plan: ValveProxyPlan; foot: THREE.Vector3;
+      proxy: THREE.Group; spinner: THREE.Group; materials: THREE.MeshStandardMaterial[]; geometries: THREE.BufferGeometry[];
+      phase: ManeuverPhase; clock: number; verdict: ManeuverVerdict;
+      /** Position et cap courants de l'acteur ; départ de sa marche. */
+      at: THREE.Vector3; from: THREE.Vector3; yaw: number; crouch: number;
+      /** Fiche maintenance qui a placé l'organe, sinon null (geste illustratif). */
+      sheet: MaintenanceSheet | null;
+      /** Dépose : pièce, retrait possible avant obstacle. */
+      removal: RemovalPlan | null; reachable: number;
+    };
+    let maneuver: Maneuver | null = null;
+    const maneuverRay = new THREE.Raycaster();
+    const UP = new THREE.Vector3(0, 1, 0);
+    const elementIndexOfHit = (hit: THREE.Intersection) => {
+      if (hit.faceIndex == null) return null;
+      const geometry = (hit.object as THREE.Mesh).geometry;
+      const attribute = geometry?.getAttribute('_ELEMENT') || geometry?.getAttribute('_element');
+      if (!attribute) return null;
+      const vertex = geometry.index ? geometry.index.getX(hit.faceIndex * 3) : hit.faceIndex * 3;
+      return Math.round(attribute.getX(vertex));
+    };
+    const blockedBy = (origin: THREE.Vector3, direction: THREE.Vector3, distance: number, ignore: Set<number>, obstacles: THREE.Object3D[]) => {
+      if (distance <= 0) return null;
+      maneuverRay.set(origin, direction); maneuverRay.near = 0; maneuverRay.far = distance; maneuverRay.firstHitOnly = false;
+      return maneuverRay.intersectObjects(obstacles, false).find(hit => visibleSupport(hit) && !ignore.has(elementIndexOfHit(hit) ?? -1)) ?? null;
+    };
+    /**
+     * Point enfermé dans un volume (mur, massif, poteau) : vu de l'intérieur, chaque rayon sort
+     * par une face tournée dans son sens. Les faces vues de dos étant ignorées par défaut, le
+     * contrôle d'encombrement ne voit pas un mur dans lequel le personnage serait placé.
+     */
+    const INSIDE_PROBES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1), UP];
+    const insideSolid = (point: THREE.Vector3, ignore: Set<number>, obstacles: THREE.Object3D[]) => {
+      const sides = new Map<THREE.Material, THREE.Side>();
+      for (const object of obstacles) {
+        const material = (object as THREE.Mesh).material;
+        for (const item of Array.isArray(material) ? material : material ? [material] : []) if (!sides.has(item)) { sides.set(item, item.side); item.side = THREE.DoubleSide; }
+      }
+      try {
+        const normal = new THREE.Vector3();
+        let inside = 0;
+        for (const direction of INSIDE_PROBES) {
+          maneuverRay.set(point, direction); maneuverRay.near = 0; maneuverRay.far = 60; maneuverRay.firstHitOnly = false;
+          const hit = maneuverRay.intersectObjects(obstacles, false).find(item => item.face && visibleSupport(item) && !ignore.has(elementIndexOfHit(item) ?? -1));
+          if (hit?.face && normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).dot(direction) > 0) inside++;
+        }
+        return inside >= 3;
+      } finally {
+        for (const [material, side] of sides) material.side = side;
+      }
+    };
+    /**
+     * Sol sous un point, hors réseaux MEP (on ne marche pas sur une canalisation). Si la maquette
+     * publie ses sols, seuls sols, escaliers, rampes et terrain comptent, comme dans Revit : un
+     * massif ou un équipement dont le dessus est à moins de 1,9 m de ce sol occupe la place.
+     */
+    const standFloorY = (x: number, z: number, fromY: number, notFloor: Set<number>, obstacles: THREE.Object3D[]) => {
+      maneuverRay.set(new THREE.Vector3(x, fromY, z), new THREE.Vector3(0, -1, 0)); maneuverRay.near = 0; maneuverRay.far = 16; maneuverRay.firstHitOnly = false;
+      const normal = new THREE.Vector3();
+      let occupiedFrom: number | null = null;
+      for (const hit of maneuverRay.intersectObjects(obstacles, false)) {
+        const index = elementIndexOfHit(hit) ?? -1;
+        if (!visibleSupport(hit) || notFloor.has(index) || !hit.face) continue;
+        normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+        if (normal.y <= .45) continue;
+        if (!walkableIndices.size || walkableIndices.has(index)) return occupiedFrom !== null && occupiedFrom - hit.point.y < 6.2 ? null : hit.point.y;
+        occupiedFrom = hit.point.y;
+      }
+      return null;
+    };
+    /** Sol, encombrement du corps, vue sur l'organe et hauteur libre d'un poste candidat. */
+    const evaluateStand = (plan: ValveProxyPlan, ignore: Set<number>, notFloor: Set<number>, obstacles: THREE.Object3D[]) => {
+      let footY = standFloorY(plan.stand.x, plan.stand.z, plan.center.y + .5, notFloor, obstacles);
+      if (footY === null) { if (hasModelFloor()) return null; footY = plan.center.y - 3.6; }
+      if (plan.center.y - footY < -.5) return null;
+      const foot = new THREE.Vector3(plan.stand.x, footY, plan.stand.z);
+      // Encombrement du corps : jambes et torse libres, seuls bras et tête tolèrent un frôlement.
+      let collisions = 0, body = 0;
+      for (const [height, radius] of [[.4, .5], [1.4, .55], [2.8, .65], [4.6, .72]]) for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        if (!blockedBy(foot.clone().setY(footY + height), new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)), radius, ignore, obstacles)) continue;
+        collisions++; if (height < 4) body++;
+      }
+      if (body > 0 || collisions > 2) return null;
+      // Rayons partis de l'intérieur d'un mur : aucun impact, d'où ce contrôle à part.
+      if ([1, 3.2].some(height => insideSolid(foot.clone().setY(footY + height), ignore, obstacles))) return null;
+      const chest = foot.clone().setY(footY + 4.3), toOrgan = plan.center.clone().sub(chest);
+      const reachBlocked = !!blockedBy(chest, toOrgan.clone().normalize(), toOrgan.length() - .3, ignore, obstacles);
+      const head = blockedBy(foot.clone().setY(footY + 1), UP, 6, ignore, obstacles);
+      const headroom = head ? head.distance + 1 : null;
+      const score = collisions * 3 + (reachBlocked ? 5 : 0) + (headroom !== null && headroom < 5.9 ? 2 : 0) + Math.abs(plan.approach.dot(plan.pipeAxis)) * 2;
+      return { foot, headroom, reachBlocked, score };
+    };
+    const buildValveProxy = (plan: ValveProxyPlan, closedNow: boolean) => {
+      const materials: THREE.MeshStandardMaterial[] = [], geometries: THREE.BufferGeometry[] = [];
+      const material = (color: string, emissive = '#000000') => { const m = new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: .35, roughness: .45, metalness: .25 }); materials.push(m); return m; };
+      const part = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, m: THREE.Material) => { geometries.push(geometry); const mesh = new THREE.Mesh(geometry, m); mesh.raycast = () => {}; mesh.castShadow = true; parent.add(mesh); return mesh; };
+      const organ = material('#f59e0b', '#7a4300'), stemMaterial = material('#8a96a0');
+      const proxy = new THREE.Group(); proxy.name = 'Manœuvre illustrative';
+      const x = leverRestDirection(plan), y = new THREE.Vector3().crossVectors(plan.normal, x).normalize();
+      proxy.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, plan.normal));
+      proxy.position.copy(plan.center);
+      const stemLength = plan.kind === 'lever' ? .25 : .35;
+      part(proxy, new THREE.CylinderGeometry(.035, .035, stemLength, 10).rotateX(Math.PI / 2).translate(0, 0, -stemLength / 2), stemMaterial);
+      const spinner = new THREE.Group(); proxy.add(spinner);
+      if (plan.kind !== 'lever') {
+        part(spinner, new THREE.TorusGeometry(plan.size, plan.size * .085, 10, 44), organ);
+        for (let k = 0; k < 3; k++) part(spinner, new THREE.CylinderGeometry(plan.size * .045, plan.size * .045, plan.size * 2, 8).rotateZ(Math.PI / 2 + k * Math.PI / 3), organ);
+        part(spinner, new THREE.SphereGeometry(plan.size * .16, 14, 10), organ);
+        if (plan.kind === 'chain') {
+          // Boucle de chaîne : deux brins depuis les flancs du volant jusqu'au bas de la boucle.
+          const { side, bottom } = chainLayout(plan, !closedNow), chain = material('#9aa3ab');
+          const inverse = proxy.quaternion.clone().invert();
+          const local = (point: THREE.Vector3) => point.clone().sub(plan.center).applyQuaternion(inverse);
+          const link = (a: THREE.Vector3, b: THREE.Vector3) => {
+            const from = local(a), to = local(b), length = from.distanceTo(to);
+            const mesh = part(proxy, new THREE.CylinderGeometry(.018, .018, length, 6), chain);
+            mesh.position.copy(from).lerp(to, .5);
+            mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize());
+          };
+          const top = (sign: number) => plan.center.clone().addScaledVector(side, sign * plan.size);
+          const low = (sign: number) => top(sign).setY(bottom);
+          link(top(1), low(1)); link(top(-1), low(-1)); link(low(1), low(-1));
+        }
+      } else {
+        part(spinner, new THREE.CapsuleGeometry(.05, plan.size, 4, 10).rotateZ(-Math.PI / 2).translate(plan.size / 2, 0, 0), organ);
+        part(spinner, new THREE.CylinderGeometry(.07, .07, .1, 12).rotateX(Math.PI / 2), organ);
+        spinner.rotation.z = closedNow ? closedLeverAngle(plan.closingClockwise) : 0;
+      }
+      return { proxy, spinner, materials, geometries };
+    };
+    const buildRemovalProxy = (plan: RemovalPlan, reachable: number) => {
+      const materials: THREE.MeshStandardMaterial[] = [], geometries: THREE.BufferGeometry[] = [];
+      const material = (color: string, opacity = 1, emissive = '#000000') => { const m = new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: .35, roughness: .5, metalness: .15, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 }); materials.push(m); return m; };
+      const part = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, m: THREE.Material) => { geometries.push(geometry); const mesh = new THREE.Mesh(geometry, m); mesh.raycast = () => {}; parent.add(mesh); return mesh; };
+      const blocked = reachable + 1e-3 < plan.travel;
+      const piece = material('#f59e0b', 1, '#7a4300');
+      const proxy = new THREE.Group(); proxy.name = 'Dépose illustrative';
+      proxy.position.copy(plan.start); proxy.quaternion.copy(removalQuaternion(plan));
+      const { x, y, z } = plan.size;
+      // Volume balayé par la pièce sur toute la course.
+      part(proxy, new THREE.BoxGeometry(x + .04, y + .04, z + plan.travel).translate(0, 0, plan.travel / 2), material(blocked ? '#ef544a' : '#20d08b', .16));
+      if (blocked) part(proxy, new THREE.BoxGeometry(x + .2, y + .2, .03).translate(0, 0, z / 2 + reachable), material('#ef544a', .85, '#5a0d08'));
+      const spinner = new THREE.Group(); proxy.add(spinner);
+      part(spinner, plan.part === 'cartouche' ? new THREE.CylinderGeometry(Math.min(x, y) / 2, Math.min(x, y) / 2, z, 20).rotateX(Math.PI / 2) : new THREE.BoxGeometry(x, y, z), piece);
+      return { proxy, spinner, materials, geometries };
+    };
+    const cancelValveManeuver = (clearUi = true) => {
+      if (maneuver) {
+        maneuver.proxy.removeFromParent();
+        maneuver.geometries.forEach(geometry => geometry.dispose());
+        maneuver.materials.forEach(material => material.dispose());
+      }
+      maneuver = null;
+      actor.setHandTargets(null, null, 0); actor.setPosture(0, null); actor.body.visible = false;
+      if (clearUi) setManeuverUi(null);
+    };
+    const publishManeuver = () => {
+      if (!maneuver) return;
+      const r = maneuver.removal;
+      setManeuverUi({ name: maneuver.name, kind: maneuver.plan.kind, closing: maneuver.closing, phase: maneuver.phase, verdict: maneuver.verdict, stemAssumed: !r && maneuver.plan.stemAssumed, sheet: maneuver.sheet,
+        removal: r ? { part: r.part, assumed: r.assumed, blocked: maneuver.reachable + 1e-3 < r.travel } : null });
+    };
+    const startValveManeuver = (elementKey: string, closing: boolean, removalMode = false) => {
+      cancelValveManeuver();
+      const element = graphStateRef.current?.elements.find(item => item.key === elementKey);
+      const property = propertiesByKey.get(elementKey);
+      const name = property?.name || element?.name || 'Vanne';
+      const points = (element?.paths?.[0]?.points || []).map(toWebPoint).filter((point): point is THREE.Vector3 => point !== null);
+      const sheet = readMaintenanceSheet(property?.maintenance);
+      const located = sheetLocatesOrgan(sheet) ? sheet : null;
+      const fail = (message: string) => setManeuverUi({ name, kind: 'wheel', closing, phase: 'bloque', verdict: { level: 'bloque', messages: [message], crouch: false }, stemAssumed: !removalMode && !located, sheet: removalMode ? sheet : located,
+        removal: removalMode ? { part: sheet?.gesture === 'actuator' ? 'servomoteur' : 'cartouche', assumed: !removalFromSheet(sheet), blocked: false } : null });
+      if (!element || points.length < 2) { fail(`Géométrie ${removalMode ? 'de l’élément' : 'de la vanne'} indisponible dans cette publication.`); return; }
+      const start = points[0], end = points[points.length - 1];
+      const axis = end.clone().sub(start);
+      if (axis.lengthSq() < 1e-6) { fail(removalMode ? 'Axe de la canalisation introuvable.' : 'Axe de la vanne introuvable.'); return; }
+      const center = start.clone().lerp(end, .5);
+      const bounds = property && selectedIndexRef.current === property.index && !selection.bounds.isEmpty() ? selection.bounds.clone() : null;
+      const ignore = new Set<number>();
+      if (property) ignore.add(property.index);
+      for (const item of propertiesByIndex.values()) if (item.selectionTargetKey === elementKey) ignore.add(item.index);
+      // La canalisation qui porte la vanne n'est pas un obstacle à sa manœuvre.
+      const graphNow = graphStateRef.current;
+      if (graphNow) {
+        const own = new Set(element.connectorIndices || []);
+        const neighbours = new Set<string>();
+        for (const connection of graphNow.connections) {
+          const other = own.has(connection.connectorA) ? connection.connectorB : own.has(connection.connectorB) ? connection.connectorA : -1;
+          const neighbour = other >= 0 ? graphNow.connectors[other]?.elementKey : undefined;
+          const index = neighbour ? propertiesByKey.get(neighbour)?.index : undefined;
+          if (neighbour) neighbours.add(neighbour);
+          if (index !== undefined) ignore.add(index);
+        }
+        // Calorifuge de ces canalisations : il fait corps avec elles.
+        for (const item of propertiesByIndex.values()) if (item.selectionTargetKey && neighbours.has(item.selectionTargetKey)) ignore.add(item.index);
+      }
+      const kind: ValveGestureKind = located ? (located.gesture === 'lever' ? 'lever' : 'wheel') : valveGestureKind(property?.name, property?.typeName, element.name, property?.category);
+      const obstacles = pickables.filter(isObjectVisible);
+      const notFloor = new Set<number>();
+      for (const item of graphStateRef.current?.elements || []) { const index = propertiesByKey.get(item.key)?.index; if (index !== undefined) notFloor.add(index); }
+      const fromOperator = camera.position.clone().sub(center).setY(0);
+      if (fromOperator.lengthSq() < 1e-4) fromOperator.set(0, 0, 1);
+      fromOperator.normalize();
+      // Dépose : pièce et course de la fiche, sinon hypothèse (panier retiré vers le bas).
+      const removal = removalMode ? removalFromSheet(sheet) ?? assumedRemoval(center, axis, bounds, fromOperator) : null;
+      // Départ de la marche : quelques pas en arrière dans l'axe d'approche, sol continu
+      // et passage libre du pied à la tête (une canalisation basse barre aussi le chemin).
+      // Si l'axe est encombré, l'opérateur arrive de biais ou de côté puis se tourne vers l'organe.
+      const approachStart = (plan: ValveProxyPlan, foot: THREE.Vector3) => {
+        for (const turn of [0, 1, -1, 2, -2, 3, -3]) {
+          const direction = plan.approach.clone().applyAxisAngle(UP, turn * Math.PI / 4);
+          for (const run of [9, 6, 3.5]) {
+            const candidate = foot.clone().addScaledVector(direction, run);
+            const y = standFloorY(candidate.x, candidate.z, foot.y + 2, notFloor, obstacles);
+            if (y === null || Math.abs(y - foot.y) >= 1) continue;
+            if ([.5, 1.6, 2.8, 4.6].some(height => blockedBy(foot.clone().setY(foot.y + height), direction, run, ignore, obstacles))) continue;
+            return candidate.setY(y);
+          }
+        }
+        return null;
+      };
+      let best: (NonNullable<ReturnType<typeof evaluateStand>> & { plan: ValveProxyPlan; from: THREE.Vector3 | null }) | null = null;
+      // Volant à tige horizontale situé par la fiche : approches autour de sa face (0°, ±22,5°, ±45°),
+      // indépendantes de la vue. Sinon, huit directions autour de la vanne depuis la caméra
+      // (seize pour une dépose, dont le poste doit longer la trajectoire de la pièce).
+      const face = located && !removal ? sheetFace(located, center) : null;
+      const approaches = face ? [0, 1, -1, 2, -2].map(k => face.clone().applyAxisAngle(UP, k * Math.PI / 8))
+        : removal ? Array.from({ length: 16 }, (_, k) => removalBase(removal, fromOperator).applyAxisAngle(UP, (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 8))
+        : Array.from({ length: 8 }, (_, k) => fromOperator.clone().applyAxisAngle(UP, (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 4));
+      // Organe situé par la fiche : poste reculé si besoin pour dégager les pieds (massif, socle).
+      for (const back of located && !removal ? [0, .45, .9] : [0]) for (const approach of approaches) {
+        // Fiche maintenance : organe placé par Revit ; sinon forme supposée.
+        const plan = removal ? removalOperatorPlan(removal, approach, axis) : located ? planFromSheet(located, center, axis, approach, back) : planValveProxy(center, axis, bounds, approach, kind);
+        if (!plan) continue;
+        const result = evaluateStand(plan, ignore, notFloor, obstacles);
+        if (!result) continue;
+        const from = approachStart(plan, result.foot);
+        const score = result.score + back * 2 + (from ? (9 - from.distanceTo(result.foot)) * .1 : 4);
+        if (!best || score < best.score - .01) best = { ...result, score, plan, from };
+      }
+      if (!best) { fail(removalMode ? 'Aucun poste de dépose dégagé à côté de la sortie de la pièce : sol introuvable ou encombrement.' : 'Aucun poste de manœuvre dégagé autour de la vanne : sol introuvable ou encombrement.'); return; }
+      // Dépose : premier obstacle rencontré par la face de sortie sur toute la course.
+      let reachable = removal ? removal.travel : 0, blocker: string | null = null;
+      if (removal) for (const origin of removalProbes(removal)) {
+        const hit = blockedBy(origin, removal.axis, removal.travel, ignore, obstacles);
+        if (!hit || hit.distance >= reachable) continue;
+        reachable = hit.distance;
+        const index = elementIndexOfHit(hit);
+        blocker = index === null ? null : propertiesByIndex.get(index)?.name || null;
+      }
+      // Volant à chaîne : la boucle descend vers le sol du poste retenu.
+      if (best.plan.kind === 'chain') best.plan.chainFoot = best.foot.y;
+      const verdict = removal ? removalVerdict(removal, reachable, blocker, best.plan.center.y - best.foot.y)
+        : (best.plan.kind === 'chain' ? chainVerdict : reachVerdict)(best.plan.center.y - best.foot.y, { headroom: best.headroom });
+      if (best.reachBlocked) { verdict.level = 'attention'; verdict.messages.push('Un obstacle s’interpose entre l’opérateur et l’organe de manœuvre.'); }
+      const built = removal ? buildRemovalProxy(removal, reachable) : buildValveProxy(best.plan, !closing);
+      scene.add(built.proxy);
+      // L'acteur arrive de quelques pas si un passage est libre.
+      let from = best.from;
+      if (!from) {
+        from = best.foot.clone();
+        verdict.level = verdict.level === 'bloque' ? 'bloque' : 'attention';
+        verdict.messages.push(...reachVerdict(best.plan.center.y - best.foot.y, { approachBlocked: true }).messages.slice(1));
+      }
+      const facing = best.foot.clone().sub(from).setY(0);
+      if (facing.lengthSq() < 1e-4) facing.copy(best.plan.approach).negate();
+      maneuver = { elementKey, name, closing, plan: best.plan, foot: best.foot, ...built, phase: 'walk', clock: 0, verdict, at: from.clone(), from, yaw: Math.atan2(-facing.x, -facing.z), crouch: 0, sheet: removal ? sheet : located, removal, reachable };
+      // Navigation web : la caméra vise le poste et reste libre de tourner autour.
+      if (navigationModeRef.current === 'orbit') {
+        const focus = best.plan.center.clone().lerp(best.foot.clone().setY(best.foot.y + 3), .5);
+        const toFocus = focus.clone().sub(camera.position);
+        const ahead = camera.getWorldDirection(new THREE.Vector3()).dot(toFocus) > 0;
+        if (!ahead || toFocus.length() > 40 || toFocus.length() < 6) {
+          const side = best.plan.approach.clone().applyAxisAngle(UP, .8);
+          camera.position.copy(focus).addScaledVector(side, 14).add(new THREE.Vector3(0, 5, 0));
+        }
+        controls.target.copy(focus); controls.update();
+      }
+      publishManeuver();
+    };
+    const advanceValveManeuver = (delta: number) => {
+      const m = maneuver;
+      if (!m) return;
+      m.clock += delta;
+      const setPhase = (phase: ManeuverPhase) => { m.phase = phase; m.clock = 0; publishManeuver(); };
+      let stride = 0;
+      if (m.phase === 'walk') {
+        const toStand = m.foot.clone().sub(m.at).setY(0);
+        const distance = toStand.length();
+        if (distance < .05) { m.at.copy(m.foot); setPhase('reach'); }
+        else {
+          stride = Math.min(distance, 3.6 * delta);
+          m.at.addScaledVector(toStand.normalize(), stride);
+          const total = m.from.clone().setY(0).distanceTo(m.foot.clone().setY(0));
+          m.at.y = THREE.MathUtils.lerp(m.from.y, m.foot.y, total > 1e-3 ? 1 - (distance - stride) / total : 1);
+        }
+      }
+      // Cap : vers le poste en marchant, face à l'organe ensuite.
+      const heading = m.phase === 'walk' ? m.foot.clone().sub(m.at).setY(0) : m.plan.approach.clone().negate().setY(0);
+      if (heading.lengthSq() > 1e-4) {
+        const target = Math.atan2(-heading.x, -heading.z);
+        const turn = Math.atan2(Math.sin(target - m.yaw), Math.cos(target - m.yaw));
+        m.yaw += turn * (1 - Math.exp(-8 * delta));
+      }
+      m.crouch = THREE.MathUtils.damp(m.crouch, m.verdict.crouch && m.phase !== 'walk' && m.phase !== 'shown' ? 1 : 0, 6, delta);
+      const operatorRight = new THREE.Vector3(-Math.sin(m.yaw), 0, -Math.cos(m.yaw)).cross(UP);
+      const startSpin = m.plan.kind === 'lever' ? m.spinner.rotation.z : 0;
+      if (m.removal) {
+        // Dépose : les deux mains saisissent la pièce et la tirent le long de l'axe, jusqu'à l'obstacle éventuel.
+        const r = m.removal;
+        if (m.phase === 'reach') {
+          const hands = removalHands(r, 0, operatorRight);
+          actor.setHandTargets(hands.left, hands.right, THREE.MathUtils.smoothstep(m.clock, 0, .6));
+          if (m.clock >= .6) setPhase('turn');
+        } else if (m.phase === 'turn') {
+          const pulled = pullDistance(m.clock, m.reachable);
+          m.spinner.position.z = pulled;
+          const hands = removalHands(r, pulled, operatorRight);
+          actor.setHandTargets(hands.left, hands.right, 1);
+          if (m.clock >= PULL_SECONDS) {
+            if (m.reachable + 1e-3 < r.travel) { m.materials[0].color.set('#ef544a'); m.materials[0].emissive.set('#5a0d08'); }
+            setPhase('release');
+          }
+        } else if (m.phase === 'release') {
+          const hands = removalHands(r, m.reachable, operatorRight);
+          actor.setHandTargets(hands.left, hands.right, 1 - THREE.MathUtils.smoothstep(m.clock, 0, .5));
+          if (m.clock >= .5) { actor.setHandTargets(null, null, 0); setPhase('shown'); }
+        }
+      } else if (m.plan.kind === 'chain') {
+        // Volant à chaîne : main sur main sur le brin, le volant suit la longueur tirée.
+        const pose = chainPose(m.plan, m.phase === 'reach' ? 0 : m.phase === 'turn' ? m.clock : 99, m.closing);
+        if (m.phase !== 'reach') m.spinner.rotation.z = pose.organ;
+        const weight = m.phase === 'reach' ? THREE.MathUtils.smoothstep(m.clock, 0, .6) : m.phase === 'release' ? 1 - THREE.MathUtils.smoothstep(m.clock, 0, .5) : 1;
+        if (m.phase === 'reach' || m.phase === 'turn' || m.phase === 'release') actor.setHandTargets(pose.left, pose.right, weight);
+        if (m.phase === 'reach' && m.clock >= .6) setPhase('turn');
+        else if (m.phase === 'turn' && pose.done) {
+          maneuverCommitRef.current?.(m.elementKey, m.closing);
+          m.materials[0].color.set(m.closing ? '#ef544a' : '#20d08b');
+          m.materials[0].emissive.set(m.closing ? '#5a0d08' : '#06402b');
+          setPhase('release');
+        } else if (m.phase === 'release' && m.clock >= .5) { actor.setHandTargets(null, null, 0); setPhase('shown'); }
+      } else if (m.phase === 'reach') {
+        const hands = valveHandTargets(m.plan, startSpin, operatorRight);
+        actor.setHandTargets(hands.left, hands.right, THREE.MathUtils.smoothstep(m.clock, 0, .6));
+        if (m.clock >= .6) setPhase('turn');
+      } else if (m.phase === 'turn') {
+        const pose = turnPose(m.plan.kind, m.clock, m.closing, m.plan.closingClockwise);
+        m.spinner.rotation.z = pose.organ;
+        const hands = valveHandTargets(m.plan, pose.hands, operatorRight);
+        actor.setHandTargets(hands.left, hands.right, 1);
+        if (pose.done) {
+          maneuverCommitRef.current?.(m.elementKey, m.closing);
+          m.materials[0].color.set(m.closing ? '#ef544a' : '#20d08b');
+          m.materials[0].emissive.set(m.closing ? '#5a0d08' : '#06402b');
+          setPhase('release');
+        }
+      } else if (m.phase === 'release') {
+        const pose = turnPose(m.plan.kind, 99, m.closing, m.plan.closingClockwise);
+        const hands = valveHandTargets(m.plan, pose.hands, operatorRight);
+        actor.setHandTargets(hands.left, hands.right, 1 - THREE.MathUtils.smoothstep(m.clock, 0, .5));
+        if (m.clock >= .5) { actor.setHandTargets(null, null, 0); setPhase('shown'); }
+      }
+      // Dos : penché vers un organe bas ou éloigné, légèrement cambré vers un organe haut.
+      // La tête suit l'organe dès l'approche.
+      let lean = 0;
+      // Volant à chaîne : le regard et la posture suivent la chaîne tenue, pas le volant.
+      const focus = m.plan.kind === 'chain' && !m.removal ? chainPose(m.plan, 0, m.closing).focus : m.plan.center;
+      if (m.phase === 'reach' || m.phase === 'turn' || m.phase === 'release') {
+        const organHeight = focus.y - m.at.y;
+        const reachDistance = Math.hypot(m.plan.center.x - m.at.x, m.plan.center.z - m.at.z);
+        if (m.verdict.crouch) lean = .3;
+        else if (organHeight < 3.3) lean = THREE.MathUtils.clamp((3.3 - organHeight) / 1.6, 0, 1) * .8;
+        else if (organHeight > 5.8) lean = -.18;
+        lean += THREE.MathUtils.clamp((reachDistance - 1.9) * .35, 0, .3);
+      }
+      actor.setPosture(lean, focus);
+      // L'acteur reste en place après le geste, jusqu'à la fermeture du panneau.
+      actor.pose(m.at, m.yaw, m.crouch, stride);
+    };
     viewActionsRef.current = {
       traceSelectedFlow: () => { flowPulseRequestRef.current++; },
       stopFollowing,
@@ -1015,6 +1424,9 @@ export function MepViewer() {
       applyAppearance,
       updateMepState,
       applyFlowPresentation,
+      startValveManeuver,
+      startRemovalManeuver: elementKey => startValveManeuver(elementKey, false, true),
+      cancelValveManeuver: () => cancelValveManeuver(),
     };
     const addDemo = () => {
       const materials = ['#28a979', '#3f7fbe'].map((color) => new THREE.MeshPhongMaterial({ color, shininess: 18, specular: new THREE.Color(.1, .1, .1) }));
@@ -1659,6 +2071,7 @@ export function MepViewer() {
       if (!event.isTrusted) return;
       if (['Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyQ', 'KeyF'].includes(event.code)) stopFollowing();
       if (!sceneReady) return;
+      if (event.code === 'Escape' && maneuver) { cancelValveManeuver(); event.preventDefault(); return; }
       if (event.code === 'Escape' && measurePickRef.current.picking) { cancelMeasure(); event.preventDefault(); return; }
       if (event.code === 'Escape' && pickingDimensionRef.current) { setPickingDimension(false); pickingDimensionRef.current = false; event.preventDefault(); return; }
       if (event.code === 'Escape' && pickingSectionRef.current) { setPickingSection(false); event.preventDefault(); return; }
@@ -2244,6 +2657,7 @@ export function MepViewer() {
       }
       applyFlowFocus(flowGroup.visible);
       buildingVisibility?.sync();
+      advanceValveManeuver(delta);
       if (sceneReady && thirdPersonRef.current && navigationModeRef.current === 'maquette' && !followRoute.length) {
         viewCamera = visitor.update(camera, playerFootY, pickables, grounded && !webFlightMode);
       } else { visitor.body.visible = false; viewCamera = camera; }
@@ -2316,7 +2730,7 @@ export function MepViewer() {
     };
     renderer.setAnimationLoop(animate);
     return () => {
-      disposed = true; renderer.setAnimationLoop(null); vrVisit.dispose(); visitor.dispose();
+      disposed = true; renderer.setAnimationLoop(null); cancelValveManeuver(false); vrVisit.dispose(); visitor.dispose(); actor.dispose();
       if (vrVisitRef.current === vrVisit) vrVisitRef.current = null;
       preparation?.dispose();
       stream?.dispose(); streamRef.current = null; updateCutoutsRef.current = null; window.clearTimeout(geometryTimer);
@@ -2390,6 +2804,23 @@ export function MepViewer() {
     if (!selectedValve || !selectedMepElement) return;
     await runScenarioEdit(selectedMepElement, 'valve', !selectedValve.isClosed);
   }, [runScenarioEdit, selectedMepElement, selectedValve]);
+  // Fin du geste : enregistré pour un éditeur, simulé localement sinon.
+  const maneuverSimulated = !(scenario && resolved?.role === 'editor');
+  useEffect(() => {
+    maneuverCommitRef.current = (elementKey, closed) => {
+      const element = graph?.elements.find(item => item.key === elementKey);
+      if (!element) return;
+      if (!maneuverSimulated) void runScenarioEdit(element, 'valve', closed);
+      else setLocalValves(current => ({ ...current, [element.persistentId || element.key]: closed }));
+    };
+  }, [graph, maneuverSimulated, runScenarioEdit]);
+  const startValveManeuver = useCallback(() => {
+    if (!selectedValve || !selectedMepElement) return;
+    viewActionsRef.current?.startValveManeuver(selectedMepElement.key, !selectedValve.isClosed);
+  }, [selectedMepElement, selectedValve]);
+  const startRemovalManeuver = useCallback(() => {
+    if (selectedMepElement) viewActionsRef.current?.startRemovalManeuver(selectedMepElement.key);
+  }, [selectedMepElement]);
 
   useEffect(() => {
     const context = (document as Document & { modelContext?: { registerTool: (tool: unknown, options?: { signal?: AbortSignal }) => void | Promise<void> } }).modelContext;
@@ -2402,6 +2833,10 @@ export function MepViewer() {
 
   const details: WebProperty = selectedProperty || { index: -1, key: 'demo', elementId: 485211, name: 'Vanne papillon DN 100', category: 'Accessoires de canalisation', typeName: 'Vanne papillon', levelName: 'SS1 · Technique', documentTitle: '', properties: { Système: 'Eau glacée — Aller', Diamètre: '100 mm', Débit: demoValveClosed ? '0,00 m³/h' : '4,82 m³/h', Fabricant: 'Socla' } };
   const isClosed = selectedValve?.isClosed ?? demoValveClosed; const isEditor = resolved?.role === 'editor';
+  const selectedSheet = readMaintenanceSheet(selectedProperty?.maintenance);
+  // Le servomoteur se dépose depuis la vanne qui le porte : la fiche suffit, même sur une vanne.
+  const removalPart = !selectedMepElement ? null : selectedSheet?.gesture === 'actuator' && selectedSheet.removal ? 'servomoteur'
+    : selectedSheet?.gesture === 'filter' || (!selectedValve && looksLikeFilter(selectedProperty?.name, selectedProperty?.typeName)) ? 'cartouche' : null;
   const holdInput = (code: string, active: boolean) => viewActionsRef.current?.setInput(code, active);
   const cycleOpacity = () => setModelOpacity((current) => current > .9 ? .55 : current > .3 ? .16 : 1);
   const activeSources = graph?.sources.filter((source) => source.isActive) || [];
@@ -2562,7 +2997,14 @@ export function MepViewer() {
     </div><div className="view-toolbar" aria-label="Outils de la maquette"><VrEntry active={vrActive} disabled={opening || !!draftMarkup || !!relocating || saving} enter={async () => { await vrVisitRef.current?.enter(); }} exit={async () => { await vrVisitRef.current?.exit(); }}/><Button size="sm" variant="secondary" onClick={() => viewActionsRef.current?.isometric()}><Box/> Isométrique</Button><Button size="sm" variant="secondary" aria-expanded={sectionOpen} onClick={() => { setLotsOpen(false); setMarkupListOpen(false); setMeasureOpen(false); cancelMeasure(); setPickingDimension(false); setSectionOpen(value => !value); if (!sectionOpen && section.length === 0) setPickingSection(true); else setPickingSection(false); }}><Scissors/> Coupe{section.length ? ' · ' + section.length : ''}</Button><Button size="sm" variant="secondary" disabled={!!draftMarkup} aria-expanded={measureOpen} onClick={() => { if (!measureOpen) openMeasure(); else { setMeasureOpen(false); cancelMeasure(); } }}><ArrowLeftRight/> Mesurer</Button><Button size="sm" variant="secondary" onClick={() => { setMarkupListOpen(v => !v); setLotsOpen(false); setSectionOpen(false); setPickingSection(false); setMeasureOpen(false); cancelMeasure(); }}><MessageSquare/> Annotation et Résa ({allMarkups.length}){reviewCount > 0 ? ` · ⚠ ${reviewCount} à vérifier` : ''}</Button></div><div className={`viewer-left-column${navigationMode === 'maquette' ? ' with-mini-map' : ''}`}>{navigationMode === 'maquette' && <div className="viewer-mini-map-tools">
       {!miniMapVisible && <button className="viewer-map-show" aria-controls="viewer-mini-map" onClick={() => setMiniMapVisible(true)} title={inputDevice === 'gamepad' ? 'Afficher la mini-carte (croix ↑)' : 'Afficher la mini-carte (M)'}>Mini-carte <kbd>{inputDevice === 'gamepad' ? '↑' : 'M'}</kbd></button>}
       <div id="viewer-mini-map" className="viewer-mini-map" hidden={!miniMapVisible}><header><strong title={roomLocation ? `${roomLocation.room.levelName} · ${roomLocation.room.number}` : undefined}>{roomLocation?.room.name || 'Plan local'}</strong><button onClick={() => setMiniMapVisible(false)} aria-label="Fermer la mini-carte" title={inputDevice === 'gamepad' ? 'Fermer la mini-carte (croix ↑)' : 'Fermer la mini-carte (M)'}>×</button></header><canvas ref={miniMapRef} width={280} height={280} aria-label="Plan local de 30 mètres, position et direction de la caméra"/></div>
-      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div><div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de visite"><button aria-label="Vue à la troisième personne" aria-pressed={thirdPerson} className={thirdPerson ? 'active' : ''} title="Suivre le personnage à la troisième personne" onClick={() => { thirdPersonRef.current = !thirdPersonRef.current; setThirdPerson(thirdPersonRef.current); mountRef.current?.querySelector('canvas')?.focus({ preventScroll: true }); }}><PersonStanding/><span>Personnage</span></button><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}><Scissors size={16} aria-hidden="true"/>Faire une coupe</button><button disabled={!!draftMarkup} onClick={openMeasure}><ArrowLeftRight size={16} aria-hidden="true"/>Mesurer</button><button onClick={hideContext}><EyeOff size={16} aria-hidden="true"/>Masquer l’objet</button><button onClick={() => isolateContext()}><Scan size={16} aria-hidden="true"/>Isoler l’objet</button>{contextMepElement?.systemKey && <button onClick={() => isolateContext(contextMepElement.systemKey)}><Network size={16} aria-hidden="true"/>Isoler le réseau</button>}{isEditor && <><button onClick={() => beginMarkup('note')}><MessageSquare size={16} aria-hidden="true"/>Annoter ici</button><button onClick={() => beginMarkup('reservation')}><SquareDashed size={16} aria-hidden="true"/>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}><CircleGauge size={16} aria-hidden="true"/>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}><LogIn size={16} aria-hidden="true"/>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}><LogOut size={16} aria-hidden="true"/>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}><Trash2 size={16} aria-hidden="true"/>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => { viewActionsRef.current?.teleport(contextMenu); setContextMenu(null); }}><MapPin size={16} aria-hidden="true"/>Téléporter ici</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
+      </div>}<div className="appearance-toolbar" aria-label="Réglages de rendu"><button className={realisticLighting ? 'active' : ''} onClick={() => setRealisticLighting((value) => !value)} title="Basculer entre le mode ombré du plugin et les couleurs uniformes"><SunMedium/><span>{realisticLighting ? 'Ombré' : 'Uniforme'}</span></button><button className={highContrast ? 'active' : ''} onClick={() => setHighContrast((value) => !value)} title="Renforcer les contours et le contraste"><Contrast/><span>Contraste</span></button><button className={modelOpacity < 1 ? 'active' : ''} onClick={cycleOpacity} title="Faire varier la transparence de la maquette"><Layers3/><span>{Math.round(modelOpacity * 100)} %</span></button></div></div>{maneuverUi && <div className={`maneuver-banner ${maneuverUi.verdict.level}`} aria-live="polite" aria-label="Manœuvre de vanne">
+      <header><div><small>{maneuverUi.removal ? `${maneuverUi.removal.assumed ? 'DÉPOSE ILLUSTRATIVE' : `DÉPOSE ${sheetOrigin(maneuverUi.sheet).toUpperCase()}`} · ${maneuverUi.removal.part === 'servomoteur' ? 'SERVOMOTEUR' : 'CARTOUCHE DE FILTRE'}` : `${maneuverUi.sheet ? sheetOrigin(maneuverUi.sheet).toUpperCase() : 'MANŒUVRE ILLUSTRATIVE'} · ${maneuverUi.sheet ? GESTURE_LABELS[maneuverUi.sheet.gesture].toUpperCase() : maneuverUi.kind === 'lever' ? 'LEVIER QUART DE TOUR' : 'VOLANT'}`}</small><strong>{maneuverUi.name}</strong></div><button onClick={() => viewActionsRef.current?.cancelValveManeuver()}>{maneuverUi.phase === 'shown' || maneuverUi.phase === 'bloque' ? 'Fermer' : 'Arrêter'}</button></header>
+      <p className="maneuver-phase">{maneuverUi.removal ? ({ walk: 'Le personnage se rend au poste de dépose…', reach: `Prise ${maneuverUi.removal.part === 'servomoteur' ? 'du servomoteur' : 'de la cartouche'}…`, turn: 'Retrait en cours…', release: 'Relâchement…', shown: maneuverUi.removal.blocked ? 'Retrait incomplet : la pièce bute sur un obstacle.' : 'Pièce sortie : espace de dépose suffisant.', bloque: 'Dépose impossible.' } as Record<ManeuverPhase, string>)[maneuverUi.phase] : ({ walk: 'Le personnage se rend au poste de manœuvre…', reach: 'Prise de l’organe…', turn: maneuverUi.closing ? 'Fermeture en cours…' : 'Ouverture en cours…', release: 'Relâchement…', shown: maneuverUi.closing ? 'Vanne fermée : le flux en aval est recalculé.' : 'Vanne ouverte : le flux en aval est recalculé.', bloque: 'Manœuvre impossible.' } as Record<ManeuverPhase, string>)[maneuverUi.phase]}</p>
+      <strong className="maneuver-verdict">{maneuverUi.verdict.level === 'ok' ? 'Accessibilité : correcte' : maneuverUi.verdict.level === 'attention' ? 'Accessibilité : à vérifier' : 'Accessibilité : bloquée'}</strong>
+      <ul>{maneuverUi.verdict.messages.map(message => <li key={message}>{message}</li>)}</ul>
+      <small>{maneuverUi.removal ? (maneuverUi.removal.assumed ? 'Pièce et course supposées (panier retiré vers le bas sous un réseau horizontal), à confirmer par la fiche maintenance · rayons de contrôle sur la face de sortie, sans marge' : `Pièce et course ${sheetOrigin(maneuverUi.sheet)} (${SOURCE_LABELS[maneuverUi.sheet?.source || 'assumed'].toLowerCase()}) · rayons de contrôle sur la face de sortie, sans marge`) : maneuverUi.sheet ? `Organe placé ${sheetOrigin(maneuverUi.sheet)} (${SOURCE_LABELS[maneuverUi.sheet.source].toLowerCase()}) · ${closingLabel(maneuverUi.sheet)}${maneuverUi.kind !== 'lever' && maneuverUi.sheet.turns ? ', animation raccourcie' : ''}` : 'Geste illustratif'}{maneuverUi.stemAssumed ? ' · tige supposée verticale sur réseau horizontal, à confirmer par la fiche maintenance' : ''}{maneuverSimulated && !maneuverUi.removal ? ' · lecture seule : état simulé sur ce poste, non enregistré' : ''}. Échap : arrêter.</small>
+      {maneuverSimulated && Object.keys(localValves).length > 0 && (maneuverUi.phase === 'shown' || maneuverUi.phase === 'bloque') && <button className="maneuver-reset" onClick={() => setLocalValves({})}>Annuler les manœuvres simulées</button>}
+    </div>}<div className="navigation-switch" aria-label="Mode de navigation"><button aria-label="Navigation web" title="Navigation web" className={navigationMode === 'orbit' ? 'active' : ''} onClick={() => changeNavigationMode('orbit')}><Hand size={15}/><span>Navigation web</span></button><button aria-label="Maquette 3D" title="Maquette 3D" className={navigationMode === 'maquette' ? 'active' : ''} onClick={() => changeNavigationMode('maquette')}><Footprints size={15}/><span>Maquette 3D</span></button></div>{navigationMode === 'maquette' && <div className="flight-controls" aria-label="Commandes de visite"><button aria-label="Vue à la troisième personne" aria-pressed={thirdPerson} className={thirdPerson ? 'active' : ''} title="Suivre le personnage à la troisième personne" onClick={() => { thirdPersonRef.current = !thirdPersonRef.current; setThirdPerson(thirdPersonRef.current); mountRef.current?.querySelector('canvas')?.focus({ preventScroll: true }); }}><PersonStanding/><span>Personnage</span></button><button className={flightMode ? 'active' : ''} onClick={() => viewActionsRef.current?.toggleFlight()} title={flightMode ? 'Revenir au mode marche' : 'Activer le vol libre'}><Plane/><span>{flightMode ? 'Quitter le vol' : 'Vol libre'}</span></button>{flightMode && <><button data-gamepad-vertical="1" aria-label="Monter" title="Monter" onPointerDown={() => holdInput('Space', true)} onPointerUp={() => holdInput('Space', false)} onPointerCancel={() => holdInput('Space', false)} onPointerLeave={() => holdInput('Space', false)}><ArrowUp/><span>Monter</span></button><button data-gamepad-vertical="-1" aria-label="Descendre" title="Descendre" onPointerDown={() => holdInput('ShiftLeft', true)} onPointerUp={() => holdInput('ShiftLeft', false)} onPointerCancel={() => holdInput('ShiftLeft', false)} onPointerLeave={() => holdInput('ShiftLeft', false)}><ArrowDown/><span>Descendre</span></button></>}<button onClick={() => viewActionsRef.current?.enterSpectator()} title="Revenir au point de départ"><RotateCcw/><span>Réapparaître</span></button></div>}{contextMenu && contextProperty && <div className="element-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu"><header><span>{contextProperty.name}</span><small>#{contextProperty.elementId}</small></header><button disabled={section.length >= maximumSections} onClick={sectionFromContext}><Scissors size={16} aria-hidden="true"/>Faire une coupe</button><button disabled={!!draftMarkup} onClick={openMeasure}><ArrowLeftRight size={16} aria-hidden="true"/>Mesurer</button><button onClick={hideContext}><EyeOff size={16} aria-hidden="true"/>Masquer l’objet</button><button onClick={() => isolateContext()}><Scan size={16} aria-hidden="true"/>Isoler l’objet</button>{contextMepElement?.systemKey && <button onClick={() => isolateContext(contextMepElement.systemKey)}><Network size={16} aria-hidden="true"/>Isoler le réseau</button>}{isEditor && <><button onClick={() => beginMarkup('note')}><MessageSquare size={16} aria-hidden="true"/>Annoter ici</button><button onClick={() => beginMarkup('reservation')}><SquareDashed size={16} aria-hidden="true"/>Créer une réservation ici</button>{contextMepElement && <>{contextValve && <button disabled={saving} onClick={() => void runScenarioEdit(contextMepElement, 'valve', !contextValve.isClosed)}><CircleGauge size={16} aria-hidden="true"/>{contextValve.isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>}<button disabled={saving} className={contextSourceKind === 'inlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'inlet')}><LogIn size={16} aria-hidden="true"/>{contextSourceKind === 'inlet' ? '✓ Départ du réseau' : 'Définir comme départ'}</button><button disabled={saving} className={contextSourceKind === 'outlet' ? 'active' : ''} onClick={() => void runScenarioEdit(contextMepElement, 'source', 'outlet')}><LogOut size={16} aria-hidden="true"/>{contextSourceKind === 'outlet' ? '✓ Retour du réseau' : 'Définir comme retour'}</button>{contextSourceKind && <button disabled={saving} className="danger" onClick={() => void runScenarioEdit(contextMepElement, 'source', 'none')}><Trash2 size={16} aria-hidden="true"/>Retirer {contextSourceKind === 'inlet' ? 'le départ' : 'le retour'}</button>}</>}</>}<button onClick={() => { viewActionsRef.current?.teleport(contextMenu); setContextMenu(null); }}><MapPin size={16} aria-hidden="true"/>Téléporter ici</button></div>}<div ref={markupLabelsRef} className="markup-labels">{visibleMarkups.map(mark => <button key={mark.id} data-markup={mark.id} className={`markup-label ${mark.kind}`} style={{ borderColor: lotDetails(reservationLot(mark), lotSettings).color, color: lotDetails(reservationLot(mark), lotSettings).color, background: "white" }} onClick={() => { setActiveMarkup(mark.id); setMarkupError(null); }} title={mark.text || 'Réservation'}>{mark.kind === 'note' ? 'A.' : 'R.'} <span>{mark.kind === 'note' ? mark.text : `${lotDetails(reservationLot(mark), lotSettings).name} · ${reservationLabel(mark)}`}</span></button>)}{dimensionMarks.flatMap(mark => (mark.dimensions || []).map(dimension => <span key={mark.id + dimension.id} data-markup={mark.id} data-dimension={dimension.id} className="markup-label dimension-label">{dimensionDistance(mark, dimension).toFixed(1)} cm</span>))}</div>{activeMark && <div className="markup-card"><strong>{activeMark.kind === 'note' ? 'Annotation' : 'Réservation'}</strong><small>{activeMark.elementName}</small>{activeMark.needsReview && <p aria-live="polite">{activeMark.reviewCandidate ? 'Position proposée sur le support retrouvé. Vérifiez la position et les cotations, puis confirmez. Les autres réservations sont temporairement masquées.' : 'Ancienne position affichée. Le support n’a pas été retrouvé avec certitude : choisissez une nouvelle face. Les autres réservations sont temporairement masquées.'}</p>}<p>{activeMark.text}</p>{activeMark.kind === 'reservation' && <p>{lotDetails(reservationLot(activeMark), lotSettings).name} · {reservationLabel(activeMark)} · Profondeur {activeMark.depthCm} cm</p>}{activeMark.dimensions?.map(dimension => <p key={dimension.id}>{dimension.elementName} · Axe : {dimensionDistance(activeMark, dimension).toFixed(1)} cm</p>)}{markupError && <p role="alert">{markupError}</p>}{isEditor && <>{activeMark.needsReview && activeMark.reviewCandidate && <Button size="sm" disabled={saving} onClick={() => void persistMarkup(activeMark)}>Confirmer cette position et les cotations</Button>}{activeMark.kind === 'note' && !activeMark.needsReview && <Button size="sm" variant="outline" disabled={exporting || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf([activeMark])}>Exporter BCF</Button>}<Button size="sm" onClick={() => { setEditMode("translate"); if (activeMark.needsReview) setRelocating(activeMark); else setDraftMarkup({ ...activeMark }); setActiveMarkup(null); }}>Modifier / déplacer</Button>{activeMark.kind === 'note' && <Button size="sm" onClick={() => { setRelocating(activeMark); setActiveMarkup(null); }}>Replacer sur une face</Button>}<Button size="sm" variant="outline" disabled={saving} onClick={() => void persistMarkup(activeMark, true)}>Supprimer</Button></>}<Button size="sm" variant="ghost" onClick={() => setActiveMarkup(null)}>Fermer</Button></div>}{relocating && <div className="relocation-hint">{inputDevice === 'gamepad' ? `Visez la nouvelle face et appuyez sur ${navigationMode === 'maquette' ? 'RT' : 'A'}` : 'Cliquez sur la nouvelle face'} pour replacer « {relocating.text || relocating.elementName} ». {inputDevice === 'gamepad' ? navigationMode === 'maquette' ? 'RS clic' : 'B' : 'Échap'} pour annuler.</div>}
     {markupListOpen && <aside className="markup-list" aria-label="Annotations et réservations"><strong>Annotations et réservations</strong><h2 className="export-heading">Exporter les réservations</h2>{viewerPackage && !viewerPackage.manifest.sharedCoordinates && <p role="status">Pour exporter un IFC en coordonnées partagées, republiez cette maquette depuis Revit avec le plugin corrigé.</p>}<label className="export-lot">Lots à exporter<select value={exportLot} onChange={event => setExportLot(event.target.value)}><option value="">Tous les lots</option>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(true)}>{exporting ? 'Export en cours…' : 'Exporter IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'reservation' && !m.needsReview && (!exportLot || reservationLot(m) === exportLot))} onClick={() => exportReservations(false)}>Exporter vers Revit</Button></div><p>IFC : coordonnées partagées du site actif Revit. Export vers Revit : repère interne. Les points à vérifier sont exclus. Le choix des lots à exporter est indépendant des lots masqués.</p><h2 className="export-heading">Exporter les annotations</h2><div className="markup-actions"><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview)} onClick={() => exportReservations(true, true)}>{exporting ? 'Export en cours…' : 'Exporter annotations IFC'}</Button><Button size="sm" variant="outline" disabled={exporting || !allMarkups.some(m => m.kind === 'note' && !m.needsReview) || !!(viewerPackage?.manifest.tiles && loadedZones < viewerPackage.manifest.tiles.length)} onClick={() => void exportBcf()}>{exporting ? 'Export en cours…' : 'Exporter annotations BCF'}</Button></div><p>Les annotations confirmées sont exportées en coordonnées partagées, avec leur texte et leur élément associé. Cet export est indépendant du filtre par lot des réservations.</p><Button size="sm" variant="ghost" onClick={() => setMarkupListOpen(false)}>Fermer</Button>{!allMarkups.length && <p>Aucune annotation enregistrée.</p>}{listedMarkups.map(mark => <button className="markup-list-item" style={{ color: lotDetails(reservationLot(mark), lotSettings).color, borderLeftColor: lotDetails(reservationLot(mark), lotSettings).color }} key={mark.id} onClick={() => { setActiveMarkup(mark.id); setMarkupListOpen(false); if (mark.needsReview) viewActionsRef.current?.frameMarkup(mark); }}><b>{(mark.kind === 'note' ? 'A.' : 'R.') + ' ' + lotDetails(reservationLot(mark), lotSettings).name} · {mark.elementName}</b><span>{mark.needsReview ? `⚠ À vérifier · ${mark.text || reservationLabel(mark)}` : mark.text || reservationLabel(mark)}</span></button>)}</aside>}
     <div className="viewer-context-bar" aria-label="Contexte de la maquette">{isolated && <button className="isolation-reset" title={isolated.label} onClick={clearIsolation}><Eye size={16} aria-hidden="true"/> Tout réafficher</button>}{roomLocation && <span className="room-location" title={roomLocation.approximate ? 'Repérage par emprise et niveau, au-dessus de la hauteur déclarée Revit' : 'Pièce ou espace MEP exporté depuis Revit'}>{roomLocation.room.name}<small>{roomLocation.room.levelName}{roomLocation.approximate ? ' · ≈' : ''}</small></span>}<details className="context-lot"><summary aria-label="Choisir le lot actif"><i className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><span>{lots.find(lot => lot.id === currentLot)?.name || currentLot}</span><ChevronRight size={13}/></summary><div className="reservation-lot-toolbar"><label>Lot actif <select aria-label="Lot actif" value={currentLot} onChange={event => { setCurrentLot(event.target.value); setActiveMarkup(null); }}>{lots.map(lot => <option key={lot.id} value={lot.id}>{lot.name}</option>)}</select></label><span className="lot-swatch" style={{ background: lotDetails(currentLot, lotSettings).color }}/><label><input type="checkbox" checked={onlyCurrentLot} onChange={event => { setOnlyCurrentLot(event.target.checked); setActiveMarkup(null); }}/> Masquer les autres lots</label><button aria-expanded={lotsOpen} onClick={() => lotsOpen ? setLotsOpen(false) : openLots()}>Lots</button></div></details><details className="navigation-help"><summary aria-label="Aide de navigation">?</summary><div className={`view-hint${inputDevice === 'gamepad' ? ' gamepad-hint' : ''}`}>{inputDevice === 'gamepad' ? <>
       {gamepadMenu ? <><kbd>↑ ↓</kbd> Parcourir les champs · <kbd>← →</kbd> Régler · <kbd>LB</kbd> ×10 · <kbd className="xbox-a">A</kbd> Ouvrir / valider · <kbd>View ⧉</kbd> Tous les panneaux · <kbd className="xbox-b">B</kbd> Retour</> : draftMarkup && !pickingDimension ? <>
@@ -2607,7 +3049,15 @@ export function MepViewer() {
             <strong>Réseau MEP : {selectedMepElement.systemName || 'Non affecté'}{selectedMepElement.classification ? `  •  ${selectedMepElement.classification}` : ''}</strong>
             <p>État : {calculating ? 'Recalcul en cours' : connectionLabel(selectedMepElement)}{selectedPath ? <><br/>Sens : {canAnimate(selectedPath) ? selectedPath.flowForward ? 'début → fin (supposé)' : 'fin → début (supposé)' : 'non établi — flèches arrêtées'}</> : null}</p>
             {(directionExplanation || selectedPath?.directionReason) && <details className="network-understanding"><summary>Comprendre et suivre le réseau <ChevronRight/></summary><div className="direction-card"><b>Pourquoi ce sens ?</b><strong>{reliabilityLabel(directionExplanation?.reliability)}</strong><p>{selectedPath?.directionReason || directionExplanation?.rule || 'Sens déterminé à partir des connecteurs et des sources du réseau.'}</p>{directionExplanation?.primarySourceName && <p>Source principale : {directionExplanation.primarySourceName}</p>}{directionExplanation?.upstreamElementNames?.length ? <p>Amont : {directionExplanation.upstreamElementNames.slice(0, 7).join(' → ')}</p> : null}</div></details>}
-            {selectedValve && <div className={`state-card ${isClosed ? 'closed' : ''}`}><span>Vanne {isClosed ? 'fermée' : 'ouverte'} · confiance {confidenceLabel(selectedValve.confidence)}</span><strong>{isClosed ? 'Fermée' : 'Ouverte'}</strong><p>Amont : {flowStateLabel(selectedValve.upstreamState)} · Aval : {flowStateLabel(selectedValve.downstreamState)}{selectedValve.detectionReason ? <><br/>Détection : {selectedValve.detectionReason}</> : null}</p><button disabled={saving || (!!viewerPackage && !isEditor)} onClick={viewerPackage ? toggleValve : () => setDemoValveClosed((value) => !value)}>{saving ? 'Synchronisation…' : !isEditor && viewerPackage ? 'Verrouillée en lecture seule' : isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button></div>}
+            {selectedValve && <div className={`state-card ${isClosed ? 'closed' : ''}`}><span>Vanne {isClosed ? 'fermée' : 'ouverte'} · confiance {confidenceLabel(selectedValve.confidence)}</span><strong>{isClosed ? 'Fermée' : 'Ouverte'}</strong><p>Amont : {flowStateLabel(selectedValve.upstreamState)} · Aval : {flowStateLabel(selectedValve.downstreamState)}{selectedValve.detectionReason ? <><br/>Détection : {selectedValve.detectionReason}</> : null}</p><button disabled={saving || (!!viewerPackage && !isEditor)} onClick={viewerPackage ? toggleValve : () => setDemoValveClosed((value) => !value)}>{saving ? 'Synchronisation…' : !isEditor && viewerPackage ? 'Verrouillée en lecture seule' : isClosed ? 'Ouvrir la vanne' : 'Fermer la vanne'}</button>{viewerPackage && <button className="maneuver-start" disabled={saving || (!!maneuverUi && !['shown', 'bloque'].includes(maneuverUi.phase))} onClick={startValveManeuver} title="Le personnage se rend à la vanne et mime le geste. Geste illustratif.">{isClosed ? 'Ouvrir avec le personnage' : 'Fermer avec le personnage'}</button>}</div>}
+            {viewerPackage && removalPart && <div className="state-card removal-card"><span>Dépose · {removalFromSheet(selectedSheet) ? sheetOrigin(selectedSheet) : 'pièce supposée'}</span><strong>{removalPart === 'servomoteur' ? 'Servomoteur' : 'Cartouche'}</strong><button className="maneuver-start" disabled={!!maneuverUi && !['shown', 'bloque'].includes(maneuverUi.phase)} onClick={startRemovalManeuver} title="Le personnage sort la pièce et l’espace de retrait est contrôlé. Geste illustratif.">{removalPart === 'servomoteur' ? 'Déposer le servomoteur avec le personnage' : 'Déposer la cartouche avec le personnage'}</button></div>}
+            {selectedSheet && <div className="maintenance-sheet-card" aria-label="Fiche maintenance"><span>{sheetDetected(selectedSheet) ? 'Détection automatique' : 'Fiche maintenance'}</span><strong>{GESTURE_LABELS[selectedSheet.gesture]}</strong><dl>
+              {closingLabel(selectedSheet) && <><dt>Fermeture</dt><dd>{closingLabel(selectedSheet)}</dd></>}
+              {selectedSheet.interval && <><dt>Périodicité</dt><dd>{selectedSheet.interval}</dd></>}
+              {removalLabel(selectedSheet) && <><dt>Retrait</dt><dd>{removalLabel(selectedSheet)}</dd></>}
+              {selectedSheet.notes && <><dt>Consignes</dt><dd>{selectedSheet.notes}</dd></>}
+              <dt>Cotes</dt><dd>{SOURCE_LABELS[selectedSheet.source]}</dd>
+            </dl><small>{sheetDetected(selectedSheet) ? 'Détecté par Revit à la publication, non vérifié : enregistrer une fiche dans Maintenance MEP pour le confirmer' : 'Saisie dans Revit (Maintenance MEP)'}{selectedSheet.updated ? ` · mise à jour le ${formatSheetDate(selectedSheet.updated)}` : ''}{selectedSheet.organ ? '' : ' · organe non situé'}</small></div>}
             <div className="quick-actions"><span>ACTIONS RAPIDES</span><button disabled={!selectedPath || !canAnimate(selectedPath)} onClick={() => viewActionsRef.current?.traceSelectedFlow()}>Suivre le flux</button><button disabled={!followingFlow && (!selectedPath || !canAnimate(selectedPath))} onClick={() => followingFlow ? viewActionsRef.current?.stopFollowing() : viewActionsRef.current?.followSelectedFlow()}>{followingFlow ? 'Arrêter la caméra' : 'Accompagner la vague'}</button><button onClick={() => viewActionsRef.current?.toggleLocalCut()}>{localCut ? 'Restaurer les coupes' : 'Coupe locale du réseau'}</button><button onClick={() => { setFlowsVisible(true); isolateSelectedSystem(); }}>{systemIsIsolated ? 'Afficher tous les systèmes' : 'Isoler ce système'}</button><button onClick={() => setFlowsVisible((value) => !value)}>{flowsVisible ? 'Masquer le flux' : 'Afficher le flux du réseau'}</button></div>
           </section>}
           {Object.keys(details.properties || {}).length > 0 && <details className="property-expander"><summary>Paramètres Revit <ChevronRight/></summary><dl>{Object.entries(details.properties).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl></details>}

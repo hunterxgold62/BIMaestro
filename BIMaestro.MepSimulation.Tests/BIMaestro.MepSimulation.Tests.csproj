@@ -48,6 +48,9 @@
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepCalculation.cs" />
     <Compile Include="WebExportTests.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepWebPackage.cs" />
+    <Compile Include="..\BIMaestro\commands\MEP Booster\MaintenanceSheet.cs">
+      <Link>MaintenanceSheet.cs</Link>
+    </Compile>
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepData.cs">
       <Link>GameMepData.cs</Link>
     </Compile>

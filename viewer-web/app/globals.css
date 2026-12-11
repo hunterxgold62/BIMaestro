@@ -288,3 +288,31 @@ button { font:inherit; }
 .model-stream-progress progress { display: block; width: 100%; height: 5px; accent-color: #69c8a0; }
 .viewport:has(.model-stream-progress) .flight-controls { top: 96px; }
 @container (max-width: 450px) { .viewport:has(.model-stream-progress) .flight-controls { top: 132px; } }
+/* Manœuvre illustrative de vanne par le personnage */
+.state-card .maneuver-start { margin-top:4px;color:#2b1b03;background:#f59e0b; }
+.state-card .maneuver-start:disabled { color:#d3c9aa;background:#5b5138; }
+.maintenance-sheet-card { margin-top:9px;padding:8px;border:1px solid #6b5a2c;border-radius:6px;background:#2a2414; }
+.maintenance-sheet-card>span { display:block;color:#d9b866;font-size:8px;font-weight:750;letter-spacing:.1em;text-transform:uppercase; }
+.maintenance-sheet-card>strong { display:block;margin-top:3px;color:#ffd27a;font-size:11px; }
+.maintenance-sheet-card dl { display:grid;grid-template-columns:auto 1fr;gap:3px 8px;margin:6px 0 0; }
+.maintenance-sheet-card dt { color:#a99c78;font-size:9px; }
+.maintenance-sheet-card dd { margin:0;color:#efe6cf;font-size:9px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere; }
+.maintenance-sheet-card>small { display:block;margin-top:6px;color:#a99c78;font-size:8px; }
+.inspection-card .removal-card { border-color:#6b5a2c;background:#2a2414; }
+.removal-card>span { color:#d9b866; }
+.removal-card strong { color:#ffd27a; }
+.maneuver-banner { position:absolute;right:12px;bottom:96px;z-index:5;width:min(320px,calc(100% - 72px));max-height:calc(100% - 210px);overflow:auto;padding:12px;border:1px solid #476151;border-left:4px solid #67d09f;border-radius:9px;background:#10211ef2;color:#e4eee9;box-shadow:0 5px 18px #0004; }
+.maneuver-banner.attention { border-left-color:#f59e0b; }
+.maneuver-banner.bloque { border-left-color:#ef544a; }
+.maneuver-banner header { display:flex;align-items:flex-start;justify-content:space-between;gap:10px; }
+.maneuver-banner header div { display:grid;gap:3px; }
+.maneuver-banner header small { color:#f5b84b;font-size:8px;font-weight:750;letter-spacing:.1em; }
+.maneuver-banner header strong { font-size:12px;line-height:1.3; }
+.maneuver-banner header button, .maneuver-reset { padding:6px 8px;border:1px solid #4d695c;border-radius:6px;background:transparent;color:#b4c4bc;font-size:10px;cursor:pointer;white-space:nowrap; }
+.maneuver-phase { margin:8px 0 6px;color:#cfe0d8;font-size:10px; }
+.maneuver-verdict { display:block;color:#67d09f;font-size:10px; }
+.maneuver-banner.attention .maneuver-verdict { color:#f5b84b; }
+.maneuver-banner.bloque .maneuver-verdict { color:#f18b7e; }
+.maneuver-banner ul { margin:5px 0 7px;padding-left:16px;color:#b4c4bc;font-size:9px;line-height:1.5; }
+.maneuver-banner > small { display:block;color:#82978d;font-size:8px;line-height:1.45; }
+.maneuver-reset { margin-top:8px; }

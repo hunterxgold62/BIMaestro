@@ -1,5 +1,12 @@
 # Bibliothèque communautaire Famille IA
 
+## Renouvellement Cloudflare du quota partagé
+
+- Worker de production `bimaestro-family-library`, déclencheur quotidien à 09:20 UTC. Jusqu'au 19, la cible est le 27 du mois en cours. À partir du 20, la cible est le 27 du mois suivant. Une échéance plus lointaine reste valable.
+- La variable secrète `QUOTA_ANALYTICS_TOKEN` contient un jeton propriétaire du compte, limité à `Account Analytics Read`. Le Worker lit les statistiques de R2, D1 et Workers et les compare aux marges de la politique. Il utilise sa liaison D1 existante pour une mise à jour conditionnelle de `verified_until`.
+- Les compteurs cumulatifs ne sont pas recalés et les limites restent à 100 Go pour le stockage partagé et 80 % pour les autres compteurs. Le contrôle échoue si les mesures sont absentes ou si la marge est insuffisante. Rechercher `quota_renewal_current`, `quota_renewal_renewed` et `quota_renewal_failed` dans les journaux du Worker.
+- Le déclencheur et le raccordement des statistiques se vérifient dans Cloudflare. Les tests SQLite couvrent la prolongation conditionnelle et la conservation des réservations, y compris si une écriture concurrente fait changer la marge disponible.
+
 ## Quota commun installé le 23 novembre 2026
 
 - Deux Workers déployés progressivement, sans mise en maintenance : maquettes `87b16697-f2a8-4587-90a6-65c6a1c36652`, bibliothèque `1dd12a44-e0ab-4025-95c5-94257b6c4198`. Leurs bindings CATALOG pointent sur la même base D1 ; QUOTA_ENABLED et LIBRARY_ENABLED sont confirmés à true après propagation.

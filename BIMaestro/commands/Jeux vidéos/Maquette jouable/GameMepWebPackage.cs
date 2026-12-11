@@ -315,7 +315,8 @@ namespace BIMaestro.VideoGames
                         levelName = element.LevelName,
                         documentTitle = element.DocumentTitle,
                         selectionTargetKey = element.SelectionTargetKey,
-                        properties = element.WebProperties
+                        properties = element.WebProperties,
+                        maintenance = element.Maintenance?.ToWeb()
                     }),
                 JsonSettings);
         }

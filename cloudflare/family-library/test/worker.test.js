@@ -61,7 +61,7 @@ test('80% permits exact boundary and rejects next unit for every metric',async()
 });
 test('tampered oversized, fractional or nonnumeric policy/state fails closed',async()=>{
  for(const statement of [
-  'UPDATE quota_policy SET r2_bytes_limit=100000000000',
+  'UPDATE quota_policy SET r2_bytes_limit=100000000001',
   'UPDATE quota_policy SET r2_bytes_limit=-1',
   "UPDATE quota_policy SET r2_bytes_limit='oops'",
   'UPDATE quota_state SET r2_bytes=1.5',
@@ -223,13 +223,27 @@ test('owner edits metadata and publishes a downloadable version history',async()
 
 
 
-test('paid storage allows the last byte at 200 GB and keeps reads and cleanup available', async t => {
+test('paid storage allows the last byte at 100 GB and keeps reads and cleanup available', async t => {
  const h = harness();
- h.sql.exec('UPDATE quota_policy SET r2_bytes_limit=200000000000; UPDATE quota_state SET r2_bytes=199999999999');
+ h.sql.exec('UPDATE quota_policy SET r2_bytes_limit=100000000000; UPDATE quota_state SET r2_bytes=99999999999');
  assert.equal(await reserve(h.db, { r2_bytes: 1 }), true);
  const warning = t.mock.method(console, 'warn', () => {});
  assert.equal(await reserve(h.db, { r2_bytes: 1 }), false);
- assert.equal(warning.mock.calls[0].arguments[0].event, 'r2_storage_ceiling_reached');
+ assert.equal(warning.mock.calls[0].arguments[0], 'r2_storage_ceiling_reached');
  assert.equal(await reserve(h.db, { r2_b: 1 }), true);
  assert.equal(await reserve(h.db, { r2_a: 1 }), true);
+});
+
+
+test('a family upload crossing 100 GB returns 429 and leaves R2 untouched', async t => {
+ const h = harness();
+ const requested = requestCost('upload', 512).r2_bytes;
+ const used = 100_000_000_000 - requested + 1;
+ h.sql.exec('UPDATE quota_policy SET r2_bytes_limit=100000000000');
+ h.sql.prepare('UPDATE quota_state SET r2_bytes=?').run(used);
+ const warning = t.mock.method(console, 'warn', () => {});
+ assert.equal((await worker.fetch(upload(), h.env)).status, 429);
+ assert.equal(h.calls.put, 0);
+ assert.equal(h.sql.prepare('SELECT r2_bytes FROM quota_state').get().r2_bytes, used);
+ assert.equal(warning.mock.calls[0].arguments[0], 'r2_storage_ceiling_reached');
 });

@@ -272,3 +272,25 @@ test('a repeated upload reuses its verified object without overwriting it', asyn
   env.MODELS.head = async () => ({ size: declared.bytes, customMetadata: { sha256: 'b'.repeat(64) } });
   assert.equal((await worker.fetch(upload(), env)).status, 409);
 });
+
+
+test('a model upload crossing 100 GB returns 429 and logs the cutoff before any R2 write', async t => {
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const declared = { ...asset, sha256: createHash('sha256').update(bytes).digest('hex') };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ publicationId: id, revision: 2, asset: declared, uploadUntil: '2099-01-01' }));
+  const warning = t.mock.method(console, 'warn', () => {});
+  const env = quotaEnv({ put: async () => assert.fail('Over-limit upload must not call R2') });
+  const requested = modelRequestCost('upload', { bytes: bytes.length }).r2_bytes;
+  const used = 100_000_000_000 - requested + 1;
+  env.sql.exec('UPDATE quota_policy SET r2_bytes_limit=100000000000');
+  env.sql.prepare('UPDATE quota_state SET r2_bytes=?').run(used);
+  const response = await worker.fetch(new Request('https://pilot/upload?publicationId=' + id + '&revision=2&name=index.zip', {
+    method: 'PUT', headers: { authorization: 'Bearer license' }, body: bytes,
+  }), env);
+  assert.equal(response.status, 429);
+  assert.equal(env.sql.prepare('SELECT r2_bytes FROM quota_state').get().r2_bytes, used);
+  assert.deepEqual(warning.mock.calls[0].arguments, [
+    'r2_storage_ceiling_reached', { usedBytes: used, requestedBytes: requested },
+  ]);
+});

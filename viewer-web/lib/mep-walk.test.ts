@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory } from './mep-walk';
+import { findLandingFootY, findRespawnFoot, findSupportFootY, isFloorCategory, isWalkableCategory } from './mep-walk';
 
 function floor(x: number, y: number, z: number) {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(8, 8));
@@ -50,4 +50,7 @@ it('respawns on a model object when the saved position has no support', () => {
 it('recognizes floors without treating equipment or walls as floors', () => {
   expect(['Sols', 'OST_Floors', 'IfcSlab'].every(isFloorCategory)).toBe(true);
   expect(['Murs', 'Tuyaux', 'Équipements', ''].some(isFloorCategory)).toBe(false);
+  // Poste de manœuvre : mêmes catégories que Revit, jamais un massif d'équipement.
+  expect(['Sols', 'Escalier', 'Paliers', 'Rampes', 'Solide topographique', 'Topographie', 'Floors', 'Stairs', 'Toposolid'].every(isWalkableCategory)).toBe(true);
+  expect(['Fondations', 'Structural Foundations', 'Equipement de génie climatique', 'Modèles génériques', 'Toits', ''].some(isWalkableCategory)).toBe(false);
 });

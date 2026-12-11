@@ -6,5 +6,6 @@
     <Compile Include="../../BIMaestro/commands/MEP Booster/MaintenanceAccessModels.cs" Link="MaintenanceAccessModels.cs" />
     <Compile Include="../../BIMaestro/commands/MEP Booster/MaintenanceCorrectionData.cs" Link="MaintenanceCorrectionData.cs" />
     <Compile Include="../../BIMaestro/commands/MEP Booster/MaintenanceCorrectionMemory.cs" Link="MaintenanceCorrectionMemory.cs" />
+    <Compile Include="../../BIMaestro/commands/MEP Booster/MaintenanceSheet.cs" Link="MaintenanceSheet.cs" />
   </ItemGroup>
 </Project>

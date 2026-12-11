@@ -4,6 +4,7 @@
     <Nullable>annotations</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishTrimmed>false</PublishTrimmed>
     <WasmBuildNative>false</WasmBuildNative>
     <OverrideHtmlAssetPlaceholders>false</OverrideHtmlAssetPlaceholders>
@@ -17,5 +18,6 @@
     <Compile Include="../BIMaestro/commands/Jeux vidéos/Maquette jouable/GameMepCalculation.cs" Link="Core/GameMepCalculation.cs" />
     <Compile Include="../BIMaestro/commands/Jeux vidéos/Maquette jouable/GameMepDirectionExplanation.cs" Link="Core/GameMepDirectionExplanation.cs" />
     <Compile Include="../BIMaestro/commands/Jeux vidéos/Maquette jouable/GameMepDiagnostics.cs" Link="Core/GameMepDiagnostics.cs" />
+    <EmbeddedResource Include="../BIMaestro/Localization/Strings.fr.json" LogicalName="Strings.fr.json" WithCulture="false" />
   </ItemGroup>
 </Project>

@@ -41,6 +41,8 @@ export type WebProperty = {
   documentTitle: string;
   selectionTargetKey?: string;
   properties: Record<string, string>;
+  /** Fiche maintenance publiée depuis Revit ; à lire avec readMaintenanceSheet. */
+  maintenance?: unknown;
 };
 
 export type MepPoint = { x: number; y: number; z: number } | { X: number; Y: number; Z: number } | [number, number, number] | string;

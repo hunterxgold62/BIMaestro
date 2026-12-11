@@ -176,6 +176,17 @@ namespace BIMaestro.MepBooster
                 throw new ArgumentException("Le repère doit être orthonormé sans changement d’échelle.");
         }
 
+        /// <summary>
+        /// Signature géométrique (géométrie, raccordements, paramètres, type) et repère physique
+        /// d'un exemplaire. Deux exemplaires de même signature ont la même géométrie dans leur repère.
+        /// </summary>
+        internal static bool TryIdentify(Document doc, FamilyInstance source, out string signature, out Transform frame)
+        {
+            signature = null; frame = null;
+            try { var identity = Capture(doc, source); signature = identity.Signature; frame = identity.Source; return true; }
+            catch (Exception error) when (Recoverable(error)) { return false; }
+        }
+
         private static Identity Capture(Document doc, FamilyInstance source)
         {
             source = Resolve(doc, source);

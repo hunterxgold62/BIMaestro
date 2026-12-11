@@ -229,6 +229,10 @@ internal static class FeatureRecognitionTests
                 &&actual.Axis.DotProduct(Vector(root.GetProperty("expectedAxis")))>.9999,"Native replay keeps the measured cap centre and outward axis");
             Check(actual.Confidence==MaintenanceFeatureConfidence.Medium&&!actual.Manufacturer&&!actual.HasRemoval&&!actual.HasRemovalTravel,
                 "Native replay cannot turn a cap observation into certified cartridge dimensions");
+            double pipe=connectors.Max(c=>c.Radius);
+            var estimate=actual.EstimatedRemovalSize;
+            Check(estimate!=null&&estimate.X<=2*pipe+1e-9&&estimate.X<=1.7*actual.Radius+1e-9&&estimate.Z>=estimate.X&&estimate.Z<Mm(3000)
+                &&actual.EstimatedRemovalTravel>estimate.Z,"Native replay estimates a cartridge that fits in the cap bore and the pipe DN, without claiming it as measured");
         }
     }
     private static void ReplayNativeShortChain()

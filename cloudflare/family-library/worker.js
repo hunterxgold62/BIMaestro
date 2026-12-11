@@ -1,3 +1,4 @@
+import { runScheduledQuotaRenewal } from './quota-renewal-worker.js';
 import {reserve,requestCost} from './quota.js';
 export const MAX_UPLOAD_BYTES=20_000_000;
 export const MAX_PREVIEW_BYTES=1_000_000;
@@ -24,7 +25,7 @@ async function sha256(bytes){return Array.from(new Uint8Array(await crypto.subtl
 function item(row,ownerHash=''){return {id:row.id,name:row.name,category:row.category,revitVersion:row.revit_version,
  description:row.description,sizeBytes:row.size_bytes,createdAt:row.created_at,downloadCount:row.download_count,
  origin:row.origin,creatorName:row.creator_name||null,revisionNumber:row.revision_number||1,changeNote:row.change_note||'',hasPreview:row.has_preview===1,isOwner:!!ownerHash&&!!row.owner_hash&&ownerHash===row.owner_hash};}
-export default {async fetch(request,env){
+export default {scheduled:runScheduledQuotaRenewal,async fetch(request,env){
  // Deployment switch blocks without even touching D1. No shared secret in desktop clients.
  if(env.LIBRARY_ENABLED!=='true')return fail('library_paused','Bibliothèque temporairement fermée.',503);
  const url=new URL(request.url);let kind,id,size=0,meta;

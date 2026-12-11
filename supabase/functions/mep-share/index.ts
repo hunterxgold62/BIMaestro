@@ -176,7 +176,7 @@ async function removeExportAssets(item: { publication_id: string; revision: numb
   return { error: null };
 }
 
-async function cleanupExpiredPublications(strict = false) {
+async function cleanupExpiredPublications(strict = false, storageOnly = false) {
   const now = new Date().toISOString();
   // Keep the lightweight collaborative state after the 3D files expire.
   // The inner join skips already cleaned shares so they cannot starve the batch.
@@ -185,6 +185,8 @@ async function cleanupExpiredPublications(strict = false) {
     .or(`upload_until.is.null,upload_until.lt.${now}`).limit(50);
   if (strict && expiredError) throw expiredError;
   let batchFailed = false;
+  let removed = 0;
+  const draftCutoff = Date.now() - 125 * 60_000;
   for (const item of expired ?? []) {
     // Claim the same lease as publications and management, then recheck expiry.
     // A share extended since the initial scan must not lose its geometry.
@@ -197,9 +199,11 @@ async function cleanupExpiredPublications(strict = false) {
       const latest = await publicationOwned(item.id, item.owner_license_hash);
       if (!latest.revoked_at && new Date(latest.expires_at).getTime() > Date.now()) continue;
       const { data: revisions, error: revisionsError } = await admin.from("mep_exports")
-        .select("publication_id, revision, storage_path, manifest").eq("publication_id", item.id);
+        .select("publication_id, revision, storage_path, manifest, export_date").eq("publication_id", item.id);
       if (revisionsError) throw new HttpError(500, "Nettoyage des fichiers indisponible");
       for (const revision of revisions ?? []) {
+        if (storageOnly && revision.revision > latest.active_revision && Date.parse(revision.export_date) > draftCutoff)
+          continue;
         const { error } = await removeExportAssets(revision);
         if (error) {
           if (strict) throw error;
@@ -211,11 +215,16 @@ async function cleanupExpiredPublications(strict = false) {
           if (strict) throw deleteError;
           return;
         }
+        removed++;
       }
     } catch (error) {
       if (!strict) throw error;
       batchFailed = true;
     } finally { await releaseUpload(item.id, Number(lease)); }
+  }
+  if (storageOnly) {
+    if (batchFailed) throw new HttpError(503, "Nettoyage des maquettes expirées incomplet");
+    return { checked: expired?.length ?? 0, removed };
   }
   const { error: purgeError } = await admin.rpc("mep_purge_expired_publications");
   if (strict && (purgeError || batchFailed)) throw new HttpError(503, "Nettoyage des partages expirés incomplet");
@@ -849,11 +858,21 @@ serve(async (req) => {
     const body = await readMepRequest(req);
     let result: unknown;
     switch (body.action) {
+      case "cleanup-expired": {
+        const token = req.headers.get("x-mep-expiry-token");
+        if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new HttpError(403, "Accès refusé");
+        const { data: authorized, error } = await admin.rpc("mep_verify_expiry_cleanup_token", { p_token: token });
+        if (error) throw new HttpError(503, "Autorisation du nettoyage indisponible");
+        if (authorized !== true) throw new HttpError(403, "Accès refusé");
+        result = await cleanupExpiredPublications(true, true);
+        break;
+      }
       case "cleanup": {
         if (!cleanupSecret || req.headers.get("authorization") !== `Bearer ${cleanupSecret}`)
           throw new HttpError(403, "Accès refusé");
-        try { await cleanupExpiredPublications(true); }
-        finally { await cleanupAbandonedExports(); }
+        await cleanupAbandonedExports();
+        const { error } = await admin.rpc("mep_purge_expired_publications");
+        if (error) throw new HttpError(503, "Nettoyage des données expirées incomplet");
         result = { cleaned: true };
         break;
       }

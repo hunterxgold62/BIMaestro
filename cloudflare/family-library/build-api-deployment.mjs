@@ -7,7 +7,8 @@ const metadata = {
   main_module: 'worker.js',
   compatibility_date: config.compatibility_date,
   compatibility_flags: config.compatibility_flags,
-  observability: { enabled: false },
+  observability: config.observability,
+  keep_bindings: ['secret_text'],
   bindings: [
     { name: 'CATALOG', type: 'd1', database_id: config.d1_databases[0].database_id },
     { name: 'FAMILIES', type: 'r2_bucket', bucket_name: config.r2_buckets[0].bucket_name },
@@ -19,7 +20,7 @@ const parts = [
   `--${boundary}`, 'Content-Disposition: form-data; name="metadata"',
   'Content-Type: application/json', '', JSON.stringify(metadata)
 ];
-for (const file of ['worker.js', 'quota.js']) {
+for (const file of ['worker.js', 'quota.js', 'account-usage.js', 'quota-renewal.js', 'quota-renewal-worker.js']) {
   parts.push(`--${boundary}`, `Content-Disposition: form-data; name="${file}"; filename="${file}"`,
     'Content-Type: application/javascript+module', '', readFileSync(new URL(file, import.meta.url), 'utf8'));
 }

@@ -57,11 +57,55 @@ internal static class Program
         _folder=Path.GetFullPath(Path.Combine("tmp","maintenance-correction-tests",Guid.NewGuid().ToString("N")));Directory.CreateDirectory(_folder);
         try
         {
-            Transformations();QuantisationAndBakedFlips();Invalidations();InterventionScopes();Persistence();CultureInfo.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");RoundTrips();
+            Transformations();QuantisationAndBakedFlips();Invalidations();InterventionScopes();Persistence();CultureInfo.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");RoundTrips();SheetFormat();
             Console.WriteLine("Maintenance correction memory: "+_checks+" checks passed. Artifacts: "+_folder);return 0;
         }
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
         finally{Environment.SetEnvironmentVariable("BIMAESTRO_MAINTENANCE_CORRECTIONS_PATH",before);CultureInfo.CurrentCulture=culture;}
+    }
+    // Fiche maintenance publiée sur le site : format, rejets, liens et repère web.
+    private static void SheetFormat()
+    {
+        var sheet=new MaintenanceSheet{Gesture="wheel",Organ=new[]{10.0,20.0,3.0},Axis=new[]{0.0,0.0,1.0},Size=.65,Turns=4.5,
+            ClosingClockwise=false,Source="manufacturer",Interval="Tous les 6 mois",Notes="Purger avant",Updated="2026-12-10"};
+        var back=MaintenanceSheet.Parse(sheet.ToJson());
+        Check(back!=null&&back.Turns==4.5&&!back.ClosingClockwise&&back.Organ[1]==20&&back.Notes=="Purger avant"&&back.Source=="manufacturer","Maintenance sheet does not round-trip");
+        foreach(string broken in new[]{"","{","[]","{\"Version\":2}","{\"Version\":1,\"Gesture\":\"drill\"}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Source\":\"guess\"}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Organ\":[0,0,0]}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Organ\":[0,0,0],\"Axis\":[0,0,3]}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Organ\":[0,0,\"NaN\"],\"Axis\":[0,0,1]}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Turns\":500}",
+            "{\"Version\":1,\"Gesture\":\"wheel\",\"Notes\":\""+new string('x',1001)+"\"}"})
+            Check(MaintenanceSheet.Parse(broken)==null,"Invalid maintenance sheet accepted: "+broken.Substring(0,Math.Min(80,broken.Length)));
+        Check(MaintenanceSheet.Parse("{\"$type\":\"System.IO.FileInfo, System.IO\",\"Version\":1}")?.Gesture=="wheel","Type metadata must be ignored");
+        Check(MaintenanceSheet.Parse("{\"Version\":1,\"Gesture\":\"lever\",\"Extra\":true}")?.Gesture=="lever","Unknown future fields must not reject a sheet");
+        bool refused=false;try{new MaintenanceSheet{Gesture="drill"}.ToJson();}catch(ArgumentException){refused=true;}
+        Check(refused,"An invalid sheet must not be written");
+        // Maquette liée : l'organe suit le lien, l'axe reste unitaire.
+        var moved=sheet.Transformed(p=>new[]{-p[1]+100,p[0],p[2]+5},v=>new[]{-v[1]*2,v[0]*2,v[2]*2});
+        Check(moved!=null&&moved.Organ[0]==80&&moved.Organ[1]==10&&moved.Organ[2]==8&&Math.Abs(moved.Axis[2]-1)<1e-9&&sheet.Organ[0]==10,"Maintenance sheet transform failed");
+        // properties.json : repère du site (x, z, -y), noms en minuscules, champs vides omis.
+        var web=JObject.FromObject(new MaintenanceSheet{Gesture="lever",Organ=new[]{1.0,2.0,3.0},Axis=new[]{0.0,1.0,0.0},Size=.8,Turns=.25}.ToWeb(),
+            Newtonsoft.Json.JsonSerializer.Create(new Newtonsoft.Json.JsonSerializerSettings{NullValueHandling=Newtonsoft.Json.NullValueHandling.Ignore}));
+        Check((string)web["gesture"]=="lever"&&(string)web["closing"]=="cw"&&(string)web["source"]=="assumed"&&(double)web["turns"]==.25
+            &&web["organ"].Select(v=>(double)v).SequenceEqual(new[]{1.0,3.0,-2.0})&&web["axis"].Select(v=>(double)v).SequenceEqual(new[]{0.0,0.0,-1.0})
+            &&web["notes"]==null&&web["interval"]==null&&web["removal"]==null,"Web maintenance sheet: "+web);
+        // Filtre : volume de dépose complet ou absent ; largeur perpendiculaire au retrait.
+        var filter=new MaintenanceSheet{Gesture="filter",Organ=new[]{1.0,2.0,3.0},Axis=new[]{0.0,0.0,-1.0},
+            RemovalCenter=new[]{1.0,2.0,2.5},RemovalX=new[]{1.0,0.0,0.0},RemovalSize=new[]{.8,.8,1.6},RemovalTravel=2.3};
+        var filterBack=MaintenanceSheet.Parse(filter.ToJson());
+        Check(filterBack!=null&&filterBack.RemovalTravel==2.3&&filterBack.RemovalSize[2]==1.6,"Removal volume does not round-trip");
+        foreach(var broken in new[]{new MaintenanceSheet{Gesture="filter",Organ=filter.Organ,Axis=filter.Axis,RemovalCenter=filter.RemovalCenter,RemovalX=filter.RemovalX},
+            new MaintenanceSheet{Gesture="filter",Organ=filter.Organ,Axis=filter.Axis,RemovalCenter=filter.RemovalCenter,RemovalX=new[]{0.0,0.0,1.0},RemovalSize=filter.RemovalSize},
+            new MaintenanceSheet{Gesture="filter",RemovalCenter=filter.RemovalCenter,RemovalX=filter.RemovalX,RemovalSize=filter.RemovalSize},
+            new MaintenanceSheet{Gesture="filter",Organ=filter.Organ,Axis=filter.Axis,RemovalCenter=filter.RemovalCenter,RemovalX=filter.RemovalX,RemovalSize=new[]{.8,0,1.6}}})
+            Check(!broken.IsValid(),"Incomplete or skewed removal volume accepted");
+        var linked=filter.Transformed(p=>new[]{-p[1],p[0],p[2]},v=>new[]{-v[1],v[0],v[2]});
+        Check(linked!=null&&linked.RemovalCenter[0]==-2&&linked.RemovalX[1]==1&&linked.RemovalSize[2]==1.6,"Removal volume must follow a linked model");
+        var filterWeb=JObject.FromObject(filter.ToWeb(),Newtonsoft.Json.JsonSerializer.Create(new Newtonsoft.Json.JsonSerializerSettings{NullValueHandling=Newtonsoft.Json.NullValueHandling.Ignore}));
+        Check(filterWeb["removal"]?["center"].Select(v=>(double)v).SequenceEqual(new[]{1.0,2.5,-2.0})==true&&(double)filterWeb["removal"]["travel"]==2.3
+            &&filterWeb["turns"]==null,"Web removal volume: "+filterWeb);
     }
     private static void QuantisationAndBakedFlips()
     {

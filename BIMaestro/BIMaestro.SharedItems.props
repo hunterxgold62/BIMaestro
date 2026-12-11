@@ -308,6 +308,10 @@
     <Compile Include="commands\MEP Booster\MaintenanceAccessMath.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceAccessGeometry.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceAccessScanner.cs" />
+    <Compile Include="commands\MEP Booster\MaintenanceSheet.cs" />
+    <Compile Include="commands\MEP Booster\MaintenanceSheetStorage.cs" />
+    <Compile Include="commands\MEP Booster\MaintenanceDiagnostic.cs" />
+    <Compile Include="commands\MEP Booster\MaintenanceAutoSheets.cs" />
     <Compile Include="Controls\SimpleColorPicker.xaml.cs">
       <DependentUpon>SimpleColorPicker.xaml</DependentUpon>
     </Compile>

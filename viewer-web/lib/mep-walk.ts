@@ -73,3 +73,11 @@ export function findRespawnFoot(
 export function isFloorCategory(category: string) {
   return /^(sols?|floors?|ost_floors|dalles?|slabs?|ifcslab|radier[s]?)$/i.test(category.trim());
 }
+
+/**
+ * Surfaces où un opérateur se tient, comme dans Revit (Maintenance MEP) : sols,
+ * escaliers, rampes et terrain. Un massif d'équipement (Fondations) n'en est pas un.
+ */
+export function isWalkableCategory(category: string) {
+  return isFloorCategory(category) || /^(escaliers?|stairs?|ost_stairs\w*|vol[ée]es?( d'escalier)?|runs?|paliers?|landings?|rampes?|ramps?|ost_ramps|topographie|topography|ost_topography|solides? topographiques?|toposolids?|ost_toposolid|ifcstair\w*|ifcramp\w*)$/i.test(category.trim());
+}

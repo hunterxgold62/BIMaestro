@@ -33,6 +33,7 @@ namespace BIMaestro.MepBooster
             var start = new MaintenanceStartWindow(data.Application.MainWindowHandle);
             if (start.ShowDialog() != true) return Result.Cancelled;
             if (start.Scenario == 0) return MepMotorExtractionCommand.RunWorkflow(data, ref message);
+            if (start.Scenario == 4) return MaintenanceDiagnostic.Run(data);
             try
             {
                 var existing = ui.Selection.GetElementIds().Select(ui.Document.GetElement).OfType<FamilyInstance>().ToList();
@@ -161,7 +162,7 @@ namespace BIMaestro.MepBooster
         internal int Scenario;
         internal MaintenanceStartWindow(IntPtr owner)
         {
-            Title = UiLanguage.Get("MaintenanceWorkbench.MEPMaintenance"); Width = 680; Height = 640; MinHeight = 450;
+            Title = UiLanguage.Get("MaintenanceWorkbench.MEPMaintenance"); Width = 680; Height = 730; MinHeight = 450;
             WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
             new WindowInteropHelper(this).Owner = owner; BoosterTheme.Attach(this);
             var body = new StackPanel { Margin = new Thickness(26) };
@@ -171,6 +172,7 @@ namespace BIMaestro.MepBooster
             Add(1, "↻", UiLanguage.Get("MaintenanceWorkbench.OpenCloseAValveManually"), UiLanguage.Get("MaintenanceWorkbench.HandwheelLeverOrChainActuallyPresentOperatorAnd"));
             Add(3, "⇧", UiLanguage.Get("MaintenanceWorkbench.RemoveAnActuator"), UiLanguage.Get("MaintenanceWorkbench.RemovalOfTheValveMotorForMaintenanceVolume"));
             Add(2, "⇥", UiLanguage.Get("MaintenanceWorkbench.ServiceAFilter"), UiLanguage.Get("MaintenanceWorkbench.RemovalOfTheScreenOrCartridgeSpaceFor"));
+            Add(4, "☰", UiLanguage.Get("MaintenanceDiagnostic.StartTitle"), UiLanguage.Get("MaintenanceDiagnostic.StartDescription"));
             body.Children.Add(new TextBlock { Text = UiLanguage.Get("MaintenanceWorkbench.TemporaryPreviewsNoEquipmentIsMovedReferencePoints"), TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DimGray, Margin = new Thickness(0, 12, 0, 0) });
             Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             void Add(int scenario, string symbol, string title, string description)
@@ -213,6 +215,9 @@ namespace BIMaestro.MepBooster
         internal readonly List<MaintenanceFeatureCandidate> Candidates = new List<MaintenanceFeatureCandidate>();
         internal string Notice = "";
         internal readonly Dictionary<string, string> Fields = new Dictionary<string, string>();
+        // Saisie de la fiche maintenance conservée quand la fenêtre se ferme pour un pointage.
+        internal int SheetClosing = -1;
+        internal string SheetTurns, SheetInterval, SheetNotes;
     }
 
     internal sealed class MaintenanceWorkbenchWindow : Window
@@ -263,6 +268,13 @@ namespace BIMaestro.MepBooster
         private readonly Button _cancel = new Button { Content = UiLanguage.Get("MaintenanceWorkbench.CancelTheCheck"), Visibility = System.Windows.Visibility.Collapsed };
         private readonly TextBox _notice = new TextBox { Style = null, MinHeight = 34, Padding = new Thickness(6), ToolTip = UiLanguage.Get("MaintenanceWorkbench.ProductDatasheetReferenceAndDimensionOrigin") };
         private readonly ComboBox _provenance = new ComboBox { Style = null, MinHeight = 34, ItemsSource = new[] { UiLanguage.Get("MaintenanceWorkbench.AdjustableAssumptions"), UiLanguage.Get("MaintenanceWorkbench.DimensionsTakenFromAManufacturerDatasheet"), UiLanguage.Get("MaintenanceWorkbench.DimensionsMeasuredInTheFamily") } };
+        private readonly ComboBox _sheetClosing = new ComboBox { Style = null, MinHeight = 34, ItemsSource = new[] { UiLanguage.Get("MaintenanceWorkbench.SheetClosingClockwise"), UiLanguage.Get("MaintenanceWorkbench.SheetClosingCounterClockwise") } };
+        private readonly TextBox _sheetTurns = new TextBox { Style = null, MinHeight = 34, Padding = new Thickness(6) };
+        private readonly TextBox _sheetInterval = new TextBox { Style = null, MinHeight = 34, Padding = new Thickness(6) };
+        private readonly TextBox _sheetNotes = new TextBox { Style = null, MinHeight = 66, Padding = new Thickness(6), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+        private readonly Button _sheetSave = new Button { Style = null, MinHeight = 36, Margin = new Thickness(0, 8, 0, 4), HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(8) };
+        private readonly Button _sheetRemove = new Button { Style = null, MinHeight = 32, Margin = new Thickness(0, 0, 0, 4), HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(8) };
+        private readonly TextBlock _sheetNote = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 4, 0, 4), Foreground = Brushes.DarkSlateGray };
         private MaintenanceAccessScene _lastScene;
         private MaintenanceAccessProfile _poseProfile;
         private MaintenanceAccessGeometry.PreparedMotion _preparedMotion;
@@ -351,6 +363,17 @@ namespace BIMaestro.MepBooster
             _confirmed.Content = new TextBlock { Text = UiLanguage.Get("MaintenanceWorkbench.ReferenceDirectionAndDimensionsCheckedOnTheEquipment"), TextWrapping = TextWrapping.Wrap };
             _confirmed.IsChecked = state.Confirmed; settings.Children.Add(_confirmed);
             _analyze.Style = (Style)FindResource("PrimaryButton"); settings.Children.Add(_analyze);
+            Heading(settings, UiLanguage.Get("MaintenanceWorkbench.Sheet4Heading"));
+            settings.Children.Add(new TextBlock { Text = UiLanguage.Get("MaintenanceWorkbench.SheetHelp"), TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brushes.DimGray, Margin = new Thickness(0, 0, 0, 6) });
+            settings.Children.Add(_sheetClosing);
+            SheetLabel(settings, "MaintenanceWorkbench.SheetTurns"); settings.Children.Add(_sheetTurns);
+            SheetLabel(settings, "MaintenanceWorkbench.SheetInterval"); settings.Children.Add(_sheetInterval);
+            SheetLabel(settings, "MaintenanceWorkbench.SheetNotes"); settings.Children.Add(_sheetNotes);
+            _sheetSave.Content = new TextBlock { Text = UiLanguage.Get("MaintenanceWorkbench.SheetSave"), TextWrapping = TextWrapping.Wrap };
+            _sheetRemove.Content = new TextBlock { Text = UiLanguage.Get("MaintenanceWorkbench.SheetRemove"), TextWrapping = TextWrapping.Wrap };
+            settings.Children.Add(_sheetSave); settings.Children.Add(_sheetRemove); settings.Children.Add(_sheetNote);
+            _sheetSave.Click += (_, __) => SaveSheet(); _sheetRemove.Click += (_, __) => RemoveSheet();
+            LoadSheet();
             var advanced = new StackPanel { Margin = new Thickness(0, 8, 0, 5) };
             Field(advanced, "Height", UiLanguage.Get("MaintenanceWorkbench.OperatorHeight"), 1700); Field(advanced, "Width", UiLanguage.Get("MaintenanceWorkbench.ComfortWidthIndicative"), 650); Field(advanced, "Depth", UiLanguage.Get("MaintenanceWorkbench.ComfortDepthIndicative"), 650);
             Field(advanced, "Grip", UiLanguage.Get("MaintenanceWorkbench.HandToolClearance"), 70); Field(advanced, "Margin", UiLanguage.Get("MaintenanceWorkbench.AdditionalMargin"), 10);
@@ -417,7 +440,7 @@ namespace BIMaestro.MepBooster
             _frameTimer.Tick+=(_,__)=>AdvancePlayback(this,EventArgs.Empty);
             Closing += (_, e) => { if (_running) { _cancelRequested = true; e.Cancel = true; } };
             _inputTimer.Tick += (_,__)=>{_inputTimer.Stop();Invalidate();};
-            Closed += (_, __) => { StopPlayback(); _inputTimer.Stop(); Save(); };
+            Closed += (_, __) => { StopPlayback(); _inputTimer.Stop(); Save(); KeepSheetDraft(); };
             _ready = true; UpdateOperation(); Invalidate();
         }
         private void AdvancePlayback(object sender,EventArgs args)
@@ -551,6 +574,69 @@ namespace BIMaestro.MepBooster
             if(_running)return;
             MaintenanceCorrectionMemory.Remove(_doc,_source,(MaintenanceAccessOperation)_operation.SelectedIndex,out string note);
             _state.CorrectionApplied=false;_state.CorrectionNote=note;_memoryNote.Text=note;
+        }
+        private static void SheetLabel(StackPanel panel, string key) => panel.Children.Add(new TextBlock { Text = UiLanguage.Get(key), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 3) });
+        private void LoadSheet()
+        {
+            var sheet = MaintenanceSheetStorage.Read(_source);
+            _sheetRemove.IsEnabled = sheet != null;
+            _sheetNote.Text = sheet == null ? UiLanguage.Get("MaintenanceWorkbench.SheetNone") : UiLanguage.Format("MaintenanceWorkbench.SheetExisting", sheet.Updated);
+            if (_state.SheetClosing >= 0)
+            {
+                _sheetClosing.SelectedIndex = _state.SheetClosing; _sheetTurns.Text = _state.SheetTurns ?? "";
+                _sheetInterval.Text = _state.SheetInterval ?? ""; _sheetNotes.Text = _state.SheetNotes ?? "";
+                return;
+            }
+            _sheetClosing.SelectedIndex = sheet == null || sheet.ClosingClockwise ? 0 : 1;
+            if (sheet == null) return;
+            _sheetTurns.Text = sheet.Turns > 0 && sheet.Gesture != "lever" ? sheet.Turns.ToString("0.##", CultureInfo.CurrentCulture) : "";
+            _sheetInterval.Text = sheet.Interval ?? ""; _sheetNotes.Text = sheet.Notes ?? "";
+        }
+        private void KeepSheetDraft()
+        {
+            _state.SheetClosing = _sheetClosing.SelectedIndex; _state.SheetTurns = _sheetTurns.Text;
+            _state.SheetInterval = _sheetInterval.Text; _state.SheetNotes = _sheetNotes.Text;
+        }
+        private void SheetFailure(string message)
+        {
+            _sheetNote.Text = UiLanguage.Get("MaintenanceWorkbench.SheetNotSaved") + message; _sheetNote.Foreground = Brushes.DarkOrange;
+        }
+        private void SaveSheet()
+        {
+            if (_running) return;
+            if (Demonstration) { _sheetNote.Text = UiLanguage.Get("MaintenanceWorkbench.SheetDemonstration"); _sheetNote.Foreground = Brushes.DarkOrange; return; }
+            try
+            {
+                if (_state.CommandPoint == null) throw new ArgumentException(UiLanguage.Get("MaintenanceWorkbench.SheetNeedsCommandPoint"));
+                var profile = Read(); profile.Validate(); Save();
+                double turns = 0; string text = _sheetTurns.Text.Trim();
+                if (text.Length > 0 && (!double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out turns)
+                        && !double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out turns)
+                    || double.IsNaN(turns) || turns < 0 || turns > MaintenanceSheet.MaximumTurns))
+                    throw new ArgumentException(UiLanguage.Get("MaintenanceWorkbench.SheetInvalidTurns"));
+                var sheet = MaintenanceSheetStorage.FromProfile(profile,
+                    _provenance.SelectedIndex == 1 ? "manufacturer" : _provenance.SelectedIndex == 2 ? "measured" : "assumed",
+                    _sheetClosing.SelectedIndex != 1, turns, _sheetInterval.Text.Trim(), _sheetNotes.Text.Trim());
+                if (sheet.Interval.Length > MaintenanceSheet.MaximumText || sheet.Notes.Length > MaintenanceSheet.MaximumText)
+                    throw new ArgumentException(UiLanguage.Get("MaintenanceWorkbench.SheetTextTooLong"));
+                MaintenanceSheetStorage.Write(_doc, _source, sheet, UiLanguage.Get("MaintenanceWorkbench.SheetTransaction"));
+                _sheetRemove.IsEnabled = true;
+                _sheetNote.Text = UiLanguage.Get("MaintenanceWorkbench.SheetSaved"); _sheetNote.Foreground = Brushes.DarkSlateGray;
+            }
+            catch (ArgumentException error) { SheetFailure(error.Message); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException error) { SheetFailure(error.Message); }
+        }
+        private void RemoveSheet()
+        {
+            if (_running || Demonstration) return;
+            try
+            {
+                bool removed = MaintenanceSheetStorage.Remove(_doc, _source, UiLanguage.Get("MaintenanceWorkbench.SheetTransaction"));
+                _sheetRemove.IsEnabled = false;
+                _sheetNote.Text = UiLanguage.Get(removed ? "MaintenanceWorkbench.SheetRemoved" : "MaintenanceWorkbench.SheetNone"); _sheetNote.Foreground = Brushes.DarkSlateGray;
+            }
+            catch (ArgumentException error) { SheetFailure(error.Message); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException error) { SheetFailure(error.Message); }
         }
         private string NoOperatorReason()
         {

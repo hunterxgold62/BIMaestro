@@ -20,6 +20,11 @@ namespace BIMaestro.MepBooster
         internal bool RotationAssumed;
         internal bool HasRotation => RotationDegrees != 0;
         internal XYZ RemovalSize, RemovalCenterOffset; // LOCAL to the suggested Frame.
+        // Ordre de grandeur de la cartouche tiré de la géométrie (capot, axe du tuyau, DN) quand
+        // la famille n'a pas de paramètres de cartouche. Jamais appliqué comme une mesure :
+        // seule la publication automatique s'en sert, pour une fiche marquée « détectée, non vérifiée ».
+        internal XYZ EstimatedRemovalSize;
+        internal double EstimatedRemovalTravel;
         internal MaintenanceFeatureConfidence Confidence;
         internal bool Ambiguous, DirectionAmbiguous;
         internal bool Manufacturer; // Always false: model parameters are not a product maintenance notice.
@@ -513,6 +518,20 @@ namespace BIMaestro.MepBooster
                 }
                 ApplyDimension(result, parameters, MaintenanceFeatureDimensionKind.ExtractionTravel, value => result.RemovalTravel = value);
                 if (!result.HasRemoval) result.Warnings.Add("Le capot ne donne pas les dimensions du tamis/de la cartouche. Aucun volume de pièce interne n’est inventé.");
+                if (!result.HasRemoval && connectors.Length > 0 && result.Radius > 0)
+                {
+                    // Le tamis passe dans l'alésage du capot et ne dépasse pas le DN ; il descend du
+                    // capot jusqu'à l'axe du tuyau, plus un demi-DN.
+                    double pipe = connectors.Max(c => c.Radius);
+                    double depth = Math.Abs((best.CommandPoint - BranchOrigin(best.CommandPoint, best.Axis, connectors)).DotProduct(best.Axis));
+                    double screen = pipe > 0 ? Math.Min(1.7 * result.Radius, 2 * pipe) : 1.7 * result.Radius;
+                    double reach = Math.Max(screen, depth + pipe);
+                    if (screen > Mm(10) && reach < Mm(3000))
+                    {
+                        result.EstimatedRemovalSize = new XYZ(screen, screen, reach);
+                        result.EstimatedRemovalTravel = reach + Mm(30);
+                    }
+                }
                 if (!result.HasRemovalTravel) result.Warnings.Add("La course de retrait n’est pas renseignée dans les paramètres reconnus : reportez-la depuis la pièce ou la notice.");
             }
             return result;

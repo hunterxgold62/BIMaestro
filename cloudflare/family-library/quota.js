@@ -2,7 +2,7 @@
 // Costs are charged before work and never refunded, including failures/retries.
 export const METRICS = ['r2_bytes','r2_a','r2_b','worker_requests','d1_reads','d1_writes','d1_bytes'];
 export const FREE_LIMITS = {r2_bytes:10_000_000_000,r2_a:1_000_000,r2_b:10_000_000,worker_requests:100_000,d1_reads:5_000_000,d1_writes:100_000,d1_bytes:500_000_000};
-export const R2_STORAGE_CEILING = 200_000_000_000;
+export const R2_STORAGE_CEILING = 100_000_000_000;
 export const R2_STORAGE_CEILING_EVENT = 'r2_storage_ceiling_reached';
 export const R2_OBJECT_OVERHEAD=4096; // Conservative key/metadata allowance per PUT.
 const r2StorageCondition = `typeof(quota_state.r2_bytes)='integer'
@@ -25,7 +25,7 @@ export async function reserve(db, costs, now = new Date().toISOString()) {
   const capacity = await db.prepare(`SELECT s.r2_bytes AS used FROM quota_state s JOIN quota_policy p USING(id)
    WHERE s.id=1 AND p.r2_bytes_limit=? AND s.r2_bytes+?>?`)
    .bind(R2_STORAGE_CEILING, costs.r2_bytes, R2_STORAGE_CEILING).first();
-  if (capacity) console.warn({ event: R2_STORAGE_CEILING_EVENT, usedBytes: capacity.used, requestedBytes: costs.r2_bytes });
+  if (capacity) console.warn(R2_STORAGE_CEILING_EVENT, { usedBytes: capacity.used, requestedBytes: costs.r2_bytes });
  }
  return !!reserved;
 }
