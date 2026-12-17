@@ -31,6 +31,41 @@ using FontFamily = System.Windows.Media.FontFamily;
 
 namespace BIMaestro.ModelLoading
 {
+    // Option utilisateur : afficher ou non la carte « Ouverture de la maquette ». Activée par défaut.
+    internal static class ModelOpeningPreferences
+    {
+        private static readonly string FilePath = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Option"), "ModelOpeningCard.txt");
+        private static volatile bool _enabled = Load();
+        internal static bool Enabled => _enabled;
+
+        private static bool Load()
+        {
+            try { return !bool.TryParse(System.IO.File.ReadAllText(FilePath), out bool enabled) || enabled; }
+            catch { return true; }
+        }
+
+        internal static bool SetEnabled(bool enabled)
+        {
+            if (_enabled == enabled) return true;
+            string temporaryPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                System.IO.File.WriteAllText(temporaryPath, enabled.ToString());
+                if (File.Exists(FilePath)) File.Replace(temporaryPath, FilePath, null);
+                else File.Move(temporaryPath, FilePath);
+            }
+            catch { return false; }
+            finally
+            {
+                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); }
+                catch { }
+            }
+            _enabled = enabled;
+            return true;
+        }
+    }
+
     // No Revit API calls on the UI worker. No image export or workbook read at opening.
     internal static class ModelOpeningService
     {
@@ -157,6 +192,7 @@ namespace BIMaestro.ModelLoading
         private static void ShowOpening(string path, int generation)
         {
             if (_stopping || generation != _generation || _opening == 0) return;
+            if (!ModelOpeningPreferences.Enabled) { TraceOpening("card-disabled"); return; }
             try
             {
                 var model = Find(path) ?? new Snapshot { Name = Path.GetFileNameWithoutExtension(path), File = path };

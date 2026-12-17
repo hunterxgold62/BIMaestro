@@ -137,6 +137,10 @@ namespace BIMaestro.VideoGames
             _scene = scene ?? throw new ArgumentNullException(nameof(scene));
 
             InitializeComponent();
+#if REVIT2025_OR_GREATER
+            WebImportButton.Content = "Importer le site ou les réservations";
+            WebImportButton.ToolTip = "Importer ou actualiser un contexte géographique ou des réservations BIMaestro.";
+#endif
             SelectedElementsList.ItemsSource = _currentSelectedElement;
             SelectedElementHistoryList.ItemsSource = _selectedElementHistory;
             MepSystemsList.ItemsSource = _mepSystemItems;

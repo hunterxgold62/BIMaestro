@@ -33,6 +33,7 @@ namespace BIMaestro.RibbonLayout
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
             HoverPreviewCheckBox.IsChecked = ViewHoverPreviewPreferences.Enabled;
+            ModelOpeningCardCheckBox.IsChecked = BIMaestro.ModelLoading.ModelOpeningPreferences.Enabled;
             ViewHoverPreviewPreferences.Changed += OnHoverPreferencesChanged;
             Closed += (_, __) => ViewHoverPreviewPreferences.Changed -= OnHoverPreferencesChanged;
             Panels = new ObservableCollection<PanelViewModel>(layout.Panels
@@ -63,6 +64,16 @@ namespace BIMaestro.RibbonLayout
             {
                 OnHoverPreferencesChanged();
                 MessageBox.Show(UiLanguage.Get("RibbonLayoutWindow.xaml.UnableToSaveTheHoverThumbnailSetting"), "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        // Appliqué immédiatement, comme les miniatures : pas besoin de cliquer sur Enregistrer.
+        private void ModelOpeningCardCheckBox_Click(object sender, RoutedEventArgs e)
+        {
+            if (!BIMaestro.ModelLoading.ModelOpeningPreferences.SetEnabled(ModelOpeningCardCheckBox.IsChecked == true))
+            {
+                ModelOpeningCardCheckBox.IsChecked = BIMaestro.ModelLoading.ModelOpeningPreferences.Enabled;
+                MessageBox.Show(UiLanguage.Get("RibbonLayoutWindow.xaml.UnableToSaveTheModelOpeningWindowSetting"), "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 

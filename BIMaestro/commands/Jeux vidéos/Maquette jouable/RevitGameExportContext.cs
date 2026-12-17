@@ -60,6 +60,8 @@ namespace BIMaestro.VideoGames
                     _scene.SourceSharedOrigin = new[] { origin.EastWest, origin.NorthSouth, origin.Elevation };
                     _scene.SourceSharedXAxis = new[] { dx / length, dy / length, 0.0 };
                     _scene.SourceSharedSiteName = location.Name;
+                    // Identifiant Autodesk natif, par exemple RGF93.CC44.
+                    _scene.SourceCrs = SafeText(() => location.GetSiteLocation().GeoCoordinateSystemId) ?? string.Empty;
                 }
             }
             catch (Autodesk.Revit.Exceptions.InvalidOperationException)

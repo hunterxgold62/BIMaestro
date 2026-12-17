@@ -440,7 +440,8 @@ namespace BIMaestro.VideoGames
                 {
                     origin = scene.SourceSharedOrigin,
                     xAxis = scene.SourceSharedXAxis,
-                    siteName = scene.SourceSharedSiteName
+                    siteName = scene.SourceSharedSiteName,
+                    crs = scene.SourceCrs
                 },
                 tiles = scene.WebTiles,
                 triangleCount = scene.OriginalRenderTriangleCount,

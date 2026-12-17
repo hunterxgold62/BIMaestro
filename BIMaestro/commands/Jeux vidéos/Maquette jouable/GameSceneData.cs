@@ -418,6 +418,7 @@ namespace BIMaestro.VideoGames
         // Internal Revit coordinates -> active shared site coordinates, in feet.
         public double[]? SourceSharedOrigin { get; set; }
         public double[]? SourceSharedXAxis { get; set; }
+        public string SourceCrs { get; set; } = string.Empty;
         public string SourceSharedSiteName { get; set; } = string.Empty;
         public IList<GameMeshData> Meshes { get; } = new List<GameMeshData>();
         public IList<GameDoorData> Doors { get; } = new List<GameDoorData>();

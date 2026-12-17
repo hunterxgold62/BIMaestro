@@ -83,9 +83,13 @@ public partial class AppUI : IExternalApplication
                         new List<(string, string, string, string, string)>
                         {
                             ("PublishMepWebCommand", UiLanguage.T("Partager\nsur le web", "Share\non the web"),
-                                "BIMaestro.VideoGames.PublishMepWebCommand", "Maquette MEP v2.png",
+                                "BIMaestro.VideoGames.PublishMepWebCommand", "PublishWeb.png",
                                 UiLanguage.T("Prépare la publication de la vue 3D active sur le site BIMaestro.",
                                     "Prepares the active 3D view for publication on the BIMaestro website.")),
+                            ("ImportMepWebCommand", UiLanguage.T("Importer du WEB", "Import from the web"),
+                                "BIMaestro.VideoGames.ImportMepWebCommand", "ImportWeb.png",
+                                UiLanguage.T("Importer un fichier BIMaestro de site ou de réservations.",
+                                    "Import a BIMaestro site or openings file.")),
                             ("RevitGameCommand", UiLanguage.T("Explorer dans Revit", "Explore in Revit"),
                                 "BIMaestro.VideoGames.RevitGameCommand", "Maquette MEP v2.png",
                                 UiLanguage.T("Ouvre la visite interactive de la vue 3D dans Revit.",
@@ -105,7 +109,6 @@ public partial class AppUI : IExternalApplication
                     ("Choix bride", "Choix\nbride", "Modification.PickDefaultFlange", "reset.png","Permet de choisir la bride par défaut"),
                     ("Suppression de brides", "Suppression\nde brides", "Modification.RemoveFlangesReconnect", "Suppression de brides.png","Permet de supprimer les brides")
                 })),
-                new RibbonItemDefinition("MepBooster", "MEP Booster", panel => AddPushButton(panel, "MepBooster", "MEP Booster\nOFF", assemblyPath, "BIMaestro.MepBooster.MepBoosterCommand", "MEP Booster vanne rotation.png", "Active ou désactive la pastille MEP après 0,2 seconde de sélection stable. Survolez la pastille puis un angle pour voir la rotation. Cliquez pour appliquer ; Échap ferme la rosace. Accessoires, raccords droits, coudes et tés, en plan, coupe et 3D orthographique. Les actions qui déplaceraient un connecteur raccordé sont désactivées.")),
                 new RibbonItemDefinition("Dynamo auto", "Dynamo Auto", panel => AddSplitButton(panel, "Dynamo auto", "Dynamo\nAuto", assemblyPath, new List<(string, string, string, string, string)>
                 {
                     ("dynamo 1", DynamoSettings.GetLabel(0), "Modification.RunDynamo1Command", "Dynamo 1 (2).png","Lance le script Dynamo n°1."),
@@ -117,6 +120,11 @@ public partial class AppUI : IExternalApplication
                 })),
                 new RibbonItemDefinition("GestionExcelCmd", "Gestion Excel", panel => AddPushButton(panel, "GestionExcelCmd", "Gestion\nExcel", assemblyPath, "ScheduleIO.ScheduleExcelIOCommand", "Gestion Excel.png", "Exporter ou importer une nomenclature au format Excel")),
                 //new RibbonItemDefinition("SafeMoveButton", "Déplacement protégé", panel => AddPushButton(panel, "SafeMoveButton", "Déplacement\nprotégé", assemblyPath, "Modification.SafeMoveCommand", "Déplacement protégé.png", "Déplace précisément les objets entre deux points sans les dissocier ni les recréer.\r\nAnnule intégralement l'opération si Revit détecte une contrainte ou un risque pour une étiquette ou une cotation.")),
+                new RibbonItemDefinition("MepBooster", "MEP Booster", panel => AddSplitButton(panel, "MepBooster", "MEP Booster\nOFF", assemblyPath, new List<(string, string, string, string, string)>
+                {
+                    ("MepBooster", "MEP Booster\nOFF", "BIMaestro.MepBooster.MepBoosterCommand", "MEP Booster vanne rotation.png", "Active ou désactive la pastille MEP après 0,2 seconde de sélection stable. Survolez la pastille puis un angle pour voir la rotation. Cliquez pour appliquer ; Échap ferme la rosace. Accessoires, raccords droits, coudes et tés, en plan, coupe et 3D orthographique. Les actions qui déplaceraient un connecteur raccordé sont désactivées."),
+                    ("PipeSystemColors", "Couleurs\nréseaux", "Visualisation.PipeSystemColorsCommand", "Couleur.png", "Colore les canalisations et raccords selon les couleurs des types de systèmes de canalisation.")
+                })),
                 new RibbonItemDefinition("ModificationQuickTools", "Outils rapides", panel => AddStackedModificationButtons(
                         panel,
                         assemblyPath,
@@ -196,7 +204,6 @@ public partial class AppUI : IExternalApplication
                     ("ViewDeckToggle", "Onglets : OFF", "BIMaestro.ViewHover.ToggleViewDeckCommand", "Miniature.png", "ON : miniatures dans les onglets. OFF : onglets compacts.\r\nLes aperçus au survol se règlent dans Miniature ou Option > Miniatures."),
                     ("BIMaestro_Exemple", "Exemple", "Page.GuideCommand", "Exemple.png", "Page d'information sur le plugin"),
                 })),
-                new RibbonItemDefinition("PipeSystemColors", "Couleurs réseaux", panel => AddPushButton(panel, "PipeSystemColors", "Couleurs\nréseaux", assemblyPath, "Visualisation.PipeSystemColorsCommand", "Couleur.png", "Colore les canalisations et raccords selon les couleurs des types de systèmes de canalisation.")),
                 new RibbonItemDefinition("CreateDemoProject", "Maquette d’essai", panel => AddPushButton(panel,
                     "CreateDemoProject", "Maquette\nd’essai", assemblyPath,
                     "BIMaestro.Tutorials.CreateDemoProjectCommand", "DemoProject.png",

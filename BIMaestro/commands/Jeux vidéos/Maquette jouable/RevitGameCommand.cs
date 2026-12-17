@@ -115,6 +115,20 @@ namespace BIMaestro.VideoGames
         protected override bool OpensWebShare => true;
     }
 
+    [Transaction(TransactionMode.Manual)]
+    [Regeneration(RegenerationOption.Manual)]
+    public sealed class ImportMepWebCommand : BaseTrackedCommand
+    {
+        protected override string ButtonId => "ImportMepWebCommand";
+        protected override Result OnExecute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            using (var importer = new GameReservationImport())
+            {
+                return importer.PickAndImport(commandData.Application);
+            }
+        }
+    }
+
     // The Revit API stays on its command thread. Only this small window uses a
     // separate dispatcher, so the cancel button can respond during CustomExporter.Export.
     internal sealed class GameMepPreparationProgress : IDisposable

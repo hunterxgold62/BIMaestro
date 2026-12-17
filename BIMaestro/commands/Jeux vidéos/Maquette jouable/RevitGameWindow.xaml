@@ -643,7 +643,7 @@
                             Click="MepExportReplayButton_Click"/>
                     </StackPanel>
                     <Button Grid.Row="4"
-                            Content="Importer les réservations web"
+                            x:Name="WebImportButton" Content="Importer les réservations web"
                             Margin="0,6,0,0"
                             Padding="10,6"
                             ToolTip="Récupère le fichier de réservations exporté depuis le site sous forme de volumes Revit, sans doublons."

@@ -186,6 +186,17 @@
                     </StackPanel>
                 </TabItem>
 
+                <TabItem Header="Ouverture">
+                    <StackPanel Margin="22,20">
+                        <TextBlock Style="{StaticResource H2}" Text="Fenêtre d’ouverture des maquettes"/>
+                        <CheckBox x:Name="ModelOpeningCardCheckBox" Margin="0,16,0,0"
+                                  Content="Afficher la fenêtre d’ouverture des maquettes"
+                                  Click="ModelOpeningCardCheckBox_Click"/>
+                        <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                   Text="Fenêtre affichée pendant le chargement d’une maquette : dernier aperçu, temps de travail, dernière synchronisation et fichiers liés. Le réglage est appliqué dès la prochaine ouverture et mémorisé."/>
+                    </StackPanel>
+                </TabItem>
+
                 <TabItem Header="Ruban">
                     <Grid Margin="10,12,10,0">
                         <Grid.ColumnDefinitions>
