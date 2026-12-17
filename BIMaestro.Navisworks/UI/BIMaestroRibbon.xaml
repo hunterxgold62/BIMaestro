@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <RibbonControl xmlns="clr-namespace:Autodesk.Windows;assembly=AdWindows"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:theme="clr-namespace:Autodesk.Internal.Windows;assembly=AdWindows"
  xmlns:local="clr-namespace:Autodesk.Navisworks.Gui.Roamer.AIRLook;assembly=navisworks.gui.roamer"
  x:Uid="BIMA_RIBBON">
   <RibbonTab Id="BIMA_TAB" Title="BIMaestro" KeyTip="BM">
+    <RibbonTab.Theme>
+      <theme:TabTheme TabHeaderBackground="#F0FFF4" TabHeaderForeground="#182C22"
+          SelectedTabHeaderBackground="#F0FFF4" SelectedTabHeaderForeground="#182C22"
+          RolloverTabHeaderBackground="#D7F4E4" RolloverTabHeaderForeground="#182C22" />
+    </RibbonTab.Theme>
     <RibbonPanel x:Uid="BIMA_PANEL">
       <RibbonPanelSource x:Uid="BIMA_PANEL_SOURCE" Title="BIMaestro">
         <local:NWRibbonButton x:Uid="BIMA_LINK_BUTTON" Id="BIMA_MODIFY_LINKS"
-          Text="Modifier les liens" ShowText="True" Size="Large" KeyTip="ML" />
+          Text="Modifier les liens" ShowText="True" ShowImage="True" Size="Large" KeyTip="ML" />
         <local:NWRibbonButton x:Uid="BIMA_WEB_BUTTON" Id="BIMA_PUBLISH_WEB"
-          Text="Publier sur le web" ShowText="True" Size="Large" KeyTip="PW" />
+          Text="Publier sur le web" ShowText="True" ShowImage="True" Size="Large" KeyTip="PW" />
       </RibbonPanelSource>
     </RibbonPanel>
   </RibbonTab>

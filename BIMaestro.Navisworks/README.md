@@ -1,7 +1,7 @@
 # BIMaestro Navisworks — V1
 
 Module .NET Framework 4.8 x64 indépendant, sans référence au projet Revit.
-Binaires distincts pour Manage/Simulate **2025 et 2027**, compilés avec les API installées.
+Binaires distincts pour Manage/Simulate **2025, 2026 et 2027**, compilés avec les API installées.
 Freedom n'est pas pris en charge. Les autres années ne sont pas déclarées compatibles.
 
 ## Compilation et installation
@@ -16,12 +16,14 @@ Depuis la racine du dépôt :
 
 Le projet figure dans la solution, mais sa compilation est volontairement décochée dans
 les configurations globales : construire Revit ne nécessite pas d'installer le SDK Navisworks.
-Le script dédié compile les deux versions requises par l'installeur et échoue si un SDK manque.
+Le script dédié compile les trois versions requises par l’installeur.
+En l’absence de Manage 2026, la compilation peut utiliser l’API 23 de Freedom 2026 et les interfaces COM incorporées depuis Manage 2025. Le pont COM est alors chargé depuis Manage ou Simulate à l’exécution. Freedom ne peut pas héberger le plugin.
 Pour compiler individuellement avec Simulate ou un autre emplacement, définir
 `/p:NavisworksInstallDir=...` et `/p:NavisworksYear=...` avec MSBuild.
 
 Les deux scripts Inno Setup existants incluent le module via `Installer/Navisworks.Files.iss`.
-Leurs règles de copie, manifestes et code d'installation Revit restent identiques.
+L’installeur principal propose les trois années après le choix de Revit. Seules les installations Manage et Simulate détectées aux emplacements standard sont précochées.
+Les originaux transparents de 512 px sont dans UI/Icons/Sources. Le ruban utilise les rendus 16 et 32 px de UI/Icons.
 Les fichiers Navisworks installés sont suivis et supprimés par la désinstallation Inno Setup.
 Les DLL Autodesk ne sont pas redistribuées.
 
@@ -33,6 +35,9 @@ Destination par utilisateur :
   Contents\2025\BIMaestro.Navisworks.dll
   Contents\2025\fr-FR\BIMaestroRibbon.xaml
   Contents\2025\en-US\BIMaestroRibbon.xaml
+  Contents\2026\BIMaestro.Navisworks.dll
+  Contents\2026\fr-FR\BIMaestroRibbon.xaml
+  Contents\2026\en-US\BIMaestroRibbon.xaml
   Contents\2027\BIMaestro.Navisworks.dll
   Contents\2027\fr-FR\BIMaestroRibbon.xaml
   Contents\2027\en-US\BIMaestroRibbon.xaml
@@ -43,17 +48,17 @@ pas le plugin sur le poste. Fermer Navisworks avant d'exécuter l'installeur.
 
 ## Publication web
 
-Ouvrir un NWF ou un NWD enregistré, puis choisir **Publier sur le web** dans le ruban BIMaestro. Cocher les maquettes à exporter et cliquer sur **Calculer le poids**. La fenêtre affiche le poids des GLB et celui du transfert compressé pour la sélection. La colonne **GLB compressé estimé** indique la part de chaque maquette dans la géométrie compressée, hors aperçu et données communes. Ces valeurs restent visibles quand on décoche une maquette, jusqu’au prochain calcul. Un changement de sélection impose un nouveau calcul avant l’export ou la publication. Pour une maquette fabricant, surligner sa ligne et cocher **Extérieur uniquement**. Le plugin écarte les pièces cachées dans les vues extérieures avant le découpage et la compression GLB. Le mode **Carcasse simplifiée** filtre aussi les pièces masquées et réduit les triangles des pièces visibles. La géométrie de ce mode est approximative. Le regroupement vise une diagonale de cellule de 20 mm au premier passage, sous réserve de la limite de résolution des grandes pièces. Les sommets des plans extérieurs restent séparés des sommets voisins et les angles vifs conservent des normales distinctes. Si le paquet dépasse le budget web, le calcul essaie une réduction plus forte sur ces seules maquettes. Le fichier reste en mode **Complet** par défaut. **Exporter les GLB** enregistre une archive locale. **Publier** utilise l’identifiant de licence BIMaestro (le même que dans Revit) et affiche les liens de consultation et d’édition après activation de la révision. Pour mettre à jour les mêmes liens, republier avec le même identifiant depuis le fichier au même emplacement.
+Dans un NWF ou NWD enregistré, ouvrir **Publier sur le web**. Cocher les maquettes, puis cliquer sur **Charger la sélection**. La fenêtre indique le poids estimé par maquette et le volume total à transférer. Si la sélection change, la charger à nouveau. Les maquettes déjà préparées sont réutilisées pendant la session.
 
-L’export prend les objets visibles des maquettes cochées et leurs couleurs. Il récupère les noms, catégories, types, niveaux et identifiants présents dans Navisworks. Les maillages d’un même objet BIM sont associés à sa fiche. Le mode marche part d’une dalle identifiée près du point de vue quand elle est disponible. Les plans de coupe, textures, lignes, nuages de points et résultats de clash ne sont pas exportés. Le mode **Simplifier toute la maquette** conserve les pièces intérieures et indexe les sommets identiques. Si nécessaire, il allège les formes planes secondaires ; les murs et dalles identifiés gardent leur géométrie. Si la cible est encore dépassée, le plugin allège les tronçons cylindriques droits dont la section et les extrémités peuvent être reconnues. Les coudes, raccords et maillages mixtes gardent leur géométrie. Navisworks permet de publier jusqu’à 100 Mo transférés au total, avec une limite de 48 Mo par fichier du paquet. Le poids cible peut être fixé plus bas pour la carcasse simplifiée.
+Comme dans BIMaestro pour Revit, l’identifiant est lu dans Revit.ini ou, à défaut, repris du compte Windows. Vérifier l’espace disponible avec **Actualiser le quota**, puis cliquer sur **Publier**. La limite de transfert est de 1 Go (1 000 Mo), dans la limite du stockage disponible partagé avec Revit. Chaque fichier du paquet est limité à 48 Mio. Les liens de consultation et d’édition permettent de partager la révision. Pour les conserver, republier avec le même identifiant depuis le même emplacement.
 
-Évolution à prévoir pour les publications multi-lots : protéger les lots utiles à la synthèse, puis répartir la réduction entre les autres en fonction du poids gagné et du détail perdu.
+L’export prend les objets visibles des maquettes cochées et leurs couleurs. Il récupère les noms, catégories, types, niveaux et identifiants présents dans Navisworks. Les maillages d’un même objet BIM sont associés à sa fiche. Le mode marche part d’une dalle identifiée près du point de vue quand elle est disponible. Les plans de coupe, textures, lignes, nuages de points et résultats de clash ne sont pas exportés.
 
 ## Test dans Navisworks
 
 1. Utiliser une copie de travail d'un NWF enregistré contenant deux NWC, des Clash Tests
    (Manage), Search Sets, sélections, points de vue et apparences. Noter leur état initial.
-2. Installer puis démarrer Navisworks 2025 ou 2027. Ouvrir le NWF et vérifier l'onglet
+2. Installer puis démarrer Navisworks 2025, 2026 ou 2027. Ouvrir le NWF et vérifier l'onglet
    **BIMaestro**, panneau **BIMaestro**, boutons **Modifier les liens** et **Publier sur le web**.
 3. Vérifier que les chemins affichés correspondent aux fichiers ajoutés (NWC, pas RVT source).
 4. Sélectionner une référence, choisir un nouveau fichier de la même maquette.

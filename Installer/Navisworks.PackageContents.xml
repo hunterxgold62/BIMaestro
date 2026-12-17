@@ -9,6 +9,11 @@
     <ComponentEntry AppName="BIMaestro.Navisworks" AppType="ManagedPlugin" Version="1.0.0"
       ModuleName="./Contents/2025/BIMaestro.Navisworks.dll" />
   </Components>
+  <Components Description="BIMaestro pour Navisworks 2026">
+    <RuntimeRequirements OS="Win64" Platform="NAVMAN|NAVSIM" SeriesMin="Nw23" SeriesMax="Nw23" />
+    <ComponentEntry AppName="BIMaestro.Navisworks" AppType="ManagedPlugin" Version="1.0.0"
+      ModuleName="./Contents/2026/BIMaestro.Navisworks.dll" />
+  </Components>
   <Components Description="BIMaestro pour Navisworks 2027">
     <RuntimeRequirements OS="Win64" Platform="NAVMAN|NAVSIM" SeriesMin="Nw24" SeriesMax="Nw24" />
     <ComponentEntry AppName="BIMaestro.Navisworks" AppType="ManagedPlugin" Version="1.0.0"

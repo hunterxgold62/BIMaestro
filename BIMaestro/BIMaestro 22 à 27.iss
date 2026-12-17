@@ -52,7 +52,7 @@ fr.WelcomeFontSize=15
 
 [Messages]
 fr.WelcomeLabel1=Bienvenue dans BIMaestro {#AppVersion}
-fr.WelcomeLabel2=BIMaestro ajoute à Revit ses outils de modélisation, de contrôle et de personnalisation, ainsi que des parcours guidés pour les découvrir.%n%nL'installation ne demande pas de droits administrateur. Ferme Revit avant de continuer.
+fr.WelcomeLabel2=BIMaestro ajoute à Revit ses outils de modélisation, de contrôle et de personnalisation, ainsi que des parcours guidés pour les découvrir.%n%nL'installation ne demande pas de droits administrateur. Ferme Revit et Navisworks avant de continuer.
 fr.FinishedHeadingLabel=BIMaestro {#AppVersion} est installé
 fr.FinishedLabelNoIcons=Ouvre Revit : BIMaestro apparaît dans son onglet du ruban.%n%nSi Revit demande d'autoriser le complément, choisis « Toujours charger ». Pour démarrer, essaie les « Parcours guidés ».
 fr.FinishedLabel=Ouvre Revit : BIMaestro apparaît dans son onglet du ruban.%n%nSi Revit demande d'autoriser le complément, choisis « Toujours charger ». Pour démarrer, essaie les « Parcours guidés ».
@@ -61,6 +61,8 @@ fr.FinishedLabel=Ouvre Revit : BIMaestro apparaît dans son onglet du ruban.%n%n
 #define CoreExcludes "*.pdb,BIMaestro - Copie.dll,BIMaestro.Updater.*,\runtimes\win-x86\*,\runtimes\win-arm64\*,\runtimes\osx*,\runtimes\linux*,\runtimes\browser\*"
 
 [Files]
+#define SelectNavisworks
+#include "..\Installer\Navisworks.Files.iss"
 ; Icône conservée sur le poste pour l’entrée Applications installées de Windows.
 Source: "{#Branding}\BIMaestro.ico"; DestDir: "{app}"; Flags: ignoreversion
 #if !FileExists("bin\Release\BIMaestro.dll")
@@ -139,6 +141,7 @@ const
   MickeyFrameCount = 13;
 
 var
+  NavPage: TInputOptionWizardPage;
   VersionPage: TInputOptionWizardPage;
   PageYears: TArrayOfString;
   MickeyFrames: array of TBitmapImage;
@@ -183,6 +186,14 @@ begin
 end;
 
 // Versions cochées sur la page « Versions de Revit ».
+function WantsNavisworks(Year: Integer): Boolean;
+begin
+  if Year = 0 then
+    Result := NavPage.Values[0] or NavPage.Values[1] or NavPage.Values[2]
+  else
+    Result := NavPage.Values[Year - 2025];
+end;
+
 function WantsRevit(const Year: String): Boolean;
 var
   i: Integer;
@@ -243,6 +254,19 @@ begin
       SetArrayLength(PageYears, Index + 1);
       PageYears[Index] := IntToStr(Year);
     end;
+  end;
+
+  NavPage := CreateInputOptionPage(VersionPage.ID,
+    'Versions de Navisworks',
+    'Pour quelles versions de Navisworks installer BIMaestro ?',
+    'Manage et Simulate uniquement. Laisse tout décoché pour installer seulement Revit.',
+    False, False);
+  for Year := 2025 to 2027 do
+  begin
+    Index := NavPage.Add('Navisworks ' + IntToStr(Year));
+    NavPage.Values[Index] :=
+      FileExists(ExpandConstant('{pf64}\Autodesk\Navisworks Manage ') + IntToStr(Year) + '\Roamer.exe') or
+      FileExists(ExpandConstant('{pf64}\Autodesk\Navisworks Simulate ') + IntToStr(Year) + '\Roamer.exe');
   end;
 
   // Bandeau des pages intérieures au vert BIMaestro (#105638), textes crème.
@@ -360,6 +384,9 @@ begin
   for i := 0 to GetArrayLength(PageYears) - 1 do
     if VersionPage.Values[i] then
       Result := Result + NewLine + Space + 'Revit ' + PageYears[i];
+  for i := 2025 to 2027 do
+    if WantsNavisworks(i) then
+      Result := Result + NewLine + Space + 'Navisworks ' + IntToStr(i);
 end;
 
 // -----------------------------------------------------------------

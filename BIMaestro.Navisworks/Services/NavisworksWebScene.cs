@@ -7,7 +7,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Navisworks.Api;
+#if !HOST_COM
 using Autodesk.Navisworks.Api.ComApi;
+#endif
 using Autodesk.Navisworks.Api.Interop.ComApi;
 using BIMaestro.VideoGames;
 using Media = System.Windows.Media;
@@ -17,6 +19,14 @@ namespace BIMaestro.Navisworks.Services
 {
     internal static class NavisworksWebScene
     {
+#if HOST_COM
+        private static readonly Func<ModelItem, InwOaPath> HostPath =
+            (Func<ModelItem, InwOaPath>)Delegate.CreateDelegate(typeof(Func<ModelItem, InwOaPath>),
+                System.Reflection.Assembly.LoadFrom(System.IO.Path.Combine(
+                    System.IO.Path.GetDirectoryName(typeof(ModelItem).Assembly.Location), "Autodesk.Navisworks.ComApi.dll"))
+                    .GetType("Autodesk.Navisworks.Api.ComApi.ComApiBridge", true)
+                    .GetMethod("ToInwOaPath", new[] { typeof(ModelItem) }));
+#endif
         // Navisworks 2027 moves this option to export settings and only exposes the properties loaded in the model.
         private static readonly System.Reflection.PropertyInfo PreventPropertyExport =
             typeof(PublishProperties).GetProperty("PreventObjectPropertyExport");
@@ -91,7 +101,11 @@ namespace BIMaestro.Navisworks.Services
                     double opacity = 1 - geometry.ActiveTransparency;
                     if (opacity <= 0) continue;
                     var color = Media.Color.FromArgb(Channel(opacity), Channel(c.R), Channel(c.G), Channel(c.B));
+#if HOST_COM
+                    var path = HostPath(item);
+#else
                     var path = ComApiBridge.ToInwOaPath(item);
+#endif
                     if (path == null) continue;
                     var itemPath = path.ArrayData as Array;
                     var ownerData = owner ?? metadata ?? new NavisworksBimMetadata();

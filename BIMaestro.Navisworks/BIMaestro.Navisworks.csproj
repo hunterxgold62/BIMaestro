@@ -18,6 +18,10 @@
     <IntermediateOutputPath>obj\$(Configuration)\$(NavisworksYear)\</IntermediateOutputPath>
     <DebugType>pdbonly</DebugType>
     <Optimize Condition="'$(Configuration)' != 'Debug'">true</Optimize>
+    <!-- Freedom supplies the core API only. Bind COM to the actual Manage/Simulate host at runtime. -->
+    <UseHostCom Condition="'$(NavisworksYear)' == '2026' and !Exists('$(NavisworksInstallDir)\Autodesk.Navisworks.Api.dll') and Exists('C:\Program Files\Autodesk\Navisworks Freedom 2026\Autodesk.Navisworks.Api.dll')">true</UseHostCom>
+    <NavisworksInstallDir Condition="'$(UseHostCom)' == 'true'">C:\Program Files\Autodesk\Navisworks Freedom 2026</NavisworksInstallDir>
+    <DefineConstants Condition="'$(UseHostCom)' == 'true'">$(DefineConstants);HOST_COM</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -27,17 +31,24 @@
     <Reference Include="System.Net.Http" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="WindowsBase" />
+    <Reference Include="AdWindows">
+      <HintPath>$(NavisworksInstallDir)\AdWindows.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Compile Include="UI\RibbonHeaderPlugin.cs" />
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
     <Reference Include="Microsoft.CSharp" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-    <Reference Include="Autodesk.Navisworks.ComApi">
+    <Reference Include="Autodesk.Navisworks.ComApi" Condition="'$(UseHostCom)' != 'true'">
       <HintPath>$(NavisworksInstallDir)/Autodesk.Navisworks.ComApi.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="Autodesk.Navisworks.Interop.ComApi">
       <HintPath>$(NavisworksInstallDir)/Autodesk.Navisworks.Interop.ComApi.dll</HintPath>
+      <HintPath Condition="'$(UseHostCom)' == 'true'">C:\Program Files\Autodesk\Navisworks Manage 2025\Autodesk.Navisworks.Interop.ComApi.dll</HintPath>
       <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes Condition="'$(UseHostCom)' == 'true'">True</EmbedInteropTypes>
       <Private>False</Private>
     </Reference>
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameSceneData.cs" />
@@ -64,6 +75,11 @@
     <Compile Include="Services\SimplifiedShellMesh.cs" />
     <Compile Include="Services\StraightTubeMesh.cs" />
     <Compile Include="Services\NavisworksWebScene.cs" />
+    <Reference Include="System.Xml" />
+    <EmbeddedResource Include="..\BIMaestro\Themes\BIMaestroTheme.xaml">
+      <LogicalName>BIMaestro.Theme.xaml</LogicalName>
+    </EmbeddedResource>
+    <Compile Include="UI\WindowStyle.cs" />
     <Compile Include="UI\PublishWebWindow.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameRuntimeDiagnostics.cs" />
     <Compile Include="..\BIMaestro\app et excel\Supabase\UserDataStorage.cs" />
@@ -74,6 +90,7 @@
     <Compile Include="UI\ModifyLinksWindow.cs">
       <SubType>Form</SubType>
     </Compile>
+    <RibbonIcon Include="UI\Icons\*.png" />
     <Content Include="UI\BIMaestroRibbon.xaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -83,6 +100,9 @@
     <Error Condition="!Exists('$(NavisworksInstallDir)\Autodesk.Navisworks.Api.dll')" Text="API Navisworks introuvable. Définir NavisworksInstallDir et NavisworksYear. Le projet Revit peut être compilé indépendamment." />
   </Target>
   <Target Name="CopyLocalizedRibbon" AfterTargets="Build">
+    <Copy SourceFiles="@(RibbonIcon)" DestinationFolder="$(OutputPath)" />
+    <Copy SourceFiles="@(RibbonIcon)" DestinationFolder="$(OutputPath)fr-FR\" />
+    <Copy SourceFiles="@(RibbonIcon)" DestinationFolder="$(OutputPath)en-US\" />
     <!-- Navisworks resolves RibbonLayout in the current culture, then en-US. -->
     <Copy SourceFiles="UI\BIMaestroRibbon.xaml" DestinationFiles="$(OutputPath)fr-FR\BIMaestroRibbon.xaml" />
     <Copy SourceFiles="UI\BIMaestroRibbon.xaml" DestinationFiles="$(OutputPath)en-US\BIMaestroRibbon.xaml" />

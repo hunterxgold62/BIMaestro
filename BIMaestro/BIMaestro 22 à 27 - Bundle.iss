@@ -8,11 +8,12 @@
 ;   BIMaestro.bundle\
 ;     PackageContents.xml
 ;     Contents\
-;       BIMaestro.addin
-;       BIMaestro.dll
-;       BIMaestro.png
-;       BIMaestroHelp.html
-;       ... dépendances nécessaires
+;       Revit2023\BIMaestro.addin et BIMaestro.dll (Revit 2022 et 2023)
+;       Revit2024\BIMaestro.addin et BIMaestro.dll
+;       Revit2025\BIMaestro.addin et BIMaestro.dll
+;       Revit2026\BIMaestro.addin et BIMaestro.dll
+;       Revit2027\BIMaestro.addin et BIMaestro.dll
+;       BIMaestro.png et BIMaestroHelp.html
 ;
 ; Aucun manifeste "shim" n'est installé dans Revit\Addins : Revit charge
 ; directement le manifeste du bundle via PackageContents.xml.
@@ -58,15 +59,28 @@ Source: "{#Branding}\BIMaestro.ico"; DestDir: "{app}"; Flags: ignoreversion
 #if !FileExists("bin\Release\BIMaestro.dll")
   #error Compilez BIMaestro.csproj en Release avant de creer le bundle.
 #endif
-; La base de formation accompagne la DLL commune.
+; La base de formation accompagne chaque DLL (elle est cherchée à côté de la DLL).
 #define TrainingBin "bin\Release"
 #include "..\Installer\TrainingResources.Checks.iss"
 #undef TrainingBin
+#define TrainingBin "bin\Release2024"
+#include "..\Installer\TrainingResources.Checks.iss"
+#undef TrainingBin
+#define TrainingBin "bin\Revit2025\Release"
+#include "..\Installer\TrainingResources.Checks.iss"
+#undef TrainingBin
+#define TrainingBin "bin\Revit2026\Release"
+#include "..\Installer\TrainingResources.Checks.iss"
+#undef TrainingBin
+#define TrainingBin "bin\Revit2027\Release"
+#include "..\Installer\TrainingResources.Checks.iss"
+#undef TrainingBin
+
 #include "..\Installer\Navisworks.Files.iss"
-; DLL principale et dépendances. Les symboles de débogage ne sont pas distribués.
-Source: "bin\Release\*.*"; DestDir: "{app}\Contents"; \
-  Flags: ignoreversion recursesubdirs createallsubdirs; \
-  Excludes: "*.pdb,BIMaestro - Copie.dll,BIMaestro.Updater.*"
+Source: "bin\Release\*.*"; DestDir: "{app}\Contents\Revit2023"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,BIMaestro - Copie.dll,BIMaestro.Updater.*"
+#define RevitPayloadRoot "{app}\Contents"
+#include "..\Installer\RevitVersioned.Files.iss"
+#undef RevitPayloadRoot
 
 ; Ressources publiques du paquet Autodesk.
 Source: "Resources\OLD\BIMaestro.png"; DestDir: "{app}\Contents"; \
@@ -80,7 +94,18 @@ Source: "Marketplace\PolitiqueConfidentialite.html"; DestDir: "{app}\Contents"; 
 Source: "..\LICENSE.txt"; DestDir: "{app}\Contents"; \
   DestName: "LICENSE.txt"; Flags: ignoreversion
 
+; Les options du ruban cherchent ces documents à côté de la DLL chargée.
+#sub BundleLegalFiles
+Source: "Marketplace\ConditionsUtilisation.txt"; DestDir: "{app}\Contents\Revit{#BundleYear}"; Flags: ignoreversion
+Source: "Marketplace\PolitiqueConfidentialite.html"; DestDir: "{app}\Contents\Revit{#BundleYear}"; Flags: ignoreversion
+#endsub
+#define BundleYear
+#for {BundleYear = 2023; BundleYear <= 2027; BundleYear++} BundleLegalFiles
+
 [InstallDelete]
+; Retirer le manifeste et la DLL de l'ancien bundle à binaire unique.
+Type: files; Name: "{app}\Contents\BIMaestro.addin"
+Type: files; Name: "{app}\Contents\BIMaestro.dll"
 ; Retirer l'ancien assistant lors d'une mise a jour manuelle du bundle.
 Type: files; Name: "{app}\Contents\BIMaestro.Updater.exe"
 Type: files; Name: "{app}\Contents\BIMaestro.Updater.exe.config"
@@ -107,6 +132,19 @@ begin
     '</RevitAddIns>';
 end;
 
+function BuildRevitComponentXml(const MinYear, MaxYear, BuildYear: String): String;
+begin
+  Result :=
+    '  <Components>' + #13#10 +
+    '    <RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R' +
+      MinYear + '" SeriesMax="R' + MaxYear + '" />' + #13#10 +
+    '    <ComponentEntry AppName="BIMaestro"' + #13#10 +
+    '      Version="{#AppVersion}"' + #13#10 +
+    '      ModuleName="./Contents/Revit' + BuildYear + '/BIMaestro.addin"' + #13#10 +
+    '      AppDescription="Suite d''outils BIMaestro pour Revit" />' + #13#10 +
+    '  </Components>' + #13#10;
+end;
+
 function BuildPackageContentsXml(): String;
 begin
   Result :=
@@ -128,42 +166,37 @@ begin
     '    Url="https://www.bimaestro.fr/"' + #13#10 +
     '    Email="bimaestro.plugin@gmail.com"' + #13#10 +
     '    Phone="" />' + #13#10 +
-    '  <Components Description="BIMaestro pour Revit 2022 à 2027">' + #13#10 +
-    '    <RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R2022" SeriesMax="R2027" />' + #13#10 +
-    '    <ComponentEntry AppName="BIMaestro"' + #13#10 +
-    '      Version="{#AppVersion}"' + #13#10 +
-    '      ModuleName="./Contents/BIMaestro.addin"' + #13#10 +
-    '      AppDescription="Suite d''outils BIMaestro pour Revit" />' + #13#10 +
-    '  </Components>' + #13#10 +
+    BuildRevitComponentXml('2022', '2023', '2023') +
+    BuildRevitComponentXml('2024', '2024', '2024') +
+    BuildRevitComponentXml('2025', '2025', '2025') +
+    BuildRevitComponentXml('2026', '2026', '2026') +
+    BuildRevitComponentXml('2027', '2027', '2027') +
     '</ApplicationPackage>';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  PackagePath, AddinPath, DllPath: String;
+  Year: Integer;
+  BuildPath, AddinPath, PackagePath: String;
 begin
   if CurStep <> ssPostInstall then
     exit;
 
-  DllPath := ExpandConstant('{app}\Contents\BIMaestro.dll');
-  if not FileExists(DllPath) then
+  for Year := 2023 to 2027 do
   begin
-    MsgBox(
-      'BIMaestro.dll est introuvable :' + #13#10 + DllPath,
-      mbError,
-      MB_OK);
-    exit;
+    BuildPath := ExpandConstant('{app}\Contents\Revit') + IntToStr(Year);
+    if not FileExists(BuildPath + '\BIMaestro.dll') then
+      RaiseException('BIMaestro.dll est introuvable dans ' + BuildPath + '.');
+
+    AddinPath := BuildPath + '\BIMaestro.addin';
+    if not SaveStringToFile(AddinPath, Utf8Encode(BuildBundleAddinXml()), False) then
+      RaiseException('Impossible de créer ' + AddinPath + '.');
   end;
 
+  // Publier le catalogue après la création de tous les manifestes.
   PackagePath := ExpandConstant('{app}\PackageContents.xml');
-  AddinPath := ExpandConstant('{app}\Contents\BIMaestro.addin');
-
-  // Respecter l'encodage UTF-8 declare dans les deux fichiers XML.
   if not SaveStringToFile(PackagePath, Utf8Encode(BuildPackageContentsXml()), False) then
     RaiseException('Impossible de créer PackageContents.xml.');
-
-  if not SaveStringToFile(AddinPath, Utf8Encode(BuildBundleAddinXml()), False) then
-    RaiseException('Impossible de créer BIMaestro.addin.');
 end;
 
 [UninstallDelete]

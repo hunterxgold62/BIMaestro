@@ -10,8 +10,10 @@ namespace BIMaestro.Navisworks.Commands
     [Plugin("BIMaestro.Navisworks", "BIMA", DisplayName = "BIMaestro")]
     [RibbonLayout("BIMaestroRibbon.xaml")]
     [RibbonTab("BIMA_TAB", DisplayName = "BIMaestro")]
-    [Command("BIMA_MODIFY_LINKS", DisplayName = "Modifier les liens")]
-    [Command("BIMA_PUBLISH_WEB", DisplayName = "Publier sur le web")]
+    [Command("BIMA_MODIFY_LINKS", DisplayName = "Modifier les liens",
+        Icon = "Links16.png", LargeIcon = "Links32.png")]
+    [Command("BIMA_PUBLISH_WEB", DisplayName = "Publier sur le web",
+        Icon = "Publish16.png", LargeIcon = "Publish32.png")]
     public sealed class ModifyLinksCommand : CommandHandlerPlugin
     {
         public override int ExecuteCommand(string name, params string[] parameters)

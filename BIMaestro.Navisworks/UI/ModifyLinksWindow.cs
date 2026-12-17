@@ -20,19 +20,12 @@ namespace BIMaestro.Navisworks.UI
         public ModifyLinksWindow(LinkService service)
         {
             this.service = service;
-            Text = "BIMaestro — Modifier les liens — " + LinkService.DiagnosticVersion;
-            ClientSize = new Size(1150, 480);
-            MinimumSize = new Size(1050, 350);
-            StartPosition = FormStartPosition.CenterParent;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Font = new Font("Segoe UI", 9F);
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(12) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text =
-                "Préparez les nouveaux chemins, puis cliquez sur Appliquer et recharger le NWF.\r\n" +
-                "Votre travail sera enregistré et sauvegardé avant la réouverture. Après vérification du résultat, enregistrez avec Ctrl+S." }, 0, 0);
+            Text = "BIMaestro — Modifier les liens";
+            var layout = WindowStyle.Frame(this, "Modifier les liens",
+                "Choisissez un fichier de remplacement pour chaque lien à modifier. Une sauvegarde sera créée avant le rechargement du NWF.\r\n" +
+                "Après réouverture, vérifiez les liens puis enregistrez avec Ctrl+S.",
+                new Size(1160, 480), new Size(920, 340));
+            WindowStyle.Grid(grid);
             grid.Dock = DockStyle.Fill;
             grid.ReadOnly = true;
             grid.AllowUserToAddRows = false;
@@ -46,8 +39,8 @@ namespace BIMaestro.Navisworks.UI
             grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Nouveau chemin préparé", DataPropertyName = "ReplacementPath", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
             grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "État", DataPropertyName = "Status", Width = 140 });
             grid.SelectionChanged += (s, e) => UpdateButtons();
-            layout.Controls.Add(grid, 0, 1);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
+            WindowStyle.Add(layout, grid, true);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
             var close = new Button { Text = "Fermer", AutoSize = true, DialogResult = DialogResult.Cancel };
             replace.Text = "Choisir le nouveau fichier…";
             replace.AutoSize = true;
@@ -68,8 +61,12 @@ namespace BIMaestro.Navisworks.UI
             };
             actions.Controls.Add(reset);
             actions.Controls.Add(replace);
-            layout.Controls.Add(actions, 0, 2);
-            Controls.Add(layout);
+            WindowStyle.Style(close);
+            WindowStyle.Style(apply, true);
+            WindowStyle.Style(replace);
+            WindowStyle.Style(reset);
+            grid.Columns[2].DefaultCellStyle.ForeColor = WindowStyle.Accent;
+            WindowStyle.Add(layout, actions);
             CancelButton = close;
             FormClosing += (s, e) =>
             {
@@ -81,10 +78,32 @@ namespace BIMaestro.Navisworks.UI
             Reload();
         }
 
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitFileRows();
+        }
+
+        private void FitFileRows()
+        {
+            if (WindowState != FormWindowState.Normal) return;
+            PerformLayout();
+            grid.Parent.PerformLayout();
+            var area = Screen.FromControl(this).WorkingArea;
+            int rows = grid.Rows.GetRowsHeight(DataGridViewElementStates.Visible);
+            int content = grid.ColumnHeadersHeight + Math.Max(rows, grid.RowTemplate.Height);
+            int target = Height - grid.ClientSize.Height + content;
+            int available = area.Height - 2 * SystemInformation.CaptionHeight;
+            int height = Math.Max(MinimumSize.Height, Math.Min(target, available));
+            int top = Top + (Height - height) / 2;
+            SetBounds(Left, Math.Max(area.Top, Math.Min(top, area.Bottom - height)), Width, height);
+        }
+
         private void Reload()
         {
             references = service.GetReferences();
             grid.DataSource = references;
+            if (Visible) FitFileRows();
             UpdateButtons();
         }
 
