@@ -30,6 +30,10 @@ public partial class AppUI
             case "PropertiesAppearance": return "Personnalisez les couleurs et l’organisation de la palette Propriétés, avec des profils généraux, par catégorie ou par type et un aperçu réversible.";
             case "PipeSystemColors": return "Colorez les canalisations et raccords selon les couleurs des types de systèmes dans la vue active.";
             case "RevitGameCommand": return "Explorez la vue 3D en maquette interactive : déplacez-vous, inspectez les objets et interagissez avec les portes et les vannes.";
+            case "StepToRevit": return "Transformez un fichier CAO fabricant (STEP ou SAT) en famille Revit à trois niveaux de détail, puis cliquez ses raccordements dans l’aperçu 3D.";
+            case "PublishMepWebCommand": return "Préparez la vue 3D active pour le site BIMaestro, puis partagez-la avec un lien de consultation ou d’édition.";
+            case "WebStorageCommand": return "Consultez l’espace occupé par vos maquettes WEB Revit et Navisworks, leur date d’expiration, et nettoyez leurs annotations.";
+            case "ImportMepWebCommand": return "Importez dans le projet Revit d’origine un fichier BIMaestro de site ou de réservations venu du site web.";
             case "CodexChat": return "Créez ou modifiez des familles Revit avec Codex ou Claude Code, selon les autorisations du panneau. Bêta.";
             case "CommunityFamilies": return "Parcourez les familles partagées par catégorie et publiez vos propres familles depuis la bibliothèque commune.";
             case "GPTBotWindowButton": return "Discutez avec un assistant IA connecté au contexte Revit et aux éléments sélectionnés, selon le profil choisi.";
@@ -135,6 +139,11 @@ public partial class AppUI
             case "PropertiesAppearance": example = ExampleVideo("InfoPropertiesAppearance"); caption = "Couleurs et groupes • aperçu réversible illustré"; break;
             case "PipeSystemColors": example = ExampleVideo("BetaColors"); caption = "Coloration par système • palette illustrative"; break;
             case "RevitGameCommand": example = ExampleVideo("BetaWalkthrough"); caption = "Visite en vue subjective • maquette illustrative"; break;
+            case "StepToRevit": example = ExampleVideo("BetaStepToRevit"); caption = "Grossier / Moyen / Fin • famille illustrative"; break;
+            case "PublishMepWebCommand": example = ExampleVideo("BetaPublishWeb"); caption = "Vue 3D → page web • maquette illustrative"; break;
+            case "WebStorageCommand": example = ExampleVideo("BetaWebStorage"); caption = "Stockage partagé Revit / Navisworks • valeurs illustratives"; break;
+            case "ImportMepWebCommand": example = ExampleVideo("BetaImportWeb"); caption = "Fichier web → volumes de réservation • exemple illustré"; break;
+            case "FamilyTools": example = ExampleVideo("FamilyToolsWindow"); caption = "Convertir, purger, traduire, unités • une seule fenêtre"; break;
             case "OpenSheetFromViewButton": example = ExampleVideo("VisNavigation"); caption = "Navigation vue / feuille • exemple illustré"; break;
             case "Export Nomenclature": example = ModificationImage("VisSchedule"); caption = "Excel / PDF • données illustratives"; break;
             case "ViewThumbnailBatch": example = ExampleVideo("VisThumbnails"); caption = "Miniature au survol • démonstration illustrée"; break;

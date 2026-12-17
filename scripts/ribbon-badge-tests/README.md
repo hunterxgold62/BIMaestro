@@ -1,5 +1,26 @@
 # Vérification des badges d’infobulle
 
+### Nouveaux boutons — 17 décembre 2026
+
+Cinq aperçus animés ajoutés avec le lecteur existant (boucle muette de 6 s,
+640 × 360, poster de secours) :
+
+- De STEP à Revit (`BetaStepToRevit`) : fichier fabricant → Grossier, Moyen,
+  Fin, puis raccordements cliqués.
+- Outils famille (`FamilyToolsWindow`) : la fenêtre passe sur Convertir,
+  Purge, Traduction et Unités.
+- Partager sur le web (`BetaPublishWeb`) : préparation de la vue 3D, page web,
+  liens de consultation et d’édition.
+- Mes maquettes WEB (`BetaWebStorage`) : stockage Revit / Navisworks et
+  nettoyage des annotations, 3D conservée.
+- Importer du WEB (`BetaImportWeb`) : fichier `.bimaestro…json` → volumes de
+  réservation dans le projet d’origine.
+
+`python scripts/ribbon-badge-tests/GenerateDecemberButtonExamples.py` régénère
+ces médias (`--preview <dossier>` écrit des images témoins sans encoder).
+Valeurs et maquettes illustratives. Build Revit 2026 réussi, médias copiés
+dans la sortie ; survol non vérifié dans Revit.
+
 ### Nouveaux boutons — 26 octobre 2026
 
 Ajout de trois aperçus avec le lecteur existant (boucle muette, poster de
