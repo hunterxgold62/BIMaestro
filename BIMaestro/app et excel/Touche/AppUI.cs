@@ -627,6 +627,11 @@ public partial class AppUI : IExternalApplication
             case "TEMPS PAR PROJET":
             case "SNAKE":
             case "FLAPPYBIRD":
+            case "CUSTOMIZERIBBON":
+            case "HOMEAPPEARANCETEST":
+            case "VIEWDECKTOGGLE":
+            case "CLASH 3D":
+            case "RESÉRVATIONAUTO":
                 return "MAJ";
             default:
                 return null;
