@@ -269,7 +269,11 @@ namespace Couleur
         private static readonly SolidColorBrush _whiteBrush = Brushes.White;
         private static readonly SolidColorBrush _hoverBrush = new SolidColorBrush(Color.FromArgb(100, 255, 255, 255));
 
-        public static void ResetRandomColors() => _projectTabColors.Clear();
+        public static void ResetRandomColors()
+        {
+            _projectTabColors.Clear();
+            _paletteOffset = (_paletteOffset + 1 + _random.Next(_projectPalette.Length - 1)) % _projectPalette.Length;
+        }
 
         public static void ApplyColorings(IntPtr mainWindowHandle)
         {
@@ -488,13 +492,67 @@ namespace Couleur
                 borderBrush = DarkenColor(existing.Color, 0.7);
                 return existing;
             }
-            var c = Color.FromRgb((byte)_random.Next(180, 256),
-                                      (byte)_random.Next(180, 256),
-                                      (byte)_random.Next(180, 256));
+            var c = NextDistinctProjectColor();
             var brush = new SolidColorBrush(c);
             _projectTabColors[name] = brush;
             borderBrush = DarkenColor(c, 0.7);
             return brush;
+        }
+
+        // Palette pastel aux teintes nettement séparées : deux maquettes
+        // successives ne reçoivent jamais deux nuances d'une même couleur
+        // (jaune puis bleu, rose, vert, violet…).
+        private static readonly Color[] _projectPalette =
+        {
+            Color.FromRgb(255, 230, 128), // jaune
+            Color.FromRgb(168, 200, 255), // bleu
+            Color.FromRgb(255, 179, 179), // rouge rosé
+            Color.FromRgb(181, 235, 165), // vert
+            Color.FromRgb(213, 184, 255), // violet
+            Color.FromRgb(255, 201, 143), // orange
+            Color.FromRgb(159, 227, 223), // turquoise
+            Color.FromRgb(255, 176, 224), // rose
+            Color.FromRgb(221, 235, 143), // vert anis
+            Color.FromRgb(224, 196, 168), // sable
+        };
+
+        // Décalé à chaque réinitialisation pour que le bouton « reset »
+        // redistribue réellement les couleurs.
+        private static int _paletteOffset = _random.Next(_projectPalette.Length);
+
+        private static Color NextDistinctProjectColor()
+        {
+            var used = new HashSet<Color>(_projectTabColors.Values.Select(b => b.Color));
+            for (int i = 0; i < _projectPalette.Length; i++)
+            {
+                var candidate = _projectPalette[(_paletteOffset + i) % _projectPalette.Length];
+                if (!used.Contains(candidate))
+                    return candidate;
+            }
+
+            // Plus de maquettes que de couleurs : teintes réparties par l'angle d'or,
+            // toujours en pastel.
+            double hue = (_projectTabColors.Count * 137.508) % 360.0;
+            return PastelFromHue(hue);
+        }
+
+        private static Color PastelFromHue(double hue)
+        {
+            const double s = 0.75, l = 0.82;
+            double c = (1 - Math.Abs(2 * l - 1)) * s;
+            double x = c * (1 - Math.Abs(hue / 60.0 % 2 - 1));
+            double m = l - c / 2;
+            double r, g, b;
+            if (hue < 60) { r = c; g = x; b = 0; }
+            else if (hue < 120) { r = x; g = c; b = 0; }
+            else if (hue < 180) { r = 0; g = c; b = x; }
+            else if (hue < 240) { r = 0; g = x; b = c; }
+            else if (hue < 300) { r = x; g = 0; b = c; }
+            else { r = c; g = 0; b = x; }
+            return Color.FromRgb(
+                (byte)Math.Round((r + m) * 255),
+                (byte)Math.Round((g + m) * 255),
+                (byte)Math.Round((b + m) * 255));
         }
 
         private static string ExtractProjectName(string tt)
@@ -3743,13 +3801,19 @@ __BIMAESTRO_ATMOSPHERE_CSS__
             ViewHoverPreviewInfo preview)
         {
             if (_viewHoverBorder == null) return;
-            bool isStale = preview?.IsStale == true;
-            _viewHoverBorder.BorderBrush = isStale
-                ? new SolidColorBrush(Color.FromRgb(245, 132, 31))
-                : new SolidColorBrush(Color.FromRgb(190, 190, 190));
-            _viewHoverBorder.BorderThickness = isStale
-                ? new Thickness(3)
-                : new Thickness(1);
+            // Liseré vert émeraude BIMaestro sur toutes les vues.
+            _viewHoverBorder.BorderBrush = ViewHoverAccentBrush;
+            _viewHoverBorder.BorderThickness = new Thickness(3);
+        }
+
+        private static readonly SolidColorBrush ViewHoverAccentBrush =
+            CreateFrozenBrush(Color.FromRgb(0x18, 0xA0, 0x58));
+
+        private static SolidColorBrush CreateFrozenBrush(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
         }
 
         private static void UpdateViewHoverCaption(
@@ -3761,11 +3825,8 @@ __BIMAESTRO_ATMOSPHERE_CSS__
                     "dd/MM/yyyy - HH'h'mm",
                     System.Globalization.CultureInfo.InvariantCulture)
                 : "Date inconnue";
-            _viewHoverCaption.Text = timestamp + " - " +
-                (preview.IsStale ? "à actualiser" : "à jour");
-            _viewHoverCaption.Foreground = preview.IsStale
-                ? new SolidColorBrush(Color.FromRgb(220, 105, 15))
-                : new SolidColorBrush(Color.FromRgb(90, 90, 90));
+            _viewHoverCaption.Text = timestamp;
+            _viewHoverCaption.Foreground = ViewHoverAccentBrush;
         }
 
         private static void MakeViewHoverPopupNonInteractive()
