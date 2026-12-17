@@ -609,20 +609,24 @@ public partial class AppUI : IExternalApplication
     {
         switch (buttonName?.ToUpperInvariant())
         {
-            case "MAINTENANCEWORKBENCH":
-            case "CREATEDEMOPROJECT":
-            case "DEMOTOURS":
-            case "HOMEAPPEARANCETEST":
-            case "PROPERTIESAPPEARANCE":
+            // Badges de la version qui suit la 1.0.6.5 (commit « 1.0.6.5 finale », 51002e2).
+            // NEW : outils apparus depuis ; MAJ : outils dont le fonctionnement a changé depuis.
+            case "STEPTOREVIT":
+            case "FAMILYTOOLS":
+            case "PUBLISHMEPWEBCOMMAND":
+            case "IMPORTMEPWEBCOMMAND":
                 return "NEW";
-            case "VIEWTHUMBNAILBATCH":
-            case "REVITGAMECOMMAND":
-            case "RESÉRVATIONAUTO":
+            case "MAINTENANCEWORKBENCH":
+            case "SCANTEXT":
+            case "EXPORTDWGBATCH":
+            case "PIPELENGTHBYDIAMETERV2":
             case "CODEXCHAT":
-            case "TEMPS PAR PROJET":
-            case "CLASH 3D":
+            case "FAMILYBROWSER":
+            case "PROPERTIESAPPEARANCE":
             case "COULEUR DE PROJET":
-            case "RADIALMENUBUTTONSCOMMAND":
+            case "TEMPS PAR PROJET":
+            case "SNAKE":
+            case "FLAPPYBIRD":
                 return "MAJ";
             default:
                 return null;
@@ -677,7 +681,7 @@ public partial class AppUI : IExternalApplication
             foreach (string buttonName in new[] { "ViewTemplateTransfer", "Qui a fait ça ?", "PipeLengthByDiameterV2", "AnalysePoidsButton", "Temps par projet", "Clash 3D", "Sélection d'objet", "HighlightElementsByCategories",
                 "ResérvationAuto", "Bride auto", "Choix bride", "Suppression de brides",
                 "OpenSheetFromViewButton", "Export Nomenclature", "ViewThumbnailBatch", "ExportDwgBatch", "GetPaintedMaterialsButton", "ReorientViewButton",
-                "MaintenanceWorkbench", "MepBooster", "PipeSystemColors", "RevitGameCommand",
+                "StepToRevit", "MaintenanceWorkbench", "MepBooster", "PipeSystemColors", "RevitGameCommand", "PublishMepWebCommand", "ImportMepWebCommand",
                 "CodexChat", "CommunityFamilies", "ScanText", "RealisticViewImage",
                 "FamilyBrowser", "Rosace", "FamilyTools", "ConvertSharedToFamily", "PurgeFamilyParameters", "Familytraduction", "FamilyViewtraduction", "Export d'unité", "Import d'unité",
                 "ElementHistoryHoverToggle", "Suivi maquette collaboratif",
