@@ -164,7 +164,7 @@
                                     <RowDefinition />
                                 </Grid.RowDefinitions>
                                 <TextBlock Text="Sur quels documents ?" Style="{StaticResource H2}" />
-                                <TextBlock Grid.Row="1" Text="Du plus utilisé au moins utilisé · cliquez sur Analyser pour le détail" Style="{StaticResource Hint}" Margin="0,0,0,12" />
+                                <TextBlock Grid.Row="1" Text="Du plus utilisé au moins utilisé · double-cliquez pour ouvrir le dossier, Analyser pour le détail" Style="{StaticResource Hint}" Margin="0,0,0,12" />
                                 <DataGrid x:Name="OverviewTable" Grid.Row="2" MouseDoubleClick="Overview_Open" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                     <DataGrid.Columns>
                                         <DataGridTemplateColumn Header="Maquette / famille" SortMemberPath="Name" Width="*">

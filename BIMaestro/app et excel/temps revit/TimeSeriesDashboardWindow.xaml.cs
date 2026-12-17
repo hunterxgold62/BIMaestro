@@ -203,7 +203,33 @@ namespace BIMaestro.Dashboard
         }
         private void Overview_Open(object s, MouseButtonEventArgs e)
         {
-            if (OverviewTable.SelectedItem is Total total) OpenAnalysis(total.Id);
+            // Double-clic sur une ligne (hors bouton Analyser) : ouvre le dossier du document, fichier sélectionné.
+            for (var source = e.OriginalSource as DependencyObject; source != null && !ReferenceEquals(source, OverviewTable); source = VisualTreeHelper.GetParent(source))
+            {
+                if (source is System.Windows.Controls.Primitives.ButtonBase) return;
+                if (source is DataGridRow row && row.Item is Total total) { e.Handled = true; RevealInExplorer(total.Path); return; }
+            }
+        }
+        private void RevealInExplorer(string paths)
+        {
+            var candidates = (paths ?? "").Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            try
+            {
+                string file = candidates.FirstOrDefault(File.Exists);
+                if (file != null)
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + Path.GetFullPath(file) + "\"") { UseShellExecute = true });
+                    return;
+                }
+                string folder = candidates.Select(x => { try { return Path.GetDirectoryName(x); } catch { return null; } }).FirstOrDefault(x => !string.IsNullOrEmpty(x) && Directory.Exists(x));
+                if (folder != null)
+                {
+                    Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+                    return;
+                }
+            }
+            catch { }
+            MessageBox.Show(this, UiLanguage.Get("TimeDashboard.FileNotFound") + (candidates.Count > 0 ? "\n\n" + string.Join("\n", candidates) : ""), "BIMaestro", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         private void OpenAnalysis(string id)
         {
