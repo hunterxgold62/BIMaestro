@@ -548,7 +548,7 @@ namespace BIMaestro.Codex
             {
                 var model = models.SelectedItem as ModelChoice;
                 effort.ItemsSource = model?.Efforts;
-                effort.SelectedItem = model?.Id == "gpt-6-astra" && model.Efforts.Contains("low") ? "low" : model?.DefaultEffort;
+                effort.SelectedItem = CodexClient.IsAstra(model?.Id) && model.Efforts.Contains("low") ? "low" : model?.DefaultEffort;
                 if (effort.SelectedIndex < 0 && effort.Items.Count > 0) effort.SelectedIndex = 0;
             };
             context.Checked += (_, __) => { bridge.ShareContext = true; UpdateControls(); };
@@ -1310,8 +1310,9 @@ namespace BIMaestro.Codex
         private void SelectPreferredModel()
         {
             var available = models.Items.OfType<ModelChoice>().ToArray();
-            models.SelectedItem = available.FirstOrDefault(m => m.Id == "gpt-6-astra") ?? available.FirstOrDefault(m => m.IsDefault) ?? available.FirstOrDefault();
-            if (models.SelectedItem is ModelChoice selected && selected.Id == "gpt-6-astra" && selected.Efforts.Contains("low")) effort.SelectedItem = "low";
+            string astra = CodexClient.PreferredModel(available.Select(m => m.Id));
+            models.SelectedItem = available.FirstOrDefault(m => m.Id == astra) ?? available.FirstOrDefault(m => m.IsDefault) ?? available.FirstOrDefault();
+            if (models.SelectedItem is ModelChoice selected && CodexClient.IsAstra(selected.Id) && selected.Efforts.Contains("low")) effort.SelectedItem = "low";
         }
 
         private void OnNotification(string method, JObject data)

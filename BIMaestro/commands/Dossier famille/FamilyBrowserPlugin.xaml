@@ -1574,10 +1574,19 @@
                                     </Button.Template>
                                     <TextBlock Text="Créer  →" FontWeight="SemiBold"/>
                                 </Button>
-                                <Border Background="{StaticResource Ai.Tint}" BorderBrush="{StaticResource Ai.Line}" BorderThickness="1"
-                                        CornerRadius="10" Padding="8,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                    <TextBlock x:Name="AiModelChip" Text="⚡ Claude · Opus 5.5 · medium · Web autorisé" FontSize="11" Foreground="{StaticResource Ai.AccentDark}"/>
-                                </Border>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border x:Name="AiModelChipBorder" Background="{StaticResource Ai.Tint}" BorderBrush="{StaticResource Ai.Line}" BorderThickness="1"
+                                            CornerRadius="10" Padding="8,2" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                            ToolTipService.ShowDuration="20000"
+                                            ToolTip="Auto : Claude Opus 5.5 en priorité, Codex GPT-6.3-Astra si Claude n'est pas connecté ou indisponible.">
+                                        <TextBlock x:Name="AiModelChip" Text="⚡ Auto · Opus 5.5 → Codex Astra 6.3 · Web autorisé" FontSize="11" Foreground="{StaticResource Ai.AccentDark}"/>
+                                    </Border>
+                                    <Button x:Name="AiTestButton" Content="Tester" Style="{StaticResource AiSmallButton}" Padding="8,1" FontSize="11"
+                                            Click="AiTestEngines_Click" ToolTip="Tester la connexion à Claude et à Codex"/>
+                                    <Button x:Name="AiCodexLoginButton" Content="Connecter Codex" Style="{StaticResource AiSmallButton}" Padding="8,1" FontSize="11"
+                                            Click="AiCodexLogin_Click" Visibility="Collapsed"
+                                            ToolTip="Se connecter à Codex avec le compte ChatGPT (aussi utilisé par Famille IA)"/>
+                                </StackPanel>
                                 <TextBlock x:Name="AiPromptError" Text="Écris d'abord ta demande" Foreground="#B42318" FontSize="11"
                                            VerticalAlignment="Center" Margin="10,0,0,0" Visibility="Collapsed"/>
                             </DockPanel>

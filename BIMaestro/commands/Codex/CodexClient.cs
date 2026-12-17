@@ -53,6 +53,16 @@ namespace BIMaestro.Codex
             return null;
         }
 
+        // Famille IA and the browser's IA tab use the newest Astra the account offers
+        // (gpt-6.3-astra today), so a newer Astra is picked up without a BIMaestro update.
+        internal static bool IsAstra(string model) =>
+            model != null && System.Text.RegularExpressions.Regex.IsMatch(model, @"^gpt-\d+(\.\d+)?-astra$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        internal static string PreferredModel(System.Collections.Generic.IEnumerable<string> models) =>
+            models.Where(IsAstra)
+                .OrderByDescending(m => Version.TryParse(m.Split('-')[1] + (m.Split('-')[1].Contains(".") ? "" : ".0"), out var v) ? v : new Version(0, 0))
+                .FirstOrDefault();
+
         internal async Task StartAsync(string executable)
         {
             if (!File.Exists(executable) || !string.Equals(Path.GetExtension(executable), ".exe", StringComparison.OrdinalIgnoreCase))

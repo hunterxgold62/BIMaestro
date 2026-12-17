@@ -30,7 +30,8 @@ namespace Famille
     }
 
     // Onglet IA du navigateur : toutes les familles créées par IA sur ce poste et
-    // création rapide en arrière-plan (Claude Opus, sans fenêtre ni éditeur de famille).
+    // création rapide en arrière-plan (auto : Claude Opus 5.5, sinon Codex GPT-6.3-Astra ;
+    // sans fenêtre ni éditeur de famille).
     public partial class FamilyBrowserWindow
     {
         private List<AiFamilyItem> _aiAllItems = new List<AiFamilyItem>();
@@ -46,7 +47,13 @@ namespace Famille
 
         private void OnAiJobFinished(QuickFamilyJob job)
         {
-            Dispatcher.BeginInvoke(new Action(RefreshAiFamilies));
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RefreshAiFamilies();
+                // The job switched to Codex while the chip still says Claude: test again.
+                if (job.ModelId != null && job.ModelId != QuickFamilyService.Model && QuickFamilyService.LastStatus?.Chosen == QuickEngine.Claude)
+                    _ = ProbeAiEnginesAsync();
+            }));
         }
 
         private void RefreshAiFamilies()
@@ -107,6 +114,80 @@ namespace Famille
             if (created.Date == today) return "aujourd'hui " + created.ToString("HH:mm");
             if (created.Date == today.AddDays(-1)) return "hier";
             return created.ToString(created.Year == today.Year ? "d MMM" : "d MMM yyyy", new System.Globalization.CultureInfo("fr-FR"));
+        }
+
+        // ── Moteur auto : Claude Opus 5.5, sinon Codex GPT-6.3-Astra ───────────────
+
+        private bool _aiProbing;
+
+        // Tested when the tab opens, then again after 5 min, never on every click.
+        private void ProbeAiEnginesIfStale()
+        {
+            var last = QuickFamilyService.LastStatus;
+            if (last != null && DateTime.UtcNow - QuickFamilyService.LastStatusUtc < TimeSpan.FromMinutes(5)) { ShowAiEngineStatus(last); return; }
+            _ = ProbeAiEnginesAsync();
+        }
+
+        private async System.Threading.Tasks.Task ProbeAiEnginesAsync()
+        {
+            if (_aiProbing || AiModelChip == null) return;
+            _aiProbing = true;
+            AiTestButton.IsEnabled = false;
+            AiModelChip.Text = "⚡ Auto · test de connexion Claude et Codex…";
+            try { ShowAiEngineStatus(await QuickFamilyService.ProbeAsync()); }
+            catch (Exception ex) { AiModelChip.Text = "⚠ Test de connexion impossible"; AiModelChipBorder.ToolTip = ex.Message; }
+            finally { _aiProbing = false; AiTestButton.IsEnabled = true; }
+        }
+
+        private void ShowAiEngineStatus(QuickEngineStatus status)
+        {
+            if (AiModelChip == null || status == null) return;
+            switch (status.Chosen)
+            {
+                case QuickEngine.Claude:
+                    AiModelChip.Text = "⚡ Auto · Claude Opus 5.5 · medium · Web autorisé";
+                    break;
+                case QuickEngine.Codex:
+                    AiModelChip.Text = "⚡ Auto · Codex " + (status.CodexLabel ?? "Astra") + " · " + status.CodexEffort + " · Web autorisé";
+                    break;
+                default:
+                    AiModelChip.Text = "⚠ Auto · aucune IA connectée";
+                    break;
+            }
+            AiModelChip.Foreground = status.Chosen == QuickEngine.None
+                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB4, 0x23, 0x18))
+                : AiModelChip.TryFindResource("Ai.AccentDark") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DarkSlateBlue;
+            AiModelChipBorder.ToolTip =
+                "Auto : Claude Opus 5.5 en priorité, Codex si Claude n'est pas connecté ou indisponible.\n\n" +
+                (status.ClaudeReady ? "✔ " : "✖ ") + status.ClaudeDetail + "\n" +
+                (status.CodexReady ? "✔ " : "✖ ") + status.CodexDetail;
+            AiCodexLoginButton.Visibility = status.CodexSignedIn ? Visibility.Collapsed : Visibility.Visible;
+            AiCodexLoginButton.ToolTip = status.CodexInstalled
+                ? "Se connecter à Codex avec le compte ChatGPT (aussi utilisé par Famille IA)"
+                : "Codex n'est pas installé sur ce poste : installe l'application Codex, puis reviens ici.";
+        }
+
+        private void AiTestEngines_Click(object sender, RoutedEventArgs e) => _ = ProbeAiEnginesAsync();
+
+        private async void AiCodexLogin_Click(object sender, RoutedEventArgs e)
+        {
+            AiCodexLoginButton.IsEnabled = false;
+            try
+            {
+                await QuickFamilyService.StartCodexLoginAsync(succeeded => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    AiCodexLoginButton.IsEnabled = true;
+                    AiCodexLoginButton.Content = "Connecter Codex";
+                    if (succeeded) _ = ProbeAiEnginesAsync();
+                    else { AiPromptError.Text = "Connexion Codex non terminée"; AiPromptError.Visibility = Visibility.Visible; }
+                })));
+                AiCodexLoginButton.Content = "Termine la connexion dans le navigateur…";
+            }
+            catch (Exception ex)
+            {
+                AiCodexLoginButton.IsEnabled = true;
+                MessageBox.Show(this, ex.Message, "Connecter Codex", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         // ── Saisie rapide ──────────────────────────────────────────────────────────

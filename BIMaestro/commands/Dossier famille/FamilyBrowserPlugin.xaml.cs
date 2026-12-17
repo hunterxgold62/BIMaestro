@@ -5643,7 +5643,7 @@ namespace Famille
         {
             if (!ReferenceEquals(sender, e.OriginalSource)) return;
             UpdateGhostFollowMode();
-            if (AiTabItem?.IsSelected == true) RefreshAiFamilies();
+            if (AiTabItem?.IsSelected == true) { RefreshAiFamilies(); ProbeAiEnginesIfStale(); }
             if (_tutorialCatalogActive && SettingsTabItem?.IsSelected == true)
                 BIMaestro.Tutorials.DemoTourService.ReportAction(this, "settings-open");
             if (_tutorialCatalogActive && FavoritesTabItem?.IsSelected == true &&
