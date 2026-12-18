@@ -31,11 +31,70 @@ namespace BIMaestro.Navisworks.Services
         private static readonly System.Reflection.PropertyInfo PreventPropertyExport =
             typeof(PublishProperties).GetProperty("PreventObjectPropertyExport");
 
+        private static void ReadProjection(string label, HashSet<string> codes)
+        {
+            if (string.IsNullOrWhiteSpace(label) || label.Length > 512) return;
+            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                label.ToUpperInvariant(), @"EPSG[\s:/_-]*([0-9]{4,6})\b|^\s*(2154|2272|39(?:4[2-9]|50))\s*$|\b(?:RGF93[ ._-]*)?CC[ ._-]?(4[2-9]|50)\b|\b(?:LAMBERT[ ._-]?93|L93|PA83[ ._-]?SF)\b"))
+            {
+                string id = match.Groups[1].Success ? match.Groups[1].Value :
+                    match.Groups[2].Success ? match.Groups[2].Value :
+                    match.Groups[3].Success ? "39" + match.Groups[3].Value :
+                    match.Value.StartsWith("PA83", StringComparison.Ordinal) ? "2272" : "2154";
+                codes.Add(id);
+            }
+        }
+
+        private static string Projection(HashSet<string> codes, double east, double north)
+        {
+            if (codes.Count > 1) return "";
+            if (codes.Count == 1)
+            {
+                foreach (string code in codes)
+                {
+                    int id = int.Parse(code, System.Globalization.CultureInfo.InvariantCulture);
+                    if (id == 2154 || id == 2272 || (id >= 3942 && id <= 3950)) return "EPSG:" + code;
+                }
+                return "";
+            }
+            // Only suggest a grid in the non-overlapping part of French ranges.
+            if (east > 0 && east < 1100000 && north > 5980000 && north < 7300000)
+                return "Lambert 93 (estimé)";
+            if (east > 1350000 && east < 2300000)
+                for (int zone = 42; zone <= 50; zone++)
+                    if (Math.Abs(north - ((zone - 41) * 1000000 + 200000)) < 160000)
+                        return "CC" + zone + " (estimé)";
+            return "";
+        }
+
+        private static void ReadSiteProperties(ModelItem item, HashSet<string> codes)
+        {
+            foreach (var group in item.PropertyCategories)
+            foreach (var prop in group.Properties)
+            {
+                string key = (group.Name + " " + group.DisplayName + " " + prop.Name + " " + prop.DisplayName).ToUpperInvariant();
+                if (!key.Contains("EPSG") && !key.Contains("CRS") && !key.Contains("PROJECTION") &&
+                    !key.Contains("COORD") && !key.Contains("GÉORÉF") && !key.Contains("GEOREF") &&
+                    !key.Contains("SYSTÈME GÉOD") && !key.Contains("SPATIALREF")) continue;
+                var value = prop.Value;
+                if (value == null || value.IsNone) continue;
+                ReadProjection(value.IsDisplayString ? value.ToDisplayString() :
+                    value.IsIdentifierString ? value.ToIdentifierString() : value.ToString(), codes);
+            }
+        }
+
         // Read the Navisworks document and COM fragments on its UI thread.
         public static async Task<(GameSceneData Scene, List<int> ModelIndexByElement)> CaptureAsync(Document document, string title,
             IReadOnlyList<Model> models, IReadOnlyList<WebModelScope> scopes, IProgress<string> progress, CancellationToken cancellation, Media3D.Vector3D? sourceOrigin)
         {
             var scene = new GameSceneData { ViewName = "Navisworks", SourceDocumentId = "navisworks:" + HashKey(Path.GetFullPath(document.FileName).ToUpperInvariant()) };
+            // COM fragments already include each model's placement in document
+            // world coordinates. NormalizeCoordinates stores the world pivot
+            // in SourceOrigin (feet). The viewer adds it back exactly once.
+            scene.SourceSharedOrigin = new double[] { 0, 0, 0 };
+            scene.SourceSharedXAxis = new double[] { 1, 0, 0 };
+            scene.SourceSharedSiteName = "Navisworks · Repère monde";
+            var codes = new HashSet<string>();
             scene.MepGraph.DocumentTitle = title;
             scene.MepGraph.ScenarioCanPersist = true;
             double scale = UnitConversion.ScaleFactor(document.Units, Units.Feet);
@@ -64,7 +123,8 @@ namespace BIMaestro.Navisworks.Services
                 string modelKey = HashKey((model.FileName ?? lot ?? "").ToUpperInvariant());
                 bool canExportProperties = publish == null || !Equals(PreventPropertyExport?.GetValue(publish), true);
                 var stack = new Stack<(ModelItem Item, NavisworksBimMetadata Owner, string Level)>();
-                stack.Push((model.RootItem, null, ""));
+                var root = model.RootItem;
+                stack.Push((root, null, ""));
                 while (stack.Count > 0)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -77,6 +137,11 @@ namespace BIMaestro.Navisworks.Services
 
                     var (item, owner, level) = stack.Pop();
                     if (item.IsHidden) continue;
+
+                    if (canExportProperties && (ReferenceEquals(item, root) || owner == null ||
+                        (item.ClassName ?? "").IndexOf("IfcSite", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        (item.ClassName ?? "").IndexOf("IfcProject", StringComparison.OrdinalIgnoreCase) >= 0))
+                        ReadSiteProperties(item, codes);
 
                     NavisworksBimMetadata metadata = null;
                     if (canExportProperties && (owner == null || item.IsComposite || item.IsInsert))
@@ -163,6 +228,8 @@ namespace BIMaestro.Navisworks.Services
             }
 
             if (scene.Meshes.Count > 0) scene.NormalizeCoordinates(eye, forward, useMeshBounds: true, sourceOrigin: sourceOrigin);
+            scene.SourceCrs = Projection(codes, scene.SourceOrigin.X * 0.3048, scene.SourceOrigin.Y * 0.3048);
+            progress.Report("Projection Navisworks · " + (scene.SourceCrs.Length == 0 ? "à confirmer dans le Viewer" : scene.SourceCrs));
             return (scene, modelIndexByElement);
         }
 

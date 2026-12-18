@@ -50,7 +50,12 @@ namespace BIMaestro.VideoGames
                 if (new FileInfo(_path).Length > 10 * 1024 * 1024) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.FileTooLarge"));
                 var data = JObject.Parse(File.ReadAllText(_path)); _path = null;
 #if REVIT2025_OR_GREATER || REVIT2024
-                if ((string?)data["kind"] == "bimaestro-site") { GameSiteImport.Run(document, data); return; }
+                if ((string?)data["kind"] == "bimaestro-site")
+                {
+                    try { GameSiteImport.Run(document, data); }
+                    catch (Exception error) { TaskDialog.Show("BIMaestro · Import du site", error.Message); }
+                    return;
+                }
 #endif
                 if ((int?)data["schemaVersion"] != 1 || (string?)data["kind"] != "bimaestro-reservations" || (string?)data["units"] != "revit-internal-feet")
                     throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.UnrecognizedOpeningsFileFormat"));
