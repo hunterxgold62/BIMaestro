@@ -182,7 +182,7 @@
     <PackageReference Include="System.Net.Http">
       <Version>4.3.4</Version>
     </PackageReference>
-    <PackageReference Include="System.Net.Http.Json">
+    <PackageReference Include="System.Net.Http.Json" Condition="'$(UsingMicrosoftNETSdk)' != 'true'">
       <Version>9.0.8</Version>
     </PackageReference>
     <PackageReference Include="System.Runtime">
@@ -209,7 +209,8 @@
     <PackageReference Include="System.Text.Encoding.CodePages">
       <Version>8.0.0</Version>
     </PackageReference>
-    <PackageReference Include="System.Text.Json">
+    <!-- .NET 8 / 10 (Revit 2025+) fournit déjà System.Text.Json : une version plus récente entre en conflit avec celle chargée par Revit. -->
+    <PackageReference Include="System.Text.Json" Condition="'$(UsingMicrosoftNETSdk)' != 'true'">
       <Version>9.0.8</Version>
     </PackageReference>
     <PackageReference Include="System.Text.RegularExpressions">
@@ -295,6 +296,11 @@
     <Compile Include="commands\MEP Booster\MotorMeshCollision.cs" />
     <Compile Include="commands\MEP Booster\MotorDoorPortal.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceWorkbench.cs" />
+    <Compile Include="commands\De STEP à Revit\StepToRevitCommand.cs" />
+    <Compile Include="commands\De STEP à Revit\StepToRevitHelpers.cs" />
+    <Compile Include="commands\De STEP à Revit\WeightBudget.cs" />
+    <Compile Include="commands\De STEP à Revit\ConnectorPicker3DWindow.cs" />
+    <Compile Include="commands\De STEP à Revit\ConnectorReviewWindow.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceAutoconfiguration.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceCorrectionMemory.cs" />
     <Compile Include="commands\MEP Booster\MaintenanceCorrectionData.cs" />
@@ -1132,6 +1138,7 @@
     <EmbeddedResource Include="Resources\Chatbot + élémet.png" />
     <EmbeddedResource Include="Resources\Famille IA.png" />
     <EmbeddedResource Include="Resources\Clash 3D.png" />
+    <EmbeddedResource Include="Resources\De STEP a Revit.png" />
     <EmbeddedResource Include="Resources\Convertir paramètres %282%29.png" />
     <EmbeddedResource Include="Resources\Correction de texte IA %282%29.png" />
     <EmbeddedResource Include="Resources\Couleur oui non.png" />

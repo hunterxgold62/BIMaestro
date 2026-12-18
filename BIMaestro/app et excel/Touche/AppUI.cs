@@ -74,6 +74,7 @@ public partial class AppUI : IExternalApplication
 
             new RibbonPanelDefinition("Beta", new List<RibbonItemDefinition>
             {
+                new RibbonItemDefinition("StepToRevit", "De STEP à Revit", panel => AddPushButton(panel, "StepToRevit", "De STEP\nà Revit", assemblyPath, "BIMaestro.StepToRevit.StepToRevitCommand", "De STEP a Revit.png", "Transforme un fichier CAO fabricant (STEP ou SAT) en famille Revit à 3 niveaux de détail : boîte en Grossier, volumes simples en Moyen, modèle complet en Fin. Cliquez ensuite les raccordements dans l'aperçu 3D. Les familles sont enregistrées dans Documents\\BIMaestro\\De STEP à Revit.")),
                 new RibbonItemDefinition("MaintenanceWorkbench", "Maintenance MEP", panel => AddPushButton(panel, "MaintenanceWorkbench", "Maintenance\nMEP", assemblyPath, "BIMaestro.MepBooster.MaintenanceWorkbenchCommand", "Maintenance MEP.png", "Visualisez une intervention dans son environnement : sortie d’un moteur avec virages et portes, manœuvre d’un volant / levier / chaîne avec opérateur, ou retrait d’un filtre / actionneur. Assistant guidé, repères pointés dans Revit, cotes réglables et obstacles identifiés. Contrôle géométrique ; procédure et efforts restent à confirmer.")),
                 new RibbonItemDefinition(
                     "RevitGameCommand",
