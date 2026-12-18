@@ -583,6 +583,7 @@
       <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
     </Compile>
     <Compile Include="commands\Dossier famille\FamilyIndexService.cs" />
+    <Compile Include="commands\Dossier famille\FamilyFreshnessTracker.cs" />
     <Compile Include="commands\Dossier famille\FamilySearchMetadata.cs" />
     <Compile Include="commands\Dossier famille\FamilySearchReviewWindow.xaml.cs">
       <DependentUpon>FamilySearchReviewWindow.xaml</DependentUpon>

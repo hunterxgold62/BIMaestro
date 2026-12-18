@@ -57,8 +57,6 @@ namespace Famille
         private readonly string configFile = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Navigateur de Familles"), "Config.txt");
         private readonly string pathsFile = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Navigateur de Familles"), "CheminsFamille.json");
         private readonly string workFolder = Path.Combine(global::BIMaestro.Storage.UserDataStorage.Root, "FamilleRevit");
-        private static readonly TimeSpan NewFamilyAge = TimeSpan.FromDays(14);
-        private static readonly TimeSpan UpdatedFamilyAge = TimeSpan.FromDays(14);
         private List<string> _newFamilyPaths = new();
         private List<string> _updatedFamilyPaths = new();
         private FreshnessFolderKind _activeFreshnessFolder;
@@ -511,8 +509,8 @@ namespace Famille
                 .Where(File.Exists)
                 .Select(CreateFamilyItemFromPath)
                 .OrderByDescending(f => kind == FreshnessFolderKind.New
-                    ? f.CreatedUtc
-                    : f.LastModifiedUtc)
+                    ? FamilyFreshnessTracker.GetFirstSeenUtc(f.Path)
+                    : FamilyFreshnessTracker.GetChangedUtc(f.Path))
                 .ThenBy(f => f.Name, NaturalSort.Strings));
 
         }
@@ -529,36 +527,28 @@ namespace Famille
                 return;
             }
 
-            IEnumerable<string> paths;
+            List<string> paths;
             try
             {
                 paths = Directory.EnumerateFiles(rootFolderPath, "*.rfa", SearchOption.AllDirectories).ToList();
             }
             catch
             {
-                paths = Enumerable.Empty<string>();
+                paths = new List<string>();
             }
 
+            // NEW / MAJ d'après l'empreinte du contenu (index propre au poste) :
+            // une bibliothèque recopiée en entier ne repasse pas tout en NEW.
             foreach (var path in paths)
             {
-                try
-                {
-                    var info = new FileInfo(path);
-                    if (!info.Exists)
-                        continue;
-
-                    var createdUtc = info.CreationTimeUtc;
-                    var modifiedUtc = info.LastWriteTimeUtc;
-                    if (IsNewFamily(createdUtc))
-                        newFamilies.Add((path, createdUtc));
-                    else if (IsUpdatedFamily(createdUtc, modifiedUtc))
-                        updatedFamilies.Add((path, modifiedUtc));
-                }
-                catch
-                {
-                    // Un fichier inaccessible ne doit pas bloquer l'ouverture.
-                }
+                if (FamilyFreshnessTracker.IsNew(path))
+                    newFamilies.Add((path, FamilyFreshnessTracker.GetFirstSeenUtc(path) ?? DateTime.MinValue));
+                else if (FamilyFreshnessTracker.IsUpdated(path))
+                    updatedFamilies.Add((path, FamilyFreshnessTracker.GetChangedUtc(path) ?? DateTime.MinValue));
             }
+
+            if (FamilyFreshnessTracker.NeedsScan(rootFolderPath, paths))
+                StartFreshnessScan(rootFolderPath, paths);
 
             _newFamilyPaths = newFamilies
                 .OrderByDescending(f => f.Date)
@@ -568,6 +558,31 @@ namespace Famille
                 .OrderByDescending(f => f.Date)
                 .Select(f => f.Path)
                 .ToList();
+        }
+
+        private async void StartFreshnessScan(string scannedRoot, List<string> paths)
+        {
+            bool badgesChanged;
+            try
+            {
+                badgesChanged = await FamilyFreshnessTracker.ScanAsync(scannedRoot, paths);
+            }
+            catch
+            {
+                return;
+            }
+
+            // Réaffiche la racine seulement si l'utilisateur y est encore, sans
+            // recherche en cours, pour ne pas interrompre ce qu'il consulte.
+            if (!badgesChanged || !IsLoaded ||
+                !string.Equals(rootFolderPath, scannedRoot, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(currentFolderPath, rootFolderPath, StringComparison.OrdinalIgnoreCase) ||
+                _activeFreshnessFolder != FreshnessFolderKind.None ||
+                _globalSearchMode ||
+                !string.IsNullOrWhiteSpace(SearchBox?.Text))
+                return;
+
+            RefreshCurrentFolder();
         }
 
         private string GetNavigableParentPath(string path)
@@ -2019,10 +2034,10 @@ namespace Famille
                     return false;
             }
 
-            if (query.IsNew && !IsNewFamily(entry.CreatedUtc))
+            if (query.IsNew && !FamilyFreshnessTracker.IsNew(entry.Path))
                 return false;
 
-            if (query.IsUpdated && !IsUpdatedFamily(entry.CreatedUtc, entry.LastModifiedUtc))
+            if (query.IsUpdated && !FamilyFreshnessTracker.IsUpdated(entry.Path))
                 return false;
 
             return true;
@@ -2084,8 +2099,8 @@ namespace Famille
             if (query.HasDocumentation.HasValue && entry.HasDocumentation != query.HasDocumentation.Value) return false;
             if (query.HasCatalogImage.HasValue && entry.HasCatalogImage != query.HasCatalogImage.Value) return false;
             if (query.IsFavorite.HasValue && IsFavoritePath(entry.Path) != query.IsFavorite.Value) return false;
-            if (query.IsNew && !IsNewFamily(entry.CreatedUtc)) return false;
-            if (query.IsUpdated && !IsUpdatedFamily(entry.CreatedUtc, entry.LastModifiedUtc)) return false;
+            if (query.IsNew && !FamilyFreshnessTracker.IsNew(entry.Path)) return false;
+            if (query.IsUpdated && !FamilyFreshnessTracker.IsUpdated(entry.Path)) return false;
             return true;
         }
 
@@ -2276,24 +2291,6 @@ namespace Famille
             {
                 return false;
             }
-        }
-
-        private static bool IsNewFamily(DateTime? createdUtc)
-        {
-            if (!createdUtc.HasValue)
-                return false;
-
-            var age = DateTime.UtcNow - createdUtc.Value;
-            return age >= TimeSpan.Zero && age <= NewFamilyAge;
-        }
-
-        private static bool IsUpdatedFamily(DateTime? createdUtc, DateTime? modifiedUtc)
-        {
-            if (!modifiedUtc.HasValue || IsNewFamily(createdUtc))
-                return false;
-
-            var age = DateTime.UtcNow - modifiedUtc.Value;
-            return age >= TimeSpan.Zero && age <= UpdatedFamilyAge;
         }
 
         private sealed class FamilySearchQuery
@@ -6254,8 +6251,6 @@ namespace Famille
             set { if (_fileSizeBytes != value) { _fileSizeBytes = value; OnPropertyChanged(nameof(FileSizeBytes)); } }
         }
 
-        private static readonly TimeSpan NewBadgeAge = TimeSpan.FromDays(14);
-        private static readonly TimeSpan UpdatedBadgeAge = TimeSpan.FromDays(14);
 
         private DateTime? _createdUtc;
         public DateTime? CreatedUtc
@@ -6291,23 +6286,11 @@ namespace Famille
             set { if (_hasCatalogImage != value) { _hasCatalogImage = value; OnPropertyChanged(nameof(HasCatalogImage)); } }
         }
 
-        public bool IsNew
-        {
-            get
-            {
-                if (!CreatedUtc.HasValue)
-                    return false;
+        // Badges d'après l'empreinte du contenu (voir FamilyFreshnessTracker),
+        // et non d'après les dates Windows, que les recopies remettent à zéro.
+        public bool IsNew => !IsFolder && FamilyFreshnessTracker.IsNew(Path);
 
-                var age = DateTime.UtcNow - CreatedUtc.Value;
-                return age >= TimeSpan.Zero && age <= NewBadgeAge;
-            }
-        }
-
-        public bool IsUpdated =>
-            !IsNew &&
-            LastModifiedUtc.HasValue &&
-            DateTime.UtcNow - LastModifiedUtc.Value >= TimeSpan.Zero &&
-            DateTime.UtcNow - LastModifiedUtc.Value <= UpdatedBadgeAge;
+        public bool IsUpdated => !IsFolder && FamilyFreshnessTracker.IsUpdated(Path);
 
         private bool _documentationAvailable;
         public bool DocumentationAvailable
