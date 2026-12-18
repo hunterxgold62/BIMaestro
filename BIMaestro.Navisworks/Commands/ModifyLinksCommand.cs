@@ -14,10 +14,19 @@ namespace BIMaestro.Navisworks.Commands
         Icon = "Links16.png", LargeIcon = "Links32.png")]
     [Command("BIMA_PUBLISH_WEB", DisplayName = "Publier sur le web",
         Icon = "Publish16.png", LargeIcon = "Publish32.png")]
+    [Command("BIMA_STORAGE", DisplayName = "Mes maquettes WEB",
+        Icon = "Storage16.png", LargeIcon = "Storage32.png")]
     public sealed class ModifyLinksCommand : CommandHandlerPlugin
     {
         public override int ExecuteCommand(string name, params string[] parameters)
         {
+            if (name == "BIMA_STORAGE")
+            {
+                using var window = new BIMaestro.VideoGames.WebStorageWindow(() =>
+                    PublishWebWindow.ValidateLicenseAsync(PublishWebWindow.ResolveLicenseUser(), System.Threading.CancellationToken.None));
+                window.ShowDialog(NavApplication.Gui.MainWindow);
+                return 0;
+            }
             if (name == "BIMA_PUBLISH_WEB") return PublishWeb();
             if (name != "BIMA_MODIFY_LINKS") return 0;
             try

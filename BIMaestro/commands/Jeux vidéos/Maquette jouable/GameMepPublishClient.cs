@@ -277,19 +277,24 @@ namespace BIMaestro.VideoGames
             Save(graph, state);
         }
 
+        internal async Task<WebStorageSummary> ListStorageAsync()
+        {
+            object response = await PostAsync(new { action = "publication-list" }, CancellationToken.None);
+            return JsonConvert.DeserializeObject<WebStorageSummary>(response.ToString());
+        }
+
+        internal async Task DeletePublicationAsync(string publicationId, string scope, CancellationToken token)
+        {
+            await PostAsync(new { action = "manage", command = "delete", scope, publicationId }, token);
+        }
+
         public async Task DeleteAsync(
             GameMepGraphData graph,
             GameMepShareState state,
             string scope,
             CancellationToken cancellationToken)
         {
-            try { await PostAsync(new
-            {
-                action = "manage",
-                command = "delete",
-                scope,
-                publicationId = state.PublicationId
-            }, cancellationToken); }
+            try { await DeletePublicationAsync(state.PublicationId, scope, cancellationToken); }
             catch (PublicationRequestException exception) when (
                 exception.StatusCode == System.Net.HttpStatusCode.NotFound)
             {

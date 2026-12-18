@@ -262,6 +262,31 @@ async function cleanupAbandonedExports() {
   if (batchFailed) throw new HttpError(503, "Nettoyage des envois abandonnés incomplet");
 }
 
+async function publicationList(req: Request) {
+  const { licenseHash } = await licenseIdentity(req);
+  const items = [];
+  const now = Date.now();
+  for (let offset = 0; ; offset += 100) {
+    const { data, error } = await admin.from("mep_publications")
+      .select("id,name,expires_at,revoked_at,active_revision,revision_counter,upload_until,pending_upload_bytes,mep_exports(revision,package_bytes)")
+      .eq("owner_license_hash", licenseHash).order("id").range(offset, offset + 99);
+    if (error || !data) throw new HttpError(503, "Liste des maquettes indisponible");
+    for (const row of data) {
+      const size = (revision: number) => Number(row.mep_exports.find(e => e.revision === revision)?.package_bytes ?? 0);
+      const active = !row.revoked_at && Date.parse(row.expires_at) > now;
+      const busy = Date.parse(row.upload_until) > now;
+      // Same reservation rule as mep_license_storage_usage during replacement.
+      const pending = busy && row.revision_counter > row.active_revision
+        ? Number(row.pending_upload_bytes ?? size(row.revision_counter)) : 0;
+      items.push({ id: row.id, name: row.name, busy,
+        bytes: Math.max(active ? size(row.active_revision) : 0, pending),
+        days: active && size(row.active_revision) ? Math.ceil((Date.parse(row.expires_at) - now) / 86400000) : 0 });
+    }
+    if (data.length < 100) break;
+  }
+  return { items, limitBytes: licenseStorageBytes, usedBytes: items.reduce((sum, item) => sum + item.bytes, 0) };
+}
+
 async function publicationQuota(req: Request) {
   const identity = await licenseIdentity(req);
   const { data: usage, error } = await admin.rpc("mep_license_storage_usage", {
@@ -878,6 +903,7 @@ serve(async (req) => {
       }
       case "publish-asset": result = await publishAsset(req, body); break;
       case "tile": result = await tileUrl(body); break;
+      case "publication-list": result = await publicationList(req); break;
       case "publication-quota": result = await publicationQuota(req); break;
       case "publish-start": result = await startPublication(req, body); break;
       case "publish-complete": result = await completePublication(req, body); break;

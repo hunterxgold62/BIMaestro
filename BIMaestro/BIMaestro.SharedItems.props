@@ -397,6 +397,7 @@
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepReplayStore.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepWebPackage.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepPublishClient.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\WebStorageWindow.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepShareWindow.xaml.cs">
       <DependentUpon>GameMepShareWindow.xaml</DependentUpon>
     </Compile>
@@ -1189,6 +1190,7 @@
     <EmbeddedResource Include="Resources\3D.jpg" />
     <EmbeddedResource Include="Resources\Maquette MEP v2.png" />
     <EmbeddedResource Include="Resources\PublishWeb.png" />
+    <EmbeddedResource Include="Resources\WebStorage.png" />
     <EmbeddedResource Include="Resources\ImportWeb.png" />
     <EmbeddedResource Include="Resources\Maintenance MEP.png" />
     <EmbeddedResource Include="Resources\MEP Booster vanne rotation.png" />

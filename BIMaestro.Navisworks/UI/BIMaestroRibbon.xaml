@@ -16,6 +16,8 @@
           Text="Modifier les liens" ShowText="True" ShowImage="True" Size="Large" KeyTip="ML" />
         <local:NWRibbonButton x:Uid="BIMA_WEB_BUTTON" Id="BIMA_PUBLISH_WEB"
           Text="Publier sur le web" ShowText="True" ShowImage="True" Size="Large" KeyTip="PW" />
+        <local:NWRibbonButton x:Uid="BIMA_STORAGE_BUTTON" Id="BIMA_STORAGE"
+          Text="Mes maquettes WEB" ShowText="True" ShowImage="True" Size="Large" KeyTip="MW" />
       </RibbonPanelSource>
     </RibbonPanel>
   </RibbonTab>

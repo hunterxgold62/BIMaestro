@@ -117,6 +117,19 @@ namespace BIMaestro.VideoGames
 
     [Transaction(TransactionMode.Manual)]
     [Regeneration(RegenerationOption.Manual)]
+    public sealed class WebStorageCommand : BaseTrackedCommand
+    {
+        protected override string ButtonId => "WebStorageCommand";
+        protected override Result OnExecute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            using var window = new WebStorageWindow(() => Task.FromResult(global::BIMaestroApp.LicenseJwt));
+            window.ShowDialog(new WebStorageWindow.Owner(commandData.Application.MainWindowHandle));
+            return Result.Succeeded;
+        }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    [Regeneration(RegenerationOption.Manual)]
     public sealed class ImportMepWebCommand : BaseTrackedCommand
     {
         protected override string ButtonId => "ImportMepWebCommand";

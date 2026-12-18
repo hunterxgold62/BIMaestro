@@ -57,6 +57,7 @@
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepReplayStore.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepWebPackage.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepPublishClient.cs" />
+    <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\WebStorageWindow.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepDirectionExplanation.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepNetworkTrace.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepCalculation.cs" />

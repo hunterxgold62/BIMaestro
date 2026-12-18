@@ -89,7 +89,7 @@ namespace BIMaestro.Navisworks.UI
         private CancellationTokenSource _operation;
         private bool _canPublish;
 
-        private static string ResolveLicenseUser()
+        internal static string ResolveLicenseUser()
         {
             string user = NetSupport.TryReadRevitUsernameFromIni();
             return string.IsNullOrWhiteSpace(user) ? Environment.UserName : user.Trim();
@@ -400,7 +400,7 @@ namespace BIMaestro.Navisworks.UI
             }
         }
 
-        private static Task<string> ValidateLicenseAsync(string user, CancellationToken cancellation) =>
+        internal static Task<string> ValidateLicenseAsync(string user, CancellationToken cancellation) =>
             Task.Run(() => NetSupport.ValidateLicense(user, NetSupport.ComputeMachineId()), cancellation);
 
         private async Task PublishAsync(CancellationToken cancellation)
