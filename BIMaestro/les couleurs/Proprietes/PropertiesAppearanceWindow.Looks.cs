@@ -241,6 +241,7 @@ namespace BIMaestro.PropertiesAppearance
             rule.Style = AppearanceStyles.Store(set);
             if (rule.Light.IsEmpty && rule.Dark.IsEmpty) { rule.Light.Text = DefaultColor; rule.AutoTint = true; }
             _loading = true; _enabled.IsChecked = true; _loading = false; Changed(); LoadColors();
+            TutorialAction?.Invoke("look-applied");
         }
         // One color: the pale background and the dark variant are derived automatically.
         private void ApplySwatch(string hex)
@@ -251,6 +252,7 @@ namespace BIMaestro.PropertiesAppearance
             rule.Light = new PaletteColors { Text = c.ToString(), Background = AppearanceStyles.Mix(Colors.White, c, .12).ToString() };
             rule.Dark = new PaletteColors(); rule.AutoTint = true;
             _loading = true; _enabled.IsChecked = true; _loading = false; Changed(); LoadColors();
+            TutorialAction?.Invoke("look-applied");
         }
     }
 }

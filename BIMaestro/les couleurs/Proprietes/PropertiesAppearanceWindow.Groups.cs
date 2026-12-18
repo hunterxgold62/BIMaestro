@@ -13,12 +13,17 @@ namespace BIMaestro.PropertiesAppearance
         private readonly TextBox _groupRenameName=new TextBox {Height=36,Padding=new Thickness(7,3,7,3),Margin=new Thickness(0,0,0,7),MaxLength=80};
         private readonly StackPanel _groupTools=new StackPanel {Margin=new Thickness(0,12,0,12)};
         private sealed class GroupDestination {internal string Key,Name;public override string ToString()=>Name;}
-        // Appearance tutorial hooks: "context-refreshed", "group-created", "parameter-grouped:<label>".
+        // Appearance tutorial hooks: "context-refreshed", "theme-applied", "theme-revit", "look-applied", "group-created", "parameter-grouped:<label>".
         internal event Action<string> TutorialAction;
         // "+ Nouveau groupe" and its name field; the tutorial opens and points at it.
         internal FrameworkElement GroupCreator { get; private set; }
         private FrameworkElement _groupCreation;
         internal void OpenGroupCreation() { if (_groupCreation != null) _groupCreation.Visibility = Visibility.Visible; }
+        // Ready-made themes, the Rules tab, and a way back to the themes page for the tutorial.
+        internal FrameworkElement ThemeTiles => _themeTiles;
+        internal FrameworkElement RulesTabButton => _rulesTab;
+        internal void ShowThemesForTutorial() { ShowTab(false); _selected = null; LoadColors(); RenderRows(); }
+        internal void ShowAppearanceTabForTutorial() => ShowTab(false);
         internal bool HasPreviewParameter(params string[] labels)=>_context?.PreviewRows?.Any(r=>!r.Header&&!r.ReadOnly&&
             labels.Any(l=>string.Equals((r.Label??"").Trim(),l,StringComparison.OrdinalIgnoreCase)))==true;
         private List<AppearanceCustomGroup> EditableGroups()

@@ -101,6 +101,7 @@ namespace BIMaestro.PropertiesAppearance
             }
             _loading = true; _enabled.IsChecked = true; _loading = false; Changed(); LoadColors();
             Notify(UiLanguage.Get(theme == null ? "PropertiesAppearanceWindow.ThemeRevitApplied" : "PropertiesAppearanceWindow.ThemeApplied"));
+            TutorialAction?.Invoke(theme == null ? "theme-revit" : "theme-applied");
         }
         // Themes while nothing is selected, the editor once a row is clicked.
         private void UpdateHome()

@@ -183,6 +183,7 @@ namespace BIMaestro.Tutorials
                 new DemoStep(UiLanguage.Get("DemoTourService.AddAFamilyToFavorites"), UiLanguage.Get("DemoTourService.TwoChairsAreAlreadyFavoritesForTheExample"), "TutorialFavoriteStar", completionEvent: "favorite-added"),
                 new DemoStep(UiLanguage.Get("DemoTourService.FindYourFavorites"), UiLanguage.Get("DemoTourService.OpenTheFavoritesTabTheStarredFamilyShould"), "FavoritesTabItem", completionEvent: "favorites-open"),
                 new DemoStep(UiLanguage.Get("DemoTourService.CollectionsAndLoading"), UiLanguage.Get("DemoTourService.TheCollectionListLetsYouGroupSeveralFamilies"), "CollectionCombo", true),
+                new DemoStep(UiLanguage.Get("DemoTourService.TheAiTab"), UiLanguage.Get("DemoTourService.TheAiTabGathersFamiliesCreatedByAi"), "AiTabItem", true),
                 new DemoStep(UiLanguage.Get("DemoTourService.BackToFolders"), UiLanguage.Get("DemoTourService.ReopenTheFoldersTabToContinueTheExercise"), "FoldersTabItem", completionEvent: "folders-open"),
                 new DemoStep(UiLanguage.Get("DemoTourService.ViewAFamilyIn3D"), UiLanguage.Get("DemoTourService.OnAFamilyCardClickThe3DButton"), "GroupedFamilyListView", completionEvent: "preview-3d"),
                 new DemoStep(UiLanguage.Get("DemoTourService.OpenTheSettings"), UiLanguage.Get("DemoTourService.ClickSettingsToSeeWhereFoldersAreConfigured"), "SettingsTabItem", completionEvent: "settings-open"),

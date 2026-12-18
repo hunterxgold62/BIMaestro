@@ -17,7 +17,7 @@ namespace Couleur
         private bool _appearanceGuideStepCompleted;
         private Color _appearanceBackgroundInitialColor;
         private readonly HashSet<BrowserIconRule> _appearanceTouchedIcons = new HashSet<BrowserIconRule>();
-        private const int AppearanceGuideStepCount = 21;
+        private const int AppearanceGuideStepCount = 24;
         private AdornerLayer _appearanceGuideLayer;
         private AppearanceGuideAdorner _appearanceGuideHighlight;
 
@@ -106,9 +106,11 @@ namespace Couleur
                 {
                     if (action == "context-refreshed" && _propertiesEditor.HasPreviewParameter("Zone de coupe", "Section Box"))
                         CompleteAppearanceGuideStep(14);
-                    else if (action == "group-created") CompleteAppearanceGuideStep(15);
+                    else if (action == "theme-applied") CompleteAppearanceGuideStep(15);
+                    else if (action == "look-applied") CompleteAppearanceGuideStep(16);
+                    else if (action == "group-created") CompleteAppearanceGuideStep(17);
                     else if (action == "parameter-grouped:Zone de coupe" || action == "parameter-grouped:Section Box")
-                        CompleteAppearanceGuideStep(16);
+                        CompleteAppearanceGuideStep(18);
                 }));
             ViewsAndFoldersTab.PreviewMouseLeftButtonUp += (_, __) => CompleteAppearanceGuideStep(3);
             AppearanceTabs.SelectionChanged += (_, args) =>
@@ -194,7 +196,9 @@ namespace Couleur
 
         private void CompleteAppearanceGuideStep(int expectedStep)
         {
-            if (_appearanceGuideStep != expectedStep || _appearanceGuideStepCompleted) return;
+            // Properties steps 15-18 never block Next, but the real action still moves on by itself.
+            bool advancesWhenDone = expectedStep >= 15 && expectedStep <= 18;
+            if (_appearanceGuideStep != expectedStep || (_appearanceGuideStepCompleted && !advancesWhenDone)) return;
             _appearanceGuideStepCompleted = true;
             if (expectedStep == 7)
             {
@@ -308,34 +312,54 @@ namespace Couleur
                     AppearanceTabs.SelectedItem = PropertiesTab;
                     target = PropertiesEditorHost;
                     title = "Partir d’une vue 3D";
-                    description = "L’onglet Propriétés règle les couleurs, l’ordre et les groupes de paramètres. Pour l’exercice, active une vue 3D dans Revit sans rien sélectionner, puis clique sur « Actualiser la sélection ». Le guide avance quand « Zone de coupe » apparaît dans l’aperçu.";
+                    description = "L’onglet Propriétés règle les couleurs, l’ordre et les groupes de paramètres de la palette Revit. À gauche, l’aperçu suit ta sélection Revit. Pour l’exercice, active une vue 3D dans Revit sans rien sélectionner ; si l’aperçu ne change pas, clique sur le bouton ↻ en haut à droite. Le guide avance quand « Zone de coupe » apparaît dans l’aperçu.";
                     break;
                 case 15:
+                    AppearanceTabs.SelectedItem = PropertiesTab;
+                    _propertiesEditor?.ShowThemesForTutorial();
+                    target = _propertiesEditor?.ThemeTiles ?? PropertiesEditorHost;
+                    title = "Essayer un thème prêt";
+                    description = "Tant que rien n’est cliqué à gauche, le panneau de droite propose des « Thèmes prêts ». Clique sur l’un d’eux, par exemple « Titres + icônes » : tous les groupes de la palette sont colorés d’un coup et l’aperçu change aussitôt. « Revit d’origine » remet l’apparence native. Tu peux aussi passer cette étape avec Suivant.";
+                    break;
+                case 16:
+                    AppearanceTabs.SelectedItem = PropertiesTab;
+                    _propertiesEditor?.ShowAppearanceTabForTutorial();
+                    target = PropertiesEditorHost;
+                    title = "Ajuster un groupe";
+                    description = "Clique sur le bandeau d’un groupe dans l’aperçu, par exemple « Contraintes ». À droite, « 1. Choisis un look » puis « 2. Choisis une couleur » : le guide avance dès que tu en choisis un. « Plus d’options » donne l’icône, les lignes alternées, les variantes ☀ Clair / ☾ Sombre et le test en direct dans Revit. « ‹ Thèmes prêts » ramène aux thèmes.";
+                    break;
+                case 17:
                     AppearanceTabs.SelectedItem = PropertiesTab;
                     _propertiesEditor?.OpenGroupCreation();
                     target = _propertiesEditor?.GroupCreator ?? PropertiesEditorHost;
                     title = "Créer ton groupe";
-                    description = "Saisis le nom de ton groupe de raccourcis, par exemple « Mes raccourcis », puis clique sur « + Créer un groupe ». Il apparaît en haut de « Votre personnalisation ».";
+                    description = "Au-dessus de l’aperçu, « + Nouveau groupe » ouvre le champ du nom. Saisis le nom de ton groupe de raccourcis, par exemple « Mes raccourcis », puis clique sur « + Créer un groupe ». Il apparaît tout en haut de l’aperçu.";
                     break;
-                case 16:
+                case 18:
                     AppearanceTabs.SelectedItem = PropertiesTab;
                     target = PropertiesEditorHost;
                     title = "Glisser « Zone de coupe »";
-                    description = "Dans « Votre personnalisation », fais glisser le paramètre « Zone de coupe » sur le bandeau de ton groupe. Tu peux le chercher dans le champ de recherche.";
+                    description = "Dans l’aperçu, survole « Zone de coupe » puis fais-le glisser par sa poignée ⠿ sur le bandeau de ton groupe. Raccourci : l’épingle 📍 qui apparaît au survol d’un paramètre l’envoie directement dans « Mes paramètres », en haut de la palette.";
                     break;
-                case 17:
+                case 19:
+                    AppearanceTabs.SelectedItem = PropertiesTab;
+                    target = _propertiesEditor?.RulesTabButton ?? PropertiesEditorHost;
+                    title = "Portée et règles";
+                    description = "« Pour : » choisit à qui s’appliquent tes réglages : toute la catégorie, ce type seulement ou toutes les catégories. L’onglet « Règles » crée un look qui ne s’affiche que si la valeur d’un paramètre correspond, par exemple si « Commentaires » contient « à vérifier ». « Comparer avec Revit » affiche la palette d’origine à côté de la tienne. Rien à faire ici : clique sur Suivant.";
+                    break;
+                case 20:
                     AppearanceTabs.SelectedItem = HomeTab;
                     target = HomeEditorHost;
                     title = "Choisir ton accueil Revit";
                     description = "Accueil Revit propose plusieurs présentations et l’accès aux projets et familles du journal Excel. Tu peux conserver ton choix actuel. Clique sur Suivant pour poursuivre ; les réglages seront enregistrés avec le bouton final de cette fenêtre.";
                     break;
-                case 18:
+                case 21:
                     AppearanceTabs.SelectedItem = SharingTab;
                     target = SharingTab;
                     title = "Partager tes réglages";
                     description = "Importer un pack et Exporter mes réglages permettent de choisir les parties à transférer : panneaux BIMaestro, arborescence et icônes, propriétés avec leurs profils, ordre et groupes, et accueil Revit. Les autres onglets Revit sont réglés séparément. L’import propose une sauvegarde de secours ; enregistre ensuite les réglages importés. Aucun import ni export n’est nécessaire pour ce tuto.";
                     break;
-                case 19:
+                case 22:
                     AppearanceTabs.SelectedItem = SharingTab;
                     target = TutorialApplyBrowserToProject;
                     title = "Apparence de la maquette";
@@ -350,9 +374,9 @@ namespace Couleur
             AppearanceGuideTitle.Text = $"{_appearanceGuideStep + 1}/{AppearanceGuideStepCount} · {title}";
             BIMaestro.Tutorials.TutorialAnalytics.Step("colors", _appearanceGuideStep, title);
             AppearanceGuideText.Text = description;
-            // Properties steps: keep the card off the refresh button (14) and off the preview columns (15-16).
+            // Properties steps: keep the card off the refresh button (14) and off the preview columns (17-18).
             AppearanceGuideCard.VerticalAlignment = _appearanceGuideStep == 11 || _appearanceGuideStep == 13 ||
-                _appearanceGuideStep == 15 || _appearanceGuideStep == 16 ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+                _appearanceGuideStep == 17 || _appearanceGuideStep == 18 ? VerticalAlignment.Top : VerticalAlignment.Bottom;
             AppearanceGuideCard.HorizontalAlignment = _appearanceGuideStep == 14 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
             AppearanceGuidePrevious.IsEnabled = _appearanceGuideStep > 0;
             AppearanceGuideNext.Content = "Suivant";
@@ -369,8 +393,8 @@ namespace Couleur
                 || (_appearanceGuideStep == 13 && HasValidAppearanceIconRule("Vues 3D"))
                 || (_appearanceGuideStep == 14 && _propertiesEditor?.HasPreviewParameter("Zone de coupe", "Section Box") == true)
                 // Never block on an already customized palette: the real action still advances by itself.
-                || _appearanceGuideStep == 15 || _appearanceGuideStep == 16
-                || (_appearanceGuideStep >= 17 && _appearanceGuideStep <= 19);
+                || (_appearanceGuideStep >= 15 && _appearanceGuideStep <= 18)
+                || (_appearanceGuideStep >= 19 && _appearanceGuideStep <= 22);
             AppearanceGuideNext.IsEnabled = _appearanceGuideStep < AppearanceGuideStepCount - 1 && _appearanceGuideStepCompleted;
             // "Open this tab" steps are skipped when the tab is already open.
             if (!movingBack && _appearanceGuideStepCompleted &&
