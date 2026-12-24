@@ -30,7 +30,7 @@ namespace BIMaestro.VideoGames
         private bool ChooseFile()
         {
 #if REVIT2025_OR_GREATER || REVIT2024
-            var dialog = new OpenFileDialog { Title = "Importer le site ou les réservations", Filter = "BIMaestro (sites et réservations, copies incluses)|*.bimaestro-site*.json;*.bimaestro-reservations*.json|Fichier JSON (*.json)|*.json" };
+            var dialog = new OpenFileDialog { Title = "Importer le site, le calage ou les réservations", Filter = "BIMaestro (sites, calages et réservations)|*.bimaestro-site*.json;*.bimaestro-geo*.json;*.bimaestro-reservations*.json|Fichier JSON (*.json)|*.json" };
 #else
             var dialog = new OpenFileDialog { Title = "Importer les volumes de réservation web", Filter = "Réservations BIMaestro (copies incluses)|*.bimaestro-reservations*.json" };
 #endif
@@ -38,7 +38,7 @@ namespace BIMaestro.VideoGames
             _path = dialog.FileName;
             return true;
         }
-        public string GetName() => "Importer les réservations web BIMaestro";
+        public string GetName() => "Importer le site ou les réservations web BIMaestro";
         public void Dispose() { if (!_event.IsPending) _event.Dispose(); }
         public void Execute(UIApplication application)
         {
@@ -50,6 +50,12 @@ namespace BIMaestro.VideoGames
                 if (new FileInfo(_path).Length > 10 * 1024 * 1024) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.FileTooLarge"));
                 var data = JObject.Parse(File.ReadAllText(_path)); _path = null;
 #if REVIT2025_OR_GREATER || REVIT2024
+                if ((string?)data["kind"] == "bimaestro-registration")
+                {
+                    try { GameSiteImport.ImportLegacyRegistration(document, data); }
+                    catch (Exception error) { TaskDialog.Show("BIMaestro · Calage IGN", error.Message); }
+                    return;
+                }
                 if ((string?)data["kind"] == "bimaestro-site")
                 {
                     try { GameSiteImport.Run(document, data); }

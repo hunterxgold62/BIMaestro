@@ -95,6 +95,12 @@ public partial class AppUI : IExternalApplication
                                 "BIMaestro.VideoGames.ImportMepWebCommand", "ImportWeb.png",
                                 UiLanguage.T("Importer un fichier BIMaestro de site ou de réservations.",
                                     "Import a BIMaestro site or openings file.")),
+#if REVIT2025_OR_GREATER || REVIT2024
+                            ("ManageSiteCommand", UiLanguage.T("Gérer le quartier", "Manage surroundings"),
+                                "BIMaestro.VideoGames.ManageSiteCommand", "ImportWeb.png",
+                                UiLanguage.T("Sélectionner, isoler ou masquer le contexte importé dans la vue active.",
+                                    "Select, isolate or hide imported surroundings in the active view.")),
+#endif
                             ("RevitGameCommand", UiLanguage.T("Explorer dans Revit", "Explore in Revit"),
                                 "BIMaestro.VideoGames.RevitGameCommand", "Maquette MEP v2.png",
                                 UiLanguage.T("Ouvre la visite interactive de la vue 3D dans Revit.",
@@ -691,7 +697,7 @@ public partial class AppUI : IExternalApplication
             foreach (string buttonName in new[] { "ViewTemplateTransfer", "Qui a fait ça ?", "PipeLengthByDiameterV2", "AnalysePoidsButton", "Temps par projet", "Clash 3D", "Sélection d'objet", "HighlightElementsByCategories",
                 "ResérvationAuto", "Bride auto", "Choix bride", "Suppression de brides",
                 "OpenSheetFromViewButton", "Export Nomenclature", "ViewThumbnailBatch", "ExportDwgBatch", "GetPaintedMaterialsButton", "ReorientViewButton",
-                "StepToRevit", "MaintenanceWorkbench", "MepBooster", "PipeSystemColors", "RevitGameCommand", "PublishMepWebCommand", "WebStorageCommand", "ImportMepWebCommand",
+                "StepToRevit", "MaintenanceWorkbench", "MepBooster", "PipeSystemColors", "RevitGameCommand", "PublishMepWebCommand", "WebStorageCommand", "ImportMepWebCommand", "ManageSiteCommand",
                 "CodexChat", "CommunityFamilies", "ScanText", "RealisticViewImage",
                 "FamilyBrowser", "Rosace", "FamilyTools", "ConvertSharedToFamily", "PurgeFamilyParameters", "Familytraduction", "FamilyViewtraduction", "Export d'unité", "Import d'unité",
                 "ElementHistoryHoverToggle", "Suivi maquette collaboratif",

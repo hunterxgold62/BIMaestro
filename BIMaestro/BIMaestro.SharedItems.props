@@ -410,6 +410,10 @@
     <Compile Include="commands\Jeux vidéos\Maquette jouable\RevitGameCommand.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameReservationImport.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameSiteImport.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\GameSiteManager.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\GameSiteLight.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\GameSitePhotoCheck.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\GameSiteOverlap.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\RevitGameCompatibility.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\RevitGameExportContext.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\RevitGameMepExtractor.cs" />
