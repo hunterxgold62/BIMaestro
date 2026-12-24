@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup>
+  <TargetFramework>net10.0-windows</TargetFramework>
+  <UseWPF>true</UseWPF>
+  <OutputType>Exe</OutputType>
+  <PlatformTarget>x64</PlatformTarget>
+  <ImplicitUsings>disable</ImplicitUsings>
+ </PropertyGroup>
+ <ItemGroup>
+  <Compile Include="../../BIMaestro/app et excel/Touche/Discovery/*.cs" Exclude="../../BIMaestro/app et excel/Touche/Discovery/DiscoveryHost.cs;../../BIMaestro/app et excel/Touche/Discovery/RibbonCatalog.cs"/>
+  <Compile Include="../../BIMaestro/app et excel/Touche/RibbonToolTipExamples.cs"/>
+  <Content Include="../../BIMaestro/Content/ToolTipExamples/*" Link="Content/ToolTipExamples/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+  <Content Include="../../BIMaestro/Content/Discovery/*.png" Link="Content/Discovery/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+  <Compile Include="../../BIMaestro/commands/Tutoriels/TrainingViewSwitch.cs"/>
+  <Page Include="../../BIMaestro/app et excel/Touche/Discovery/DiscoveryWindow.xaml" Link="DiscoveryWindow.xaml"/>
+  <PackageReference Include="Newtonsoft.Json" Version="13.0.3"/>
+ </ItemGroup>
+</Project>

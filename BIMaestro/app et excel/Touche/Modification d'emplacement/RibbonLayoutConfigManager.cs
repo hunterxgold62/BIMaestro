@@ -48,7 +48,7 @@ namespace BIMaestro.RibbonLayout
         {
             var dir = global::BIMaestro.Storage.PreferenceStorage.Folder("Option");
             Directory.CreateDirectory(dir);
-            return Path.Combine(dir, ConfigFileName);
+            return Path.Combine(dir, BIMaestro.Discovery.DiscoveryState.Classic ? ConfigFileName : "RibbonLayout.Workshop.json");
         }
 
         public static RibbonLayoutConfig BuildDefault(IEnumerable<RibbonPanelDefinition> definitions)
@@ -83,13 +83,15 @@ namespace BIMaestro.RibbonLayout
 
         private static RibbonLayoutConfig? Normalize(RibbonLayoutConfig? config, IEnumerable<RibbonPanelDefinition> definitions)
         {
-            if (config == null) return null;
+            if (config?.Panels == null) return null;
 
             var panelLookup = definitions.ToDictionary(d => d.Name, d => d);
             var normalizedPanels = new List<RibbonPanelConfig>();
 
             foreach (var panel in config.Panels)
             {
+                if (panel == null || string.IsNullOrWhiteSpace(panel.Name) || panel.Buttons == null) continue;
+                if (normalizedPanels.Any(p => p.Name == panel.Name)) continue;
                 string panelName = string.Equals(
                     panel.Name,
                     LegacyBetaPanelName,

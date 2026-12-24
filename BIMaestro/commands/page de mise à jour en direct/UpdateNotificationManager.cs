@@ -58,7 +58,7 @@ namespace Page
             if (_hasUpdate && !_passiveSignalApplied)
                 ApplyPassiveSignal();
 
-            if (!_hasUpdate || !_shouldPrompt || _promptShown) return;
+            if (!_hasUpdate || !_shouldPrompt || _promptShown || BIMaestro.Discovery.DiscoveryHost.Visible) return;
 
             if (ShowNonBlockingPrompt())
                 _promptShown = true;

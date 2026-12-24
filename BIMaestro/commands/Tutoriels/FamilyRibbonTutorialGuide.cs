@@ -429,7 +429,7 @@ namespace BIMaestro.Tutorials
             if (target == "RevitFamilySplit")
                 return modelId.IndexOf("FamilyBrowser", StringComparison.OrdinalIgnoreCase) >= 0 ? 110 :
                     type.IndexOf("RibbonSplitButton", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    (Is(name, "Famille", "Family", "Navigateur de Familles", "Family Browser") || Is(content, "Famille", "Family", "Navigateur de Familles", "Family Browser")) ? 80 : 0;
+                    (Is(name, "Famille", "Family", "Navigateur de Familles", "Family Browser", "Navigateur", "Browser") || Is(content, "Famille", "Family", "Navigateur de Familles", "Family Browser", "Navigateur", "Browser")) ? 80 : 0;
             if (target == "RevitRosace")
                 return modelId.IndexOf("Rosace", StringComparison.OrdinalIgnoreCase) >= 0 ? 120 :
                     (Is(name, RosaceNames) || Is(content, RosaceNames)) &&
@@ -520,7 +520,7 @@ namespace BIMaestro.Tutorials
             {
                 "RevitBimTab" => new[] { "BIMaestro" },
                 "RevitViewTab" => new[] { "Vue", "View" },
-                "RevitFamilySplit" => new[] { "Navigateur de Familles", "Family Browser", "Famille", "Family" },
+                "RevitFamilySplit" => new[] { "Navigateur de Familles", "Family Browser", "Navigateur", "Browser", "Famille", "Family" },
                 "RevitRosace" => RosaceNames,
                 "RevitUserInterface" => new[] { "Interface utilisateur", "User Interface" },
                 "RevitKeyboardShortcuts" => new[] { "Raccourcis clavier", "Keyboard Shortcuts" },
@@ -631,7 +631,7 @@ namespace BIMaestro.Tutorials
         }
 
         // « . » reste reconnu pour les rubans installés avant le renommage en « Rosace familles ».
-        private static readonly string[] RosaceNames = { "Rosace\nfamilles", "Rosace\r\nfamilles", "Rosace familles", "." };
+        private static readonly string[] RosaceNames = { "Rosace des familles", "Family wheel", "Rosace\nfamilles", "Rosace\r\nfamilles", "Rosace familles", "." };
 
         private static bool Is(string value, params string[] options) =>
             options.Any(option => string.Equals(value.Trim(), option, StringComparison.OrdinalIgnoreCase));

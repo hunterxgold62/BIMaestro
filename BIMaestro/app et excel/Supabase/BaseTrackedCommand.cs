@@ -226,6 +226,7 @@ namespace Licensing
                 if (res == Result.Succeeded)
                 {
                     ButtonRecentManager.RegisterUse(trackedButtonLabel, GetType().FullName);
+                    try { BIMaestro.Discovery.DiscoveryState.Current.Success(AppUI.GetRibbonButtonByCommandClass(GetType().FullName)?.Id); } catch { }
                     SupportPromptManager.RegisterSuccessfulUse(ButtonId);
                 }
                 return res;

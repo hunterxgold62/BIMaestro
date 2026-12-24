@@ -14,14 +14,6 @@ namespace BIMaestro.Welcome
         private static WelcomeState _state;
         private static bool _initialized;
 
-        private static Timer _timer;
-        private static ExternalEvent _promptEvent;
-        private static volatile bool _shouldShow;
-        private static bool _pendingDemoCreate;
-        private static int _showing;
-
-        private static UIApplication _lastUiApp;
-
         // JWT licence courant (pour sync)
         private static string _jwtLicenseToken;
 
@@ -33,24 +25,14 @@ namespace BIMaestro.Welcome
                 _initialized = true;
 
                 _state = WelcomeStorage.LoadOrCreate();
-                _promptEvent = ExternalEvent.Create(new PromptEventHandler());
-                app.Idling += App_Idling;
-                ArmNextPrompt(TimeSpan.Zero);
+                Discovery.DiscoveryHost.Initialize(app);
             }
         }
 
         public static void Shutdown(UIControlledApplication app)
         {
-            app.Idling -= App_Idling;
-            lock (_sync)
-            {
-                _timer?.Dispose();
-                _timer = null;
-                _promptEvent?.Dispose();
-                _promptEvent = null;
-                _shouldShow = false;
-                _initialized = false;
-            }
+            Discovery.DiscoveryHost.Shutdown(app);
+            _initialized = false;
         }
 
         /// <summary>
@@ -63,20 +45,14 @@ namespace BIMaestro.Welcome
 
             lock (_sync)
             {
-                _lastUiApp = uiapp;
-                if (!string.IsNullOrWhiteSpace(jwtLicenseToken))
-                    _jwtLicenseToken = jwtLicenseToken;
-
+                if (!string.IsNullOrWhiteSpace(jwtLicenseToken)) _jwtLicenseToken = jwtLicenseToken;
                 _state ??= WelcomeStorage.LoadOrCreate();
-
-                if (!ShouldPromptForCurrentVersion(_state) && !ShouldOfferTutorial(_state)) return;
-
                 if (!_state.FirstCommandUtc.HasValue)
                 {
                     _state.FirstCommandUtc = DateTime.UtcNow;
                     WelcomeStorage.Save(_state);
                 }
-                ArmNextPrompt(TimeSpan.Zero);
+
             }
         }
 
@@ -163,150 +139,33 @@ namespace BIMaestro.Welcome
                 return (_state.FirstName.Trim() + " " + _state.LastName.Trim()).Trim();
             }
         }
-        private static void RequestPrompt()
-        {
-            _shouldShow = true;
-            _promptEvent?.Raise();
-        }
+        // Invited from Home only. A refusal survives version changes.
+        internal static bool CanInvite => _state != null && !_state.HardDismissed && !_state.EmailOptIn &&
+            string.IsNullOrWhiteSpace(_state.Email) && (!_state.SnoozeUntilUtc.HasValue || _state.SnoozeUntilUtc <= DateTime.UtcNow);
 
-        private sealed class PromptEventHandler : IExternalEventHandler
+        internal static void Invite(Window owner)
         {
-            public void Execute(UIApplication app) => App_Idling(app, null);
-            public string GetName() => "BIMaestro - Invitation de bienvenue";
-        }
-
-        private static void App_Idling(object sender, Autodesk.Revit.UI.Events.IdlingEventArgs e)
-        {
-            _lastUiApp ??= sender as UIApplication;
-            if (_pendingDemoCreate)
-            {
-                _pendingDemoCreate = false;
-                if (_lastUiApp != null)
-                {
-                    string message = null;
-                    var result = BIMaestro.Tutorials.DemoToursCommand.RunChoice(_lastUiApp, "create", ref message);
-                    lock (_sync)
-                    {
-                        WelcomePromptPolicy.TutorialClosed(_state, result == Result.Succeeded, DateTime.UtcNow);
-                        WelcomeStorage.Save(_state);
-                        ArmNextPrompt(TimeSpan.Zero);
-                    }
-                }
-                return;
-            }
-            if (!_shouldShow) return;
-            if (HasVisibleBIMaestroWindow())
-                return;
-
-            bool showEmail;
-            bool showTutorial;
+            if (!CanInvite) return;
+            var win = new WelcomeWindow(true, false, _state) { Owner = owner };
+            win.ShowDialog();
             lock (_sync)
             {
-                _state ??= WelcomeStorage.LoadOrCreate();
-
-                showEmail = ShouldPromptForCurrentVersion(_state);
-                showTutorial = !showEmail && ShouldOfferTutorial(_state);
-                if (!showEmail && !showTutorial) { _shouldShow = false; return; }
-
-                if (Interlocked.Exchange(ref _showing, 1) == 1)
-                {
-                    _shouldShow = false;
-                    return;
-                }
-
-                if (showEmail) _state.LastAttemptUtc = DateTime.UtcNow;
-                WelcomeStorage.Save(_state);
-            }
-
-            bool windowShown = false;
-            try
-            {
-                var win = new WelcomeWindow(showEmail, showTutorial, _state);
-
-                // Fenêtre possédée par Revit : elle reste devant Revit sans bloquer son utilisation.
-                var hwnd = RevitWindowHandle.GetRevitMainWindowHandle();
-                if (hwnd != IntPtr.Zero)
-                {
-                    var helper = new WindowInteropHelper(win);
-                    helper.Owner = hwnd;
-                }
-
-                win.Closed += (_, __) =>
-                {
-                    try
-                    {
-                        HandleWelcomeClosed(win);
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _showing, 0);
-                    }
-                };
-
-                _shouldShow = false;
-                win.Show();
-                windowShown = true;
-            }
-            finally
-            {
-                if (!windowShown)
-                    Interlocked.Exchange(ref _showing, 0);
-            }
-        }
-
-        internal static bool HasVisibleBIMaestroWindow() =>
-            Application.Current?.Windows.Cast<Window>().Any(window =>
-                window.IsVisible && window.GetType().Assembly == typeof(WelcomeManager).Assembly) == true;
-
-        private static void HandleWelcomeClosed(WelcomeWindow win)
-        {
-            bool openDemo = false;
-            bool syncProfile = false;
-
-            lock (_sync)
-            {
-                _state ??= WelcomeStorage.LoadOrCreate();
-
-                if (win.IsTutorialOffer)
-                {
-                    openDemo = win.ResultAction == WelcomeResultAction.OpenDemo;
-                    if (!openDemo) WelcomePromptPolicy.TutorialClosed(_state, false, DateTime.UtcNow);
-                }
-                else if (win.ResultAction == WelcomeResultAction.OptIn)
+                if (win.ResultAction == WelcomeResultAction.OptIn)
                 {
                     _state.Email = win.Email;
                     _state.FirstName = win.FirstName;
                     _state.LastName = win.LastName;
                     _state.Company = NormalizeValue(win.Company);
-                    syncProfile = true;
                 }
-                if (!win.IsTutorialOffer) WelcomePromptPolicy.ProfileClosed(_state, win.ResultAction, CurrentPluginVersion, DateTime.UtcNow);
-
+                WelcomePromptPolicy.ProfileClosed(_state, win.ResultAction, CurrentPluginVersion, DateTime.UtcNow);
                 WelcomeStorage.Save(_state);
-                _shouldShow = false;
-                if (openDemo) { _timer?.Dispose(); _timer = null; }
-                else ArmNextPrompt(TimeSpan.Zero);
             }
-
-            if (syncProfile) TryUpsertProfileNoThrow();
-            if (openDemo)
-            {
-                _pendingDemoCreate = true;
-                _promptEvent?.Raise();
-            }
+            if (win.ResultAction == WelcomeResultAction.OptIn) TryUpsertProfileNoThrow();
         }
 
-        private static void ArmNextPrompt(TimeSpan minimumDelay)
-        {
-            _timer?.Dispose(); _timer = null;
-            var now = DateTime.UtcNow;
-            var next = WelcomePromptPolicy.NextAttempt(_state, CurrentPluginVersion, now);
-            if (!next.HasValue) return;
-            var delay = next.Value - now;
-            if (delay < minimumDelay) delay = minimumDelay;
-            if (delay <= TimeSpan.Zero) { RequestPrompt(); return; }
-            _timer = new Timer(_ => RequestPrompt(), null, delay, Timeout.InfiniteTimeSpan);
-        }
+        internal static bool HasVisibleBIMaestroWindow() =>
+            Application.Current?.Windows.Cast<Window>().Any(window =>
+                window.IsVisible && window.GetType().Assembly == typeof(WelcomeManager).Assembly) == true;
 
         private static void TryUpsertProfileNoThrow()
         {
@@ -352,13 +211,6 @@ namespace BIMaestro.Welcome
         private static string CurrentPluginVersion =>
             NormalizeValue(BIMaestroApp.PluginVersion) ?? "dev";
 
-        private static bool ShouldPromptForCurrentVersion(WelcomeState state)
-        {
-            return WelcomePromptPolicy.ProfileDue(state, CurrentPluginVersion, DateTime.UtcNow);
-        }
-
-        private static bool ShouldOfferTutorial(WelcomeState state) =>
-            WelcomePromptPolicy.TutorialDue(state, DateTime.UtcNow);
     }
 
     /// <summary>

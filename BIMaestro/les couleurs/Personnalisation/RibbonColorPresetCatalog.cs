@@ -102,7 +102,7 @@ namespace Couleur
             };
 
             return Build((_, index) =>
-                Gradient(starts[index], ends[index], Colors.White));
+                Gradient(starts[index % starts.Length], ends[index % ends.Length], Colors.White));
         }
 
         private static Dictionary<string, RibbonPanelColorScheme> CreateHighContrast()
@@ -129,7 +129,7 @@ namespace Couleur
             };
 
             return Build((_, index) =>
-                Gradient(starts[index], ends[index], Colors.Black));
+                Gradient(starts[index % starts.Length], ends[index % ends.Length], Colors.Black));
         }
 
         private static Dictionary<string, RibbonPanelColorScheme> CreateOcean()
@@ -148,7 +148,7 @@ namespace Couleur
             };
 
             return Build((_, index) =>
-                Gradient(starts[index], ends[index], Colors.White));
+                Gradient(starts[index % starts.Length], ends[index % ends.Length], Colors.White));
         }
 
         private static Dictionary<string, RibbonPanelColorScheme> CreateSunset()
@@ -167,7 +167,7 @@ namespace Couleur
             };
 
             return Build((_, index) =>
-                Gradient(starts[index], ends[index], FromHex("#4A2533")));
+                Gradient(starts[index % starts.Length], ends[index % ends.Length], FromHex("#4A2533")));
         }
 
         private static Dictionary<string, RibbonPanelColorScheme> CreateConfetti()
@@ -239,6 +239,12 @@ namespace Couleur
                 result,
                 "Beta",
                 RibbonBackgroundPattern.AnimatedRainbowContinuous);
+            if (!BIMaestro.Discovery.DiscoveryState.Classic)
+            {
+                SetPattern(result, "Atelier IA", RibbonBackgroundPattern.AnimatedPastelStarsContinuous);
+                SetPattern(result, "Données", RibbonBackgroundPattern.AnimatedPastelWavesContinuous);
+                SetPattern(result, "Suivi", RibbonBackgroundPattern.AnimatedSoftCloudsContinuous);
+            }
 
             return result;
         }
@@ -347,7 +353,7 @@ namespace Couleur
         private static Dictionary<string, RibbonPanelColorScheme> CreateContinuousFrance()
         {
             var result = CreateFrance();
-            string[] ribbonOrder =
+            string[] ribbonOrder = BIMaestro.Discovery.DiscoveryState.Classic ? new[]
             {
                 "Outils de Visualisation",
                 "Modification",
@@ -355,7 +361,7 @@ namespace Couleur
                 "Analyse",
                 "Spécifique aux familles",
                 "Couleur et information"
-            };
+            } : RibbonColorPreferences.PanelNames.ToArray();
 
             for (int index = 0; index < ribbonOrder.Length; index++)
             {

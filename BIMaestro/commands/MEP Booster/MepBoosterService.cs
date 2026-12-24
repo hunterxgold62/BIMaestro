@@ -62,7 +62,7 @@ namespace BIMaestro.MepBooster
             new Dictionary<string, System.Windows.Media.ImageSource>();
         internal static System.Windows.Media.ImageSource StateIcon(bool enabled, int size)
         {
-            string name = enabled ? "MEP Booster vanne rotation.png" : "MEP Booster vanne rotation OFF.png";
+            string name = enabled ? "Mint_valve.png" : "Mint_valve_off.png";
             string key = name + size;
             if (_icons.TryGetValue(key, out var cached)) return cached;
             System.Windows.Media.ImageSource icon;

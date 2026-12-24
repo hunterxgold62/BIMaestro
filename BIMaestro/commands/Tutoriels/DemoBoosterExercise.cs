@@ -102,6 +102,7 @@ namespace BIMaestro.Tutorials
         private static void UpdateText()
         {
             if (_text == null) return;
+            Discovery.DiscoveryState.Current.Track("mep-booster", _step + 1, false);
             if (_finish != null) _finish.Content = _step == 6 ? UiLanguage.Get("DemoBoosterExercise.FinishTutorial") : UiLanguage.Get("DemoBoosterExercise.ExitGuide");
             _text.Text = new[] {
                 UiLanguage.Get("DemoBoosterExercise.17TurnOnMEPBoosterInThe"),

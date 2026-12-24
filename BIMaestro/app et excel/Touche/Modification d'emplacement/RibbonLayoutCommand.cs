@@ -15,14 +15,20 @@ namespace BIMaestro.RibbonLayout
 
         protected override Result OnExecute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
+            Open(commandData.Application);
+            return Result.Succeeded;
+        }
+
+        internal static void Open(UIApplication app)
+        {
             var assemblyPath = Assembly.GetExecutingAssembly().Location;
             var definitions = AppUI.BuildDefaultRibbonDefinitions(assemblyPath);
             var layout = RibbonLayoutConfigManager.LoadLayout(definitions);
 
             var window = new RibbonLayoutWindow(definitions, layout)
             {
-                Owner = commandData.Application?.MainWindowHandle != null
-                    ? System.Windows.Interop.HwndSource.FromHwnd(commandData.Application.MainWindowHandle)?.RootVisual as System.Windows.Window
+                Owner = app?.MainWindowHandle != null
+                    ? System.Windows.Interop.HwndSource.FromHwnd(app.MainWindowHandle)?.RootVisual as System.Windows.Window
                     : null
             };
 
@@ -32,7 +38,6 @@ namespace BIMaestro.RibbonLayout
                 RibbonLayoutConfigManager.SaveLayout(window.GetUpdatedLayout());
             }
 
-            return Result.Succeeded;
         }
     }
 }

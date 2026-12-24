@@ -18,7 +18,7 @@ public partial class AppUI
             case "PipeLengthByDiameterV2": return "Regroupe les longueurs, accessoires et volumes par diamètre, puis exporte les résultats vers Excel.";
             case "Qui a fait ça ?": return "Retrouvez les créations, suppressions et déplacements enregistrés dans l’historique de la maquette.";
             case "AnalysePoidsButton": return "Repérez les familles et imports volumineux pour cibler les éléments à optimiser.";
-            case "Temps par projet": return "Consultez le temps enregistré pour chacun de vos projets.";
+            case "Temps par projet": return "Un clic ouvre le temps par projet. Un double-clic accède aux dossiers des fichiers local et central disponibles.";
             case "ElementHistoryHoverToggle": return "Activez une information sur le dernier changement connu après sélection d’un objet. L’option est désactivée au démarrage.";
             case "Suivi maquette collaboratif": return "Consultez le registre des maquettes et leurs ouvertures/fermetures, avec un dossier de stockage partagé ou local.";
             case "Clash 3D": return "Repérez les conflits entre réseaux, bâtiment et liens, puis examinez-les en 3D.";
@@ -46,7 +46,7 @@ public partial class AppUI
             case "ConvertSharedToFamily": return "Dans l’éditeur de familles, convertissez les paramètres partagés modifiables en paramètres de famille, en conservant leur nom, groupe et mode instance/type.";
             case "PurgeFamilyParameters": return "Nettoyez les paramètres inutilisés de la famille après vérification des dépendances, avec une sauvegarde préalable.";
             case "Familytraduction": return "Traduisez en français les noms des paramètres utilisateur de la famille ; les noms déjà français sont conservés.";
-            case "FamilyViewtraduction": return "Traduisez en français les noms des vues de la famille en conservant les noms déjà français et leur unicité.";
+            case "FamilyViewtraduction": return "Traduisez les noms des vues et des feuilles du document actif en français.";
             case "Export d'unité": return "Sauvegardez les unités et leur précision dans le fichier de préférences JSON du projet.";
             case "Import d'unité": return "Rechargez les unités et leur précision depuis le fichier de préférences JSON.";
             case "Couleur de projet": return "Personnalisez les couleurs du ruban. Double-cliquez pour activer ou désactiver les panneaux colorés.";
@@ -56,7 +56,7 @@ public partial class AppUI
             case "ViewDeckToggle": return "Activez les miniatures dans les onglets ou revenez aux onglets compacts.";
             case "TabCompanionToggle": return "Activez un compagnon pixel qui suit la souris sur la barre des onglets.";
             case "WindowCompanionToggle": return "Activez le compagnon pixel dans toute la fenêtre principale Revit. Fonction de test.";
-            case "BIMaestro_Exemple": return "Ouvrez la page de présentation et d’information sur BIMaestro.";
+            case "BIMaestro_Exemple": return "Ouvrez le site BIMaestro dans votre navigateur.";
             case "CreateDemoProject": return "Créez une nouvelle maquette d’essai BIMaestro et découvrez les exercices guidés.";
             case "DemoTours": return "Choisissez un parcours pour essayer les outils BIMaestro étape par étape.";
             case "NOTE_MAJ": return "Consultez la page des mises à jour de BIMaestro.";

@@ -167,6 +167,7 @@ public class BIMaestroApp : IExternalApplication
 
             // --- Ruban ---
             AppUI.CreateRibbonUI(application);
+            BIMaestro.Tutorials.TrainingViewSwitch.Initialize();
             BIMaestro.Home.HomeAppearanceService.Initialize(application);
             Page.SecretGifShortcutManager.Initialize();
             BIMaestro.UI.RadialGlobalHotkeyService.Initialize();
@@ -205,6 +206,7 @@ public class BIMaestroApp : IExternalApplication
         _selectionChangedSubscription = null;
         BIMaestro.ModelLoading.ModelOpeningService.Shutdown(application);
         BIMaestro.Home.HomeAppearanceService.Shutdown(application);
+        BIMaestro.Tutorials.TrainingViewSwitch.Shutdown();
         BIMaestro.Welcome.WelcomeManager.Shutdown(application);
         try
         {

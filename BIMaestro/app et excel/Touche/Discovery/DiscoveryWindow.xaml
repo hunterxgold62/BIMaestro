@@ -1,0 +1,87 @@
+<Window x:ClassModifier="internal" x:Class="BIMaestro.Discovery.DiscoveryWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="BIMaestro" Width="954" Height="706" MinWidth="780" MinHeight="525"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="#FFFFFF"
+ Foreground="#12203A" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+ TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Foreground" Value="#006952"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="10,8"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="Box" CornerRadius="7" Background="{TemplateBinding Background}"
+              Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent">
+       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#35AA89"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#1076BA"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".7"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".5"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="TextBlock">
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="28,12,28,8">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+   <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <DockPanel>
+   <Button x:Name="Back" Click="Home" HorizontalAlignment="Left" Padding="4,6"/>
+   <Button x:Name="Preferences" HorizontalAlignment="Right" Click="Options"/>
+  </DockPanel>
+  <StackPanel Grid.Row="1" Margin="4,2,0,13">
+   <TextBlock x:Name="Heading" FontSize="28" FontWeight="Bold"/>
+   <TextBlock x:Name="Intro" FontSize="14" Margin="0,3,0,0" Foreground="#405567" Visibility="Collapsed"/>
+  </StackPanel>
+  <Border Grid.Row="2" CornerRadius="7" BorderBrush="#ABBCC3" BorderThickness="1" Padding="12,9" Margin="3,0,3,17">
+   <DockPanel>
+    <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="#405567" VerticalAlignment="Center" Margin="0,0,12,0"/>
+    <Button x:Name="Clear" DockPanel.Dock="Right" Content="✕" Padding="4,0" Click="ClearSearch"/>
+    <Grid>
+     <TextBlock x:Name="Placeholder" Foreground="#607286" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     <TextBox x:Name="Search" FontSize="15" Background="Transparent" BorderThickness="0" Foreground="#12203A"
+              Padding="0" VerticalContentAlignment="Center" TextChanged="SearchChanged"/>
+    </Grid>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Row="3">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="22"/><ColumnDefinition Width="1.11*"/></Grid.ColumnDefinitions>
+   <DockPanel>
+    <Button DockPanel.Dock="Bottom" x:Name="More" HorizontalAlignment="Left" Margin="0,6,0,4" Click="Expand"/>
+    <ScrollViewer x:Name="MenuScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+     <StackPanel x:Name="Rows"/>
+    </ScrollViewer>
+   </DockPanel>
+   <Border Grid.Column="2" CornerRadius="12" Background="#EFF9F6" BorderBrush="#D3EBE2" BorderThickness="1" Margin="0,0,3,4">
+    <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel x:Name="Detail" Margin="20,12,20,13"/>
+    </ScrollViewer>
+   </Border>
+  </Grid>
+  <TextBlock x:Name="Status" Grid.Row="4" Margin="4,3" Foreground="#84421B" Visibility="Collapsed"/>
+  <Border Grid.Row="5" Margin="0,9,0,0" Padding="0,7,0,0" BorderBrush="#DCE6E8" BorderThickness="0,1,0,0">
+   <DockPanel>
+    <CheckBox x:Name="Startup" Margin="4,0,0,0" VerticalContentAlignment="Center" VerticalAlignment="Center" Click="StartupChanged"/>
+    <WrapPanel HorizontalAlignment="Right">
+     <Button x:Name="Invitation" Click="Profile"/>
+     <Button x:Name="Stars" Click="Favorites"/>
+     <Button x:Name="Learn" Click="Tutorials"/>
+    </WrapPanel>
+   </DockPanel>
+  </Border>
+
+ </Grid>
+</Window>

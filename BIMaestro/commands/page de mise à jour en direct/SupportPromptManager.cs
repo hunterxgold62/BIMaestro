@@ -99,6 +99,7 @@ namespace Page
         private static void OnIdling(object sender, IdlingEventArgs e)
         {
             if (!(sender is UIApplication uiapp)) return;
+            if (BIMaestro.Discovery.DiscoveryHost.Visible) return;
 
             bool showUpdate;
             bool showUsage;

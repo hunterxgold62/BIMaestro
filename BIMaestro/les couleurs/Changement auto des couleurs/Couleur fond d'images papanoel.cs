@@ -25,16 +25,7 @@ namespace Couleur
         private static readonly int DoubleClickThreshold = 300; // Temps pour le double-clic en ms
         private static DateTime _lastClickTime = DateTime.MinValue;
         protected override string ButtonId => "PapanoelCommand";
-        private static readonly List<string> _targetKeywords = new List<string>
-        {
-            "Outils de Visualisation",
-            "Modification",
-            "Outils IA",
-            "Couleur et information",
-            "Beta",
-            "Analyse",
-            "Spécifique aux familles"
-        };
+        private static readonly IReadOnlyList<string> _targetKeywords = RibbonColorPreferences.PanelNames;
 
         protected override Result OnExecute(ExternalCommandData data, ref string message, ElementSet elements)
         {
@@ -109,7 +100,7 @@ namespace Couleur
             var panelsWithColors = new Dictionary<string, SolidColorBrush>();
             foreach (var keyword in _targetKeywords)
             {
-                panelsWithColors[keyword] = GenerateRandomPastelBrush();
+                panelsWithColors[Couleur.RibbonColorPreferences.DisplayPanel(keyword)] = GenerateRandomPastelBrush();
             }
 
             foreach (var border in borders)
@@ -165,7 +156,7 @@ namespace Couleur
 
                             foreach (var keyword in _targetKeywords)
                             {
-                                if (cookieStr.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                                if (cookieStr.IndexOf(RibbonColorPreferences.DisplayPanel(keyword), StringComparison.OrdinalIgnoreCase) >= 0)
                                 {
                                     // Réinitialiser Background et BorderBrush
                                     border.ClearValue(Border.BackgroundProperty);

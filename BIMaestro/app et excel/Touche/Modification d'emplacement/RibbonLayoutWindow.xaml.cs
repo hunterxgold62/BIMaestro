@@ -394,7 +394,7 @@ namespace BIMaestro.RibbonLayout
 
         public string Name { get; }
 
-        public string DisplayName => UiLanguage.T(Name);
+        public string DisplayName => AppUI.PanelTitle(Name);
 
         public ObservableCollection<ButtonViewModel> Buttons { get; }
 

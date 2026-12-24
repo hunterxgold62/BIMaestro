@@ -128,15 +128,7 @@ namespace Couleur
             {
                 _owner = owner;
                 _tourId = tourId;
-                _buttonId = tourId == "reservation" ? "ResérvationAuto" :
-                    tourId == "history" ? "Qui a fait ça ?" :
-                    tourId == "pipe-calculation" ? "PipeLengthByDiameterV2" :
-                    tourId == "organizer" ? "ElementRenamerButton" :
-                    tourId == "view-template" ? "ViewTemplateTransfer" :
-                    tourId == "family-browser" ? "FamilyBrowser" :
-                    tourId == "mep-booster" ? "MepBooster" :
-                    tourId == "clash-3d" ? "Clash 3D" :
-                    tourId == "excel" ? "GestionExcelCmd" : "Couleur de projet";
+                _buttonId = BIMaestro.Discovery.Activity.ForExercise(tourId)?.Id ?? "Couleur de projet";
                 _buttonLabel = tourId == "reservation" ? UiLanguage.Get("AppearanceOnboarding.AutoReservation") :
                     tourId == "history" ? UiLanguage.Get("AppearanceOnboarding.WhoDidThis") :
                     tourId == "pipe-calculation" ? UiLanguage.Get("AppearanceOnboarding.PipeCalculation") :
@@ -148,6 +140,12 @@ namespace Couleur
                     tourId == "excel" ? UiLanguage.Get("AppearanceOnboarding.ExcelManager") : UiLanguage.Get("AppearanceOnboarding.Colors");
                 _menuId = tourId == "colors" ? "Changement de couleur" :
                     tourId == "organizer" ? "OrganisateurSplit" : null;
+                if (!BIMaestro.Discovery.DiscoveryState.Classic)
+                {
+                    var slot = BIMaestro.Discovery.RibbonPlan.Owner(_buttonId);
+                    _menuId = slot?.Commands.Length > 1 ? slot.Id : null;
+                    _buttonLabel = AppUI.CommandLabel(_buttonId);
+                }
                 Title = UiLanguage.Get("AppearanceOnboarding.BIMaestroGuide") + _buttonLabel;
                 Width = 330; Height = 270;
                 WindowStartupLocation = WindowStartupLocation.Manual;
@@ -206,6 +204,9 @@ namespace Couleur
                     }
                     _hint.Text = !bimTabSelected
                         ? UiLanguage.Get("AppearanceOnboarding.ClickTheBIMaestroTabShownByBulbasaurIt") + _buttonLabel + "."
+                        : !BIMaestro.Discovery.DiscoveryState.Classic && _menuId != null && _menuId != _buttonId
+                            ? UiLanguage.T("Ouvrez la flèche sous ", "Open the arrow under ") + AppUI.CommandLabel(_menuId)
+                                + UiLanguage.T(", puis choisissez ", ", then select ") + _buttonLabel + "."
                         : target == null
                             ? UiLanguage.Get("AppearanceOnboarding.InBIMaestroLookFor") + _buttonLabel + UiLanguage.Get("AppearanceOnboarding.TheGuideWillContinueAfterTheClick")
                             : UiLanguage.Get("AppearanceOnboarding.BulbasaurIsPointingAt") + _buttonLabel + UiLanguage.Get("AppearanceOnboarding.ClickItToContinueTheTour");

@@ -38,220 +38,6 @@ public partial class AppUI : IExternalApplication
         return Result.Succeeded;
     }
 
-    public static List<RibbonPanelDefinition> BuildDefaultRibbonDefinitions(string assemblyPath)
-    {
-        return new List<RibbonPanelDefinition>
-        {
-            new RibbonPanelDefinition("Outils de Visualisation", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("HighlightElementsByCategories", "Sélection d'éléments", panel => AddPushButton(panel, "HighlightElementsByCategories", "Sélection\nd'éléments", assemblyPath, "Visualisation.HighlightElementsByCategoriesCommand", "Sélection d'éléments.png", "Met en évidence et filtre les éléments de catégories choisies.\r\nRegroupe automatiquement les éléments similaires pour accélérer la sélection et les actions répétitives.")),                
-                new RibbonItemDefinition("OpenSheetFromViewButton", "Ouvrir la vue du Plan", panel => AddPushButton(panel, "OpenSheetFromViewButton", " Ouvrir \nla vue", assemblyPath, "Visualisation.OpenSheetFromView", "Ouvrir la vue.png", "Passe rapidement de la vue active à la feuille associée (et inversement).\r\nPermet aussi d'ouvrir une vue directement depuis un viewport sélectionné sur une feuille.")),
-                new RibbonItemDefinition("Export Nomenclature", "Nomencl. / Sélection / Gabarit", panel => AddStackedPushButtons(
-                    panel,
-                    assemblyPath,
-                    ("Export Nomenclature", "Exp. nomencl.", "Visualisation.ExportScheduleCommand", "Export de Nomenclature.png", "Exporte les nomenclatures Revit sélectionnées en fichier Excel ou PDF."),
-                    ("Sélection d'objet", "Sél. objets", "Visualisation.SelectSimilarCommand", "Sélection d'objet.png", "Sélectionne des éléments similaires dans le projet"),
-                    ("ViewTemplateTransfer", "Gabarit vue", "BIMaestro.ViewTemplates.ViewTemplateTransferCommand", "Gabarit de vue simple.png", "Exporte ou importe les réglages complets de la vue active dans un fichier portable entre projets et versions Revit.\r\n\r\nÀ l’import, créez un vrai gabarit Revit nommé ou appliquez les graphismes uniquement à la vue active. L’export des règles et surcharges de filtres est optionnel."))),
-                new RibbonItemDefinition("Boutons de Visualisation", "Boutons de Visualisation", panel => AddStackedVisualizationButtons(
-            panel,
-            assemblyPath,
-
-            ("ViewThumbnailBatch", "Miniature", "BIMaestro.ViewHover.ViewThumbnailBatchCommand", "Miniature.png",
-                "Génère les miniatures des vues et permet d’activer ou de désactiver les aperçus au survol dans l’arborescence et les onglets."),
-            ("ExportDwgBatch", "DWG Exp.", "Visualisation.ExportSheetsCommand", "DWG Exp..png",
-                "Exporte automatiquement plusieurs vues ou feuilles en DWG, en nommant chaque fichier selon le projet et la vue comme pour les PDF."),
-            ("GetPaintedMaterialsButton", "Peinture", new List<(string, string, string, string, string)>
-            {
-                ("GetPaintedMaterialsButton", "Peinture", "Visualisation.GetPaintedMaterialsCommand", "Peinture.png",
-                    "Identifie la peinture de la zone exacte cliquée et affiche la composition complète du mur."),
-                ("ReorientViewButton", "Face 3D", "Visualisation.ReorientViewCommand", "Face 3D.png",
-                    "Permet de réorienter une vue 3D active en fonction de la géométrie d'une face sélectionnée.")
-            })
-
-        )),
-
-            }),
-
-            new RibbonPanelDefinition("Beta", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("StepToRevit", "De STEP à Revit", panel => AddPushButton(panel, "StepToRevit", "De STEP\nà Revit", assemblyPath, "BIMaestro.StepToRevit.StepToRevitCommand", "De STEP a Revit.png", "Transforme un fichier CAO fabricant (STEP ou SAT) en famille Revit à 3 niveaux de détail : boîte en Grossier, volumes simples en Moyen, modèle complet en Fin. Cliquez ensuite les raccordements dans l'aperçu 3D. Les familles sont enregistrées dans Documents\\BIMaestro\\De STEP à Revit.")),
-                // Maintenance MEP retirée du ruban Beta (code conservé, réactiver en décommentant la ligne).
-                // new RibbonItemDefinition("MaintenanceWorkbench", "Maintenance MEP", panel => AddPushButton(panel, "MaintenanceWorkbench", "Maintenance\nMEP", assemblyPath, "BIMaestro.MepBooster.MaintenanceWorkbenchCommand", "Maintenance MEP.png", "Visualisez une intervention dans son environnement : sortie d’un moteur avec virages et portes, manœuvre d’un volant / levier / chaîne avec opérateur, ou retrait d’un filtre / actionneur. Assistant guidé, repères pointés dans Revit, cotes réglables et obstacles identifiés. Contrôle géométrique ; procédure et efforts restent à confirmer.")),
-                new RibbonItemDefinition(
-                    "RevitGameCommand",
-                    "Partager sur le web",
-                    panel => AddSplitButton(panel, "RevitGameCommand",
-                        UiLanguage.T("Partager\nsur le web", "Share\non the web"), assemblyPath,
-                        new List<(string, string, string, string, string)>
-                        {
-                            ("PublishMepWebCommand", UiLanguage.T("Partager\nsur le web", "Share\non the web"),
-                                "BIMaestro.VideoGames.PublishMepWebCommand", "PublishWeb.png",
-                                UiLanguage.T("Prépare la publication de la vue 3D active sur le site BIMaestro.",
-                                    "Prepares the active 3D view for publication on the BIMaestro website.")),
-                            ("WebStorageCommand", UiLanguage.T("Mes maquettes WEB", "My web models"),
-                                "BIMaestro.VideoGames.WebStorageCommand", "WebStorage.png",
-                                UiLanguage.T("Gérer le stockage partagé entre Revit et Navisworks.", "Manage shared Revit and Navisworks storage.")),
-                            ("ImportMepWebCommand", UiLanguage.T("Importer du WEB", "Import from the web"),
-                                "BIMaestro.VideoGames.ImportMepWebCommand", "ImportWeb.png",
-                                UiLanguage.T("Importer un fichier BIMaestro de site ou de réservations.",
-                                    "Import a BIMaestro site or openings file.")),
-#if REVIT2025_OR_GREATER || REVIT2024
-                            ("ManageSiteCommand", UiLanguage.T("Gérer le quartier", "Manage surroundings"),
-                                "BIMaestro.VideoGames.ManageSiteCommand", "ImportWeb.png",
-                                UiLanguage.T("Sélectionner, isoler ou masquer le contexte importé dans la vue active.",
-                                    "Select, isolate or hide imported surroundings in the active view.")),
-#endif
-                            ("RevitGameCommand", UiLanguage.T("Explorer dans Revit", "Explore in Revit"),
-                                "BIMaestro.VideoGames.RevitGameCommand", "Maquette MEP v2.png",
-                                UiLanguage.T("Ouvre la visite interactive de la vue 3D dans Revit.",
-                                    "Opens the interactive walkthrough of the 3D view in Revit."))
-                        }))
-            }),
-
-             new RibbonPanelDefinition("Modification", new List<RibbonItemDefinition>
-            {
-                
-                // new RibbonItemDefinition("ResérvationAuto2", "Auto Réservation2", panel => AddPushButton(panel, "ResérvationAuto2", "Auto\nRéservation2", assemblyPath, "Modification.ReservationAutoMultiVoidCommandV2", "safeimagekit-Réservation.png", "Crée des réservations automatiques")),
-                new RibbonItemDefinition("ResérvationAuto", "Auto Réservation", panel => AddPushButton(panel, "ResérvationAuto", " Auto \nRéservation", assemblyPath, "Modification.ReservationAutoV3Command", "Auto réservation.png", "Crée des réservations automatiques")),
-                //new RibbonItemDefinition("ResérvationAuto", "Auto Réservation", panel => AddPushButton(panel, "ResérvationAuto", "Auto\nRéservation", assemblyPath, "Modification.ReservationAutoMultiCommand", "safeimagekit-Réservation.png", "Crée des réservations automatiques")),
-                new RibbonItemDefinition("Bride auto", "Bride auto", panel => AddSplitButton(panel, "Bride auto", "Bride\nauto", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("Bride auto", "Bride\nauto", "Modification.AddFlangesAtEnds", "Bride auto (2).png","Ajoute automatiquement des brides aux extrémités sélectionnées"),
-                    ("Choix bride", "Choix\nbride", "Modification.PickDefaultFlange", "reset.png","Permet de choisir la bride par défaut"),
-                    ("Suppression de brides", "Suppression\nde brides", "Modification.RemoveFlangesReconnect", "Suppression de brides.png","Permet de supprimer les brides")
-                })),
-                new RibbonItemDefinition("Dynamo auto", "Dynamo Auto", panel => AddSplitButton(panel, "Dynamo auto", "Dynamo\nAuto", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("dynamo 1", DynamoSettings.GetLabel(0), "Modification.RunDynamo1Command", "Dynamo 1 (2).png","Lance le script Dynamo n°1."),
-                    ("dynamo 2", DynamoSettings.GetLabel(1), "Modification.RunDynamo2Command", "Dynamo 2 (2).png","Lance le script Dynamo n°2."),
-                    ("dynamo 3", DynamoSettings.GetLabel(2), "Modification.RunDynamo3Command", "Dynamo 3 (2).png","Lance le script Dynamo n°3."),
-                    ("dynamo 4", DynamoSettings.GetLabel(3), "Modification.RunDynamo4Command", "Dynamo 4 (2).png","Lance le script Dynamo n°4."),
-                    ("dynamo 5", DynamoSettings.GetLabel(4), "Modification.RunDynamo5Command", "Dynamo 5 (2).png","Lance le script Dynamo n°5."),
-                    ("dynamo réglage", "Auto dynamo\nréglage", "Modification.ConfigureDynamoButtonCommand", "paramétre.png","Configure les paramètres Dynamo"),
-                })),
-                new RibbonItemDefinition("GestionExcelCmd", "Gestion Excel", panel => AddPushButton(panel, "GestionExcelCmd", "Gestion\nExcel", assemblyPath, "ScheduleIO.ScheduleExcelIOCommand", "Gestion Excel.png", "Exporter ou importer une nomenclature au format Excel")),
-                //new RibbonItemDefinition("SafeMoveButton", "Déplacement protégé", panel => AddPushButton(panel, "SafeMoveButton", "Déplacement\nprotégé", assemblyPath, "Modification.SafeMoveCommand", "Déplacement protégé.png", "Déplace précisément les objets entre deux points sans les dissocier ni les recréer.\r\nAnnule intégralement l'opération si Revit détecte une contrainte ou un risque pour une étiquette ou une cotation.")),
-                new RibbonItemDefinition("MepBooster", "MEP Booster", panel => AddSplitButton(panel, "MepBooster", "MEP Booster\nOFF", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("MepBooster", "MEP Booster\nOFF", "BIMaestro.MepBooster.MepBoosterCommand", "MEP Booster vanne rotation.png", "Active ou désactive la pastille MEP après 0,2 seconde de sélection stable. Survolez la pastille puis un angle pour voir la rotation. Cliquez pour appliquer ; Échap ferme la rosace. Accessoires, raccords droits, coudes et tés, en plan, coupe et 3D orthographique. Les actions qui déplaceraient un connecteur raccordé sont désactivées."),
-                    ("PipeSystemColors", "Couleurs\nréseaux", "Visualisation.PipeSystemColorsCommand", "Couleur.png", "Colore les canalisations et raccords selon les couleurs des types de systèmes de canalisation.")
-                })),
-                new RibbonItemDefinition("ModificationQuickTools", "Outils rapides", panel => AddStackedModificationButtons(
-                        panel,
-                        assemblyPath,
-                        ("Surcharges vues", "Surcharges", "Modification.OverrideColorCommand", "Couleur.png", "Applique ou réinitialise rapidement la demi-teinte, la transparence ou le masquage des éléments sélectionnés dans les vues choisies. Si une feuille est sélectionnée, BIMaestro applique l’action aux vues placées sur cette feuille."),
-                        ("OrganisateurSplit", "Organisateur", new List<(string, string, string, string, string)>
-                        {
-                            ("ElementRenamerButton", "Organisateur", "Modification.RenameElementsCommand", "Organisateur.png", "Renomme les éléments sélectionnés avec préfixes, suffixes et numérotation.\r\nSur une feuille, numérote les fenêtres de vue de haut en bas puis de gauche à droite.\r\nTrie aussi les éléments par niveau/emplacement et peut réinitialiser le paramètre texte ciblé."),
-                            ("PhaseQuickEditButton", "Phases", "Modification.PhaseQuickEditCommand", "paramétre.png", "Modifie rapidement la phase de création et la phase de démolition des objets sélectionnés.")
-                        }),
-                        ("Purge du plan", "Purge", "Modification.CombinedCleanupCommand", "Purge.png", "Supprime les vues non placées, les familles et les nomenclatures inutilisées afin d'alléger le projet.\r\nUne fenêtre permet de choisir précisément les éléments à purger avant exécution.\r\n")
-                    )),
-             }),
-
-            new RibbonPanelDefinition("Outils IA", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("CodexChat", "Famille IA", panel => AddSplitButton(panel, "CodexChat", "Famille IA", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("CodexChat", "Famille IA", "BIMaestro.Codex.CodexCommand", "Famille IA.png", "Crée et modifie des familles Revit avec Codex ou Claude Code. Lecture du contexte et modifications selon les autorisations du panneau. Bêta."),
-                    ("CommunityFamilies", "Bibliothèque\ncommune", "BIMaestro.Codex.CodexCommunityCommand", "Famille.png", "Parcourt les familles partagées par catégorie, consulte les téléchargements et partage vos familles personnelles ou IA. Retirez vos propres publications depuis Mes publications.")
-                })),
-                //new RibbonItemDefinition("MepAssistantAi", "Assistant MEP IA", panel => AddPushButton(panel,
-                  //  "MepAssistantAi", "Assistant\nMEP IA", assemblyPath, "BIMaestro.Codex.CodexMepCommand",
-                   // "Maquette MEP v2.png", "Analyse les connecteurs des équipements MEP sélectionnés, prépare un chemin de tuyauterie et crée un raccordement contrôlé dans le projet ouvert.")),
-                // « Chat él. » (IA.GPTBotWindowCommand) et « Corr. IA » (IA.TextCorrectionCommand) sont retirés
-                // du ruban : le code reste en place. La correction / reformulation passe par l'audit (« Corriger… »).
-                new RibbonItemDefinition("ScanText", "Audit IA", panel => AddPushButton(panel, "ScanText", "Audit\ntexte IA", assemblyPath, "ScanTextRevit.SelectViewsCommand", "Audit texte IA.png", "Relit les textes avec l'IA pour repérer les fautes d'orthographe, de grammaire et de ponctuation.\r\n\r\n- Sans sélection : choisissez les vues et feuilles à contrôler.\r\n- Avec des textes ou étiquettes sélectionnés : seule la sélection est relue.\r\n\r\nChaque texte se corrige un par un avec « Corriger… » : vous pouvez reformuler, modifier puis appliquer. Les étiquettes, paramètres et nomenclatures ne sont jamais modifiés automatiquement.")),
-                new RibbonItemDefinition("RealisticViewImage", "Rendu plan IA", panel => AddPushButton(panel, "RealisticViewImage", "Rendu\nplan IA", assemblyPath, "IA.RealisticViewImageCommand", "rendu plan IA.png", "Génère un rendu réaliste à partir d'une vue Plan/Coupe/3D via gpt-image-2.6-sunburst.\r\n\r\nCe que fait le bouton :\r\n- conserve le cadrage et la géométrie de la vue source,\r\n- optimise l'image avant envoi ,\r\n- crée une variante visuelle rapide pour présentation client.\r\n\r\nConseil : lancez-le sur une vue propre (annotations masquées) pour obtenir un résultat plus lisible."))            }),
-           new RibbonPanelDefinition("Analyse", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("PipeLengthByDiameterV2", "Calcul des canalisations", panel => AddPushButton(panel, "PipeLengthByDiameterV2", "Calcul des\ncanalisations", assemblyPath, "Analyse.PipeLengthByDiameterCommandV2", "Calcul de canalisation.png", "Description :\r\n- Calcule les longueurs des canalisations et gaines par diamètre (DN ou dimensions).\r\n- Compte par diamètre les coudes, tés, réductions et brides (autres raccords par famille) ainsi que les accessoires.\r\n- Estime les volumes d'eau par diamètre intérieur.\r\n- Intègre un filtre par type de système pour une analyse précise.\r\n- Permet d'inclure ou non les gaines dans les calculs.\r\n- Exporte les résultats sous forme de tableau Excel détaillé.\r\n\r\nUtilité :\r\nOptimisez votre gestion des systèmes MEP en obtenant rapidement une analyse précise des longueurs, volumes et accessoires, avec possibilité d'exportation.")),
-                new RibbonItemDefinition("Qui a fait ça ?", "Qui a fait ça ??", panel => AddSplitButton(panel, "Qui a fait ça ?", "Qui a fait ça ?", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("Qui a fait ça ?", "Qui a\nfait ça ??", "Analyse.MainCommand", "qui à fait ça (2).png", "BETA - Qui a fait ça ? Version historique visuel.\r\n\r\nDans l'esprit du bouton original, cet outil aide à répondre à des questions simples :\r\n- qui a créé ou modifié un élément ?\r\n- qui a créé ou modifié la vue active ?\r\n- qu'est-ce qui a été supprimé, déplacé ou ajouté dans la maquette ?\r\n\r\nCe que fait cette version bêta :\r\n- affiche les suppressions, créations, déplacements, changements de type et modifications de paramètres enregistrés,\r\n- regroupe automatiquement les actions répétées en clusters lisibles,\r\n- permet de filtrer par action, utilisateur ou recherche,\r\n- permet de focaliser un élément, un cluster ou un élément précis dans un cluster,\r\n- visualise les suppressions et déplacements via des aperçus temporaires dans la maquette.\r\n\r\nImportant : l'historique utilise le même dossier actif que le suivi maquette. Si le dossier partagé n'est pas disponible, les journaux peuvent être stockés localement."),
-                    ("ElementHistoryHoverToggle", "Infos objet : OFF", "Analyse.ElementHistoryHoverToggleCommand", "Information (2).png", "Active l'affichage d'une phrase sur le dernier changement connu après la sélection d'un objet. L'option est désactivée à chaque démarrage de Revit.")
-                }, keepDefaultCurrentButton: true, fixedDisplayText: "Qui a fait ça ?")),
-                new RibbonItemDefinition("AnalysePoidsButton", "Analyse de Poids", panel => AddPushButton(panel, "AnalysePoidsButton", "Analyse\nde Poids", assemblyPath, "Analyse.CommandAnalysePoids", "Analyse de poid.png", "Fonctionnalités principales :\r\n1. **Analyse des Familles** :\r\n   - Taille de chaque famille (Mo).\r\n   - Nombre d'instances pour chaque famille.\r\n   - Classement par taille décroissante.\r\n\r\n2. **Analyse des Imports CAO** :\r\n   - Taille des imports (Mo).\r\n   - Types d'éléments analysés : Imports CAO, Lien Revit/IFC.\r\n\r\n3. **Export des Résultats** :\r\n   - Export vers un fichier Excel (BIMaestro_Revit/TailleFamilleRevit).\r\n   - Organisation claire par nom, type, taille et nombre d'instances.\r\n\r\nUtilité :\r\n- Identifier les éléments volumineux dans votre projet.\r\n- Optimiser la performance du modèle en réduisant les familles et les imports inutiles.")),
-
-                new RibbonItemDefinition("Temps par projet", "Temps par projet", panel => AddSplitButton(panel, "Temps par projet", "Temps par\nprojet", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("Temps par projet", "Temps par\nprojet", "BIMaestro.Dashboard.ShowTimeDashboard", "Temps par projet.png", "Affiche le temps passé par projet."),
-                   ("Suivi maquette collaboratif", "Suivi\nmaquette", "Analyse.CollaborativeModelTrackerCommand", "suivie maquette.png", "BETA - Suivi collaboratif des maquettes.\r\n\r\nCe que fait le bouton :\r\n- crée et consulte un registre JSON + Excel des maquettes ouvertes,\r\n- journalise automatiquement les ouvertures/fermetures quand BIMaestro est chargé,\r\n- identifie le premier ouvreur comme créateur de référence si la maquette n'est pas encore connue,\r\n- affiche le dossier de stockage actif et permet de choisir un dossier commun serveur si le chemin partagé est indisponible.\r\n\r\nImportant : si aucun dossier commun n'est configuré et que le lecteur partagé est inaccessible, les données sont enregistrées en local dans Documents/BIMaestro_Revit/SuiviMaquettesCollaboratif.")
-                })),
-
-                new RibbonItemDefinition("Clash 3D", "Clash 3D", panel => AddPushButton(panel, "Clash 3D", "Clash\n3D", assemblyPath, "Analyse.SmartClashCommand", "Clash 3D.png", "Analyse les conflits entre réseaux, bâtiment et liens. Choisissez la maquette, la vue active ou une sélection, puis examinez chaque résultat en 3D."))
-            }),
-            
-                new RibbonPanelDefinition("Spécifique aux familles", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("FamilyBrowser", "Navigateur de Familles", panel => AddSplitButton(panel, "FamilyBrowser", "Famille", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("FamilyBrowser", "Navigateur\nde Familles", "Famille.FamilyBrowserCommand", "FamilyBrowser.png","Parcourt vos dossiers de familles Revit et charge les contenus en quelques clics.\r\nInclut aperçu visuel, favoris, recherche et options d'affichage pour accélérer le travail."), 
-                    ("Rosace", "Rosace\nfamilles","BIMaestro.UI.RadialMenuCommand", "FamilyRadialMenu.png","Rosace des familles à ajouter en raccourci clavier voir raccourci souris.")
-                }, "Navigateur de Familles", "FamilyBrowser.png", keepDefaultCurrentButton: true, fixedDisplayText: "Famille")),
-                // « Outils famille » ouvre une seule fenêtre qui regroupe tous les outils famille ;
-                // la flèche garde l'accès direct à chaque outil (raccourcis et rosace existants).
-                new RibbonItemDefinition("FamilyTools", "Outils famille", panel => AddSplitButton(panel, "FamilyTools", "Outils\nfamille", assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("FamilyTools", "Outils\nfamille", "Famille.FamilyToolsCommand", "Convertir paramètres (2).png", "Regroupe dans une seule fenêtre les outils famille : conversion des paramètres partagés, purge, traduction IA des paramètres et des vues, unités.\r\nChaque outil se lance séparément et affiche son résultat sur place."),
-                    ("ConvertSharedToFamily", "Convertir\nparamètres", "Famille.ConvertSharedToFamilyParametersCommand", "Convertir paramètres (2).png", "Convertit tous les paramètres partagés modifiables de la famille en paramètres de famille (même nom, même groupe et même type instance/type)."),
-                    ("PurgeFamilyParameters", "Purge", "Famille.PurgeFamilyParametersCommand", "Purge famille.png", "Supprime les paramètres inutilisés d'une famille Revit après vérification des dépendances.\r\nCrée automatiquement une sauvegarde avant nettoyage."),
-                    ("Familytraduction", "Traduction\nparamètres IA", "Famille.TraduireParametresFamilleOpenAI", "Tard IA.png","Traduit en français les noms de paramètres utilisateur d'une famille.\r\nIgnore les paramètres déjà francisés et enregistre les changements de façon sécurisée."),
-                    ("FamilyViewtraduction", "Traduction\nde vues IA","Famille.TraduireVuesFamilleOpenAI", "Tard IA.png","Cette commande permet :  \r\n- De traduire automatiquement les noms des vues d'une famille Revit en français.  \r\n- De conserver les vues déjà en français sans modification.  \r\n- D'assurer l'unicité des noms générés même en cas de doublon potentiel.  \r\n- D'utiliser l'API OpenAI et le cache de traduction pour accélérer les traitements récurrents.  \r\n\r\nUtilité :  \r\nGarantit une nomenclature cohérente et francisée des vues de famille, améliorant la compréhension et la conformité des contenus.  "),
-                    ("Export d'unité", "Export\nd'unité", "Famille.ExportProjectUnitsCommand", "Unités.png","Sauvegarde dans un fichier JSON les unités et leur précision (longueur, surface, volume, angle, etc.) du projet en cours, dans le dossier Mes Documents/BIMaestro_Revit/SauvegardePréférence/Unités."),
-                    ("Import d'unité", "Import\nd'unité","Famille.ImportProjectUnitsCommand", "Import unités.png","Recharge depuis le fichier JSON les unités et leur précision pour appliquer rapidement vos préférences au projet.")
-                }, "Outils famille", "Convertir paramètres (2).png", keepDefaultCurrentButton: true, fixedDisplayText: "Outils\nfamille"))
-            }),
-
-           new RibbonPanelDefinition("Couleur et information", new List<RibbonItemDefinition>
-            {
-                new RibbonItemDefinition("Changement de couleur", "Couleurs et onglets", panel => AddColorAndDeckButtons(panel, assemblyPath, new List<(string, string, string, string, string)>
-                {
-                    ("Couleur de projet", "Couleurs", "Couleur.ToggleCombinedColoringCommand", "Couleur oui non.png","Clic : ouvre la personnalisation des couleurs. Double-clic : active ou désactive les panneaux colorés."),
-                    ("Couleur de maquette", "Couleur reset", "Couleur.ResetTabItemRandomColorsCommand", "reset.png","Réinitialise les couleurs appliquées"),
-                    ("HomeAppearanceTest", "Accueil\nRevit", "BIMaestro.Home.HomeAppearanceCommand", "HomeAppearance.png", "Ouvre l’onglet Accueil Revit dans Couleur pour personnaliser la présentation de l’accueil."),
-                    ("PropertiesAppearance", "Propriétés", "BIMaestro.PropertiesAppearance.PropertiesAppearanceCommand", "PropertiesAppearance.png", "Ouvre l’onglet Propriétés dans Couleur : texte et fond des groupes ou paramètres, profils généraux, par catégorie ou par type, variantes clair/sombre et aperçu réversible."),
-                    ("papa Noël", "papa\nNoël", "Couleur.PapanoelCommand", "papa noel.png","Fait apparaître des couleurs comme des guirlandes\nDouble clic pour revenir à la normale.\n\nAttention désactiver <couleur Oui/Non> avant activation."),
-                    ("ViewDeckToggle", "Onglets : OFF", "BIMaestro.ViewHover.ToggleViewDeckCommand", "Miniature.png", "ON : miniatures dans les onglets. OFF : onglets compacts.\r\nLes aperçus au survol se règlent dans Miniature ou Option > Miniatures."),
-                    ("BIMaestro_Exemple", "Exemple", "Page.GuideCommand", "Exemple.png", "Page d'information sur le plugin"),
-                })),
-                new RibbonItemDefinition("CreateDemoProject", "Maquette d’essai", panel => AddPushButton(panel,
-                    "CreateDemoProject", "Maquette\nd’essai", assemblyPath,
-                    "BIMaestro.Tutorials.CreateDemoProjectCommand", "DemoProject.png",
-                    "Crée et ouvre une nouvelle maquette d’essai BIMaestro dans Documents\\BIMaestro_Revit, puis propose les exercices guidés. Disponible à tout moment après l’accueil.")),
-
-                new RibbonItemDefinition("InfoStack", "Infos empilées", panel => AddStackedInfoButtons(
-                    panel,
-                    assemblyPath,
-                    ("NOTE_MAJ", "Note", "Page.MiseAJourCommand", "Information (2).png", "Page de mise à jour"),
-                    ("JeuxSplit", "Snake", new List<(string, string, string, string, string)>
-                    {
-                        ("Snake", "Snake", "BIMaestro.Bonus.SnakeCommand", "snake.png", "Petit jeu Snake :P"),
-                        ("FlappyBird", "Flappy\nBird", "BIMaestro.Bonus.FlappyBirdCommand", "flappy bird.png", "Petit jeu Flappy Bird :P")
-                    }),
-                    ("CustomizeRibbon", "Option", new List<(string, string, string, string, string)>
-                    {
-                        ("CustomizeRibbon", "Option", "BIMaestro.RibbonLayout.RibbonLayoutCommand", "Option.png", "Configurer le ruban BIMaestro et les paramètres utilisateur."),
-                        ("ContactCommand", "Contact", "Page.ContactCommand", "Information (2).png", "Ouvre le LinkedIn de Paul Lemert pour envoyer un retour, signaler un bouton qui bloque ou proposer une idée."),
-                        ("RadialMenuButtonsCommand", "Rosace\nBoutons", "BIMaestro.UI.RadialMenuButtonsCommand", "Option.png", "Rosace personnalisable de 16 favoris et boutons BIMaestro récents.")
-                    })
-                )),
-
-                new RibbonItemDefinition(
-                    "SupportCommand",
-                    "Soutenir",
-                    panel => AddPushButton(
-                        panel,
-                        "SupportCommand",
-                        "Soutenir",
-                        assemblyPath,
-                        "Page.SupportCommand",
-                        RibbonIconAssets.SupportHeartFileName,
-                        "Vous appréciez BIMaestro ? Ouvrez la page Ko-fi pour soutenir volontairement son développement autour d’un petit café."))
-            })
-        };
-    }
-
     public static void CreateRibbonUI(UIControlledApplication application)
     {
         string tabName = "BIMaestro";
@@ -275,7 +61,7 @@ public partial class AppUI : IExternalApplication
         ribbonPanels.Clear();
         foreach (var panelConfig in OrderPanels(definitions, layout))
         {
-            var panel = application.CreateRibbonPanel(tabName, UiLanguage.T(panelConfig.Name));
+            var panel = application.CreateRibbonPanel(tabName, PanelTitle(panelConfig.Name));
             ribbonPanels.Add(panel);
 
             var definition = definitions.First(d => d.Name == panelConfig.Name);
@@ -285,6 +71,7 @@ public partial class AppUI : IExternalApplication
             }
         }
 
+        BIMaestro.ViewHover.ViewDeckService.UpdateButton();
         AddBadgeToolTips();
         System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
             System.Windows.Threading.DispatcherPriority.Loaded,
@@ -556,7 +343,7 @@ public partial class AppUI : IExternalApplication
 
         if (stacked.Count > 1 && stacked[1] is SplitButton games)
         {
-            ConfigureSplitButton(games, assemblyPath, gamesSplit.buttons, "Snake", "snake.png");
+            ConfigureSplitButton(games, assemblyPath, gamesSplit.buttons, "Snake", "Mint_snake.png");
         }
 
         if (stacked.Count > 2 && stacked[2] is SplitButton option)
@@ -585,8 +372,9 @@ public partial class AppUI : IExternalApplication
         buttonText = UiLanguage.T(buttonText);
         toolTip = UiLanguage.T(toolTip);
         PushButtonData buttonData = new PushButtonData(buttonName, buttonText, assemblyPath, className);
-        if (buttonName == "HomeAppearanceTest")
-            buttonData.AvailabilityClassName = "BIMaestro.Home.HomeAppearanceAvailability";
+        if (buttonName == "DiscoveryHome" || buttonName == "CreateDemoProject" || BIMaestro.Discovery.Activity.WithoutDocument(buttonName))
+            buttonData.AvailabilityClassName = typeof(BIMaestro.Discovery.DiscoveryAvailability).FullName;
+
 
         // ToolTip / LongDescription (comme tu faisais)
         string tt = toolTip ?? "";
@@ -608,10 +396,10 @@ public partial class AppUI : IExternalApplication
         // - Image => 16x16 (boutons "petits" + stacked)
         // - LargeImage => 32x32 (boutons "gros")
         var small = LoadBitmapFromResource(toolTipImageName, 16);
-        if (small != null) buttonData.Image = AddRibbonBadge(small, buttonName, 16);
+        if (small != null) buttonData.Image = small;
 
         var large = LoadBitmapFromResource(toolTipImageName, 32);
-        if (large != null) buttonData.LargeImage = AddRibbonBadge(large, buttonName, 32);
+        if (large != null) buttonData.LargeImage = large;
 
         return buttonData;
     }
@@ -649,30 +437,6 @@ public partial class AppUI : IExternalApplication
         }
     }
 
-    private static ImageSource AddRibbonBadge(ImageSource icon, string buttonName, int size)
-    {
-        string label = GetRibbonBadgeLabel(buttonName);
-        if (label == null) return icon;
-
-        var badgeColor = label == "MAJ"
-            ? System.Windows.Media.Color.FromRgb(35, 120, 225)
-            : System.Windows.Media.Color.FromRgb(42, 171, 82);
-        double radius = size == 16 ? 3.5 : 5.5;
-        double margin = size == 16 ? 0.5 : 1.0;
-        var center = new System.Windows.Point(size - radius - margin, radius + margin);
-        var visual = new DrawingVisual();
-        using (DrawingContext drawing = visual.RenderOpen())
-        {
-            drawing.DrawImage(icon, new Rect(0, 0, size, size));
-            drawing.DrawEllipse(new SolidColorBrush(badgeColor),
-                new Pen(Brushes.White, size == 16 ? 1.0 : 1.5), center, radius, radius);
-        }
-
-        var result = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-        result.Render(visual);
-        result.Freeze();
-        return result;
-    }
 
     private static void AddBadgeToolTips()
     {
@@ -795,7 +559,7 @@ public partial class AppUI : IExternalApplication
         string prefix = label + " · ";
         if (shortDescription.StartsWith(prefix, StringComparison.Ordinal))
             shortDescription = shortDescription.Substring(prefix.Length);
-        shortDescription = GetToolTipExampleDescription(info.Id) ?? shortDescription;
+        shortDescription = UiLanguage.T(GetToolTipExampleDescription(info.Id) ?? shortDescription);
         var content = new StackPanel();
         content.Children.Add(new TextBlock
         {
@@ -876,10 +640,10 @@ public partial class AppUI : IExternalApplication
         if (buttons.Count > 0)
         {
             var first16 = LoadBitmapFromResource(buttons[0].resourceImageName, 16);
-            if (first16 != null) splitButton.Image = AddRibbonBadge(first16, buttons[0].buttonName, 16);
+            if (first16 != null) splitButton.Image = first16;
 
             var first32 = LoadBitmapFromResource(buttons[0].resourceImageName, 32);
-            if (first32 != null) splitButton.LargeImage = AddRibbonBadge(first32, buttons[0].buttonName, 32);
+            if (first32 != null) splitButton.LargeImage = first32;
         }
 
         PushButton firstButton = null;
@@ -1052,6 +816,7 @@ public partial class AppUI : IExternalApplication
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var parentNames = ribbonButtonOrder
+            .Concat(BIMaestro.Discovery.RibbonPlan.Slots.Where(slot => slot.IsMenu).Select(slot => slot.Id))
             .Concat(new[]
             {
                 "GetPaintedMaterialsButton", "Bride auto", "Dynamo auto",
@@ -1125,10 +890,10 @@ public partial class AppUI : IExternalApplication
         IsDemoToursPresentation = tours;
         if (!ribbonButtonRegistry.TryGetValue("CreateDemoProject", out var info) || info.PushButton == null)
             return;
-        string image = tours ? "DemoTours.png" : "DemoProject.png";
+        const string image = "Mint_training.png";
         string text = tours
             ? UiLanguage.Get("AppUI.GuidedTours")
-            : UiLanguage.Get("AppUI.DemoModel");
+            : BIMaestro.Discovery.DiscoveryState.Classic ? UiLanguage.Get("AppUI.DemoModel") : UiLanguage.T("Exercices", "Exercises");
         if (info.ImageResourceName == image && info.PushButton.ItemText == text) return;
         string description = tours
             ? UiLanguage.Get("AppUI.ChooseATourToTryTheBIMaestroTools")
@@ -1138,9 +903,9 @@ public partial class AppUI : IExternalApplication
         if (badgeLabel != null) info.PushButton.ToolTip = badgeLabel + " · " + UiLanguage.T(description);
         info.PushButton.LongDescription = UiLanguage.T(description);
         var small = LoadBitmapFromResource(image, 16);
-        if (small != null) info.PushButton.Image = AddRibbonBadge(small, info.Id, 16);
+        if (small != null) info.PushButton.Image = small;
         var large = LoadBitmapFromResource(image, 32);
-        if (large != null) info.PushButton.LargeImage = AddRibbonBadge(large, info.Id, 32);
+        if (large != null) info.PushButton.LargeImage = large;
         info.DisplayName = text;
         info.ImageResourceName = image;
         badgeToolTipsApplied.Remove(info.Id);

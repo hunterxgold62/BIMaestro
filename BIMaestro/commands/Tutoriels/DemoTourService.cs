@@ -38,6 +38,7 @@ namespace BIMaestro.Tutorials
             if (Attempts.TryGetValue(id, out Attempt existing) && !existing.Ended) return;
             var attempt = new Attempt();
             Attempts[id] = attempt;
+            Discovery.DiscoveryState.Current.Track(id, 0, false);
             Emit(id, attempt, "started");
         }
         internal static void Step(string id, int index, string title)
@@ -46,6 +47,7 @@ namespace BIMaestro.Tutorials
             if (!Attempts.TryGetValue(id, out Attempt attempt)) return;
             attempt.Step = index + 1;
             attempt.Title = title;
+            Discovery.DiscoveryState.Current.Track(id, attempt.Step, false);
             Emit(id, attempt, "step_viewed");
         }
         internal static void End(string id, string outcome)
@@ -53,8 +55,14 @@ namespace BIMaestro.Tutorials
             if (!Attempts.TryGetValue(id, out Attempt attempt) || attempt.Ended) return;
             Emit(id, attempt, outcome);
             attempt.Ended = true;
+            if (outcome == "completed") Discovery.DiscoveryState.Current.Track(id, attempt.Step, true);
         }
-        internal static void Complete(string id) => End(id, "completed");
+        internal static void Complete(string id)
+        {
+            if (Catalog.Contains(id) && (!Attempts.TryGetValue(id, out var current) || current.Ended))
+                Discovery.DiscoveryState.Current.Track(id, 0, true);
+            End(id, "completed");
+        }
         internal static void Shutdown()
         {
             foreach (string id in Attempts.Keys.ToArray()) End(id, "interrupted");
@@ -191,8 +199,8 @@ namespace BIMaestro.Tutorials
                 new DemoStep(UiLanguage.Get("DemoTourService.AdaptItToYourLibrary"), UiLanguage.Get("DemoTourService.ChangePathsLetsYouChooseYourOwnRFA"), "ChangePathsButton", true),
                 new DemoStep(UiLanguage.Get("DemoTourService.DiscoverTheAIAssistant"), UiLanguage.Get("DemoTourService.ClickOpenAssistantInSmartKeywordsInThe"), "SearchMetadataAssistantButton", true, completionEvent: "search-assistant-closed"),
                 new DemoStep(UiLanguage.Get("DemoTourService.LoadAndPlaceAFamily"), UiLanguage.Get("DemoTourService.BulbasaurGoesBackToTheBureauFolderThree"), "FamilyListView", completionEvent: "load-bureau-commun"),
-                new DemoStep(UiLanguage.Get("DemoTourService.OpenFamilyInRevit"), UiLanguage.Get("DemoTourService.TheBrowserClosesAndBulbasaurReturnsToRevit"), "RevitFamilySplit"),
-                new DemoStep(UiLanguage.Get("DemoTourService.ChooseFamilyRadialMenu"), UiLanguage.Get("DemoTourService.InTheListOpenedByTheFamilyArrow"), "RevitRosace", completionEvent: "radial-opened"),
+                new DemoStep(UiLanguage.Get("DemoTourService.OpenFamilyInRevit"), BIMaestro.Discovery.DiscoveryState.Classic ? UiLanguage.Get("DemoTourService.TheBrowserClosesAndBulbasaurReturnsToRevit") : UiLanguage.T("Dans le panneau Familles, ouvrez la flèche sous Navigateur.", "In the Families panel, open the arrow below Browser."), "RevitFamilySplit"),
+                new DemoStep(UiLanguage.Get("DemoTourService.ChooseFamilyRadialMenu"), BIMaestro.Discovery.DiscoveryState.Classic ? UiLanguage.Get("DemoTourService.InTheListOpenedByTheFamilyArrow") : UiLanguage.T("Dans la liste, cliquez sur Rosace des familles.", "In the list, click Family wheel."), "RevitRosace", completionEvent: "radial-opened"),
                 new DemoStep(UiLanguage.Get("DemoTourService.UnderstandRecentFamilies"), UiLanguage.Get("DemoTourService.HereTheRadialMenuShows16SampleFamilies"), "RevitUseShortcut", true),
                 new DemoStep(UiLanguage.Get("DemoTourService.GoToTheViewTab"), UiLanguage.Get("DemoTourService.CloseTheRadialMenuWithEscThenClick"), "RevitViewTab"),
                 new DemoStep(UiLanguage.Get("DemoTourService.OpenUserInterface"), UiLanguage.Get("DemoTourService.InViewOpenUserInterfaceInTheWindows"), "RevitUserInterface"),
@@ -494,7 +502,7 @@ namespace BIMaestro.Tutorials
             else if (!string.IsNullOrEmpty(selectedChoice))
             {
                 UIDocument activeDocument = uiApp.ActiveUIDocument;
-                if (activeDocument == null)
+                if (!DemoProjectBuilder.IsLearningDocument(activeDocument?.Document))
                 {
                     DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurIsWaitingForAModel"),
                         UiLanguage.Get("DemoTourService.FirstOpenTheTrainingModelOrARevit"));
@@ -525,14 +533,8 @@ namespace BIMaestro.Tutorials
                     try
                     {
                         View3D view = DemoClashExercise.Prepare(activeDocument.Document);
-                        activeDocument.Selection.SetElementIds(DemoClashExercise.Sources(activeDocument.Document));
-                        if (activeDocument.ActiveView.Id != view.Id)
-                        {
-                            activeDocument.RequestViewChange(view);
-                            DemoTourPendingSelection.Begin(activeDocument.Document, view.Id, selectedChoice);
-                            return Result.Succeeded;
-                        }
-                        return DemoTourPendingSelection.PrepareNow(uiApp, selectedChoice) ? Result.Succeeded : Result.Cancelled;
+                        TrainingViewSwitch.Begin(view, app => DemoTourPendingSelection.PrepareNow(app, selectedChoice));
+                        return Result.Succeeded;
                     }
                     catch (Exception ex)
                     {
@@ -547,8 +549,7 @@ namespace BIMaestro.Tutorials
                     {
                         View3D view = DemoProjectBuilder.EnsureBoosterScene(activeDocument.Document);
                         activeDocument.Selection.SetElementIds(new List<ElementId>());
-                        activeDocument.RequestViewChange(view);
-                        DemoBoosterExercise.Begin(uiApp);
+                        TrainingViewSwitch.Begin(view, DemoBoosterExercise.Begin);
                         return Result.Succeeded;
                     }
                     catch (Exception ex)
@@ -563,9 +564,7 @@ namespace BIMaestro.Tutorials
                     try
                     {
                         ViewSchedule schedule = DemoProjectBuilder.EnsureExcelScene(activeDocument.Document);
-                        DemoExcelExercise.Begin(activeDocument.Document, schedule);
-                        if (activeDocument.ActiveView.Id != schedule.Id)
-                            activeDocument.RequestViewChange(schedule);
+                        TrainingViewSwitch.Begin(schedule, app => DemoExcelExercise.Begin(app.ActiveUIDocument.Document, (ViewSchedule)app.ActiveUIDocument.ActiveView));
                         return Result.Succeeded;
                     }
                     catch (Exception ex)
@@ -599,98 +598,63 @@ namespace BIMaestro.Tutorials
                     View tourView = new FilteredElementCollector(activeDocument.Document)
                         .OfClass(typeof(View3D)).Cast<View3D>()
                         .FirstOrDefault(view => view.Name == viewName);
-                    if (tourView == null && (selectedChoice == "pipe-calculation" ||
-                        selectedChoice == "organizer" || selectedChoice == "view-template"))
+                    if (tourView == null)
                     {
                         DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurIsLookingForTheRightView"),
                             UiLanguage.Get("DemoTourService.ThisModelDoesNotContainTheSceneFor"));
                         return Result.Cancelled;
                     }
-                    if (tourView != null && activeDocument.ActiveView.Id != tourView.Id)
+                    TrainingViewSwitch.Begin(tourView, app =>
                     {
-                        if (selectedChoice == "view-template") activeDocument.ActiveView = tourView;
-                        else activeDocument.RequestViewChange(tourView);
-                        if (selectedChoice == "pipe-calculation" || selectedChoice == "organizer")
-                        {
-                            DemoTourPendingSelection.Begin(activeDocument.Document, tourView.Id, selectedChoice);
-                            return Result.Succeeded;
-                        }
-                    }
+                        string error = null;
+                        StartInView(app, selectedChoice, ref error);
+                    });
+                    return Result.Succeeded;
                 }
-                if (selectedChoice == "pipe-calculation" || selectedChoice == "organizer")
-                {
-                    return DemoTourPendingSelection.PrepareNow(uiApp, selectedChoice)
-                        ? Result.Succeeded : Result.Cancelled;
-                }
-                if (selectedChoice == "view-template")
-                {
-                    try { DemoViewTemplateGuide.Begin(activeDocument.Document); }
-                    catch (Exception ex) { message = ex.ToString(); DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.ViewTemplate"), UiLanguage.Get("DemoTourService.UnableToPrepare") + ex.Message); return Result.Failed; }
-                    DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.WellDoneViewTemplate"),
-                        UiLanguage.Get("DemoTourService.LookAtTheSourceViewRedPipesAnd"));
-                }
-                if (selectedChoice == "history")
-                {
-                    try
-                    {
-                        int removed = DemoHistoryScene.Prepare(activeDocument.Document);
-                        DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurIsPreparingTheInvestigation"), removed > 0
-                            ? removed + UiLanguage.Get("DemoTourService.ElementsWereDeletedThenTheThirdWentFrom")
-                            : UiLanguage.Get("DemoTourService.TheDeletionsAreAlreadyPreparedAndTheReference"));
-                    }
-                    catch (Exception ex)
-                    {
-                        message = ex.Message;
-                        DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurNeedsHelp"),
-                            UiLanguage.Get("DemoTourService.UnableToPrepareTheExercise") + ex.Message);
-                        return Result.Failed;
-                    }
-                }
-                Couleur.AppearanceOnboarding.StartIntro(uiApp.MainWindowHandle, selectedChoice);
+                return StartInView(uiApp, selectedChoice, ref message);
             }
+            return Result.Succeeded;
+        }
+
+        private static Result StartInView(UIApplication uiApp, string selectedChoice, ref string message)
+        {
+            var activeDocument = uiApp.ActiveUIDocument;
+            if (selectedChoice == "pipe-calculation" || selectedChoice == "organizer")
+            {
+                return DemoTourPendingSelection.PrepareNow(uiApp, selectedChoice)
+                    ? Result.Succeeded : Result.Cancelled;
+            }
+            if (selectedChoice == "view-template")
+            {
+                try { DemoViewTemplateGuide.Begin(activeDocument.Document); }
+                catch (Exception ex) { message = ex.ToString(); DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.ViewTemplate"), UiLanguage.Get("DemoTourService.UnableToPrepare") + ex.Message); return Result.Failed; }
+                DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.WellDoneViewTemplate"),
+                    UiLanguage.Get("DemoTourService.LookAtTheSourceViewRedPipesAnd"));
+            }
+            if (selectedChoice == "history")
+            {
+                try
+                {
+                    int removed = DemoHistoryScene.Prepare(activeDocument.Document);
+                    DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurIsPreparingTheInvestigation"), removed > 0
+                        ? removed + UiLanguage.Get("DemoTourService.ElementsWereDeletedThenTheThirdWentFrom")
+                        : UiLanguage.Get("DemoTourService.TheDeletionsAreAlreadyPreparedAndTheReference"));
+                }
+                catch (Exception ex)
+                {
+                    message = ex.Message;
+                    DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurNeedsHelp"),
+                        UiLanguage.Get("DemoTourService.UnableToPrepareTheExercise") + ex.Message);
+                    return Result.Failed;
+                }
+            }
+            Couleur.AppearanceOnboarding.StartIntro(uiApp.MainWindowHandle, selectedChoice);
             return Result.Succeeded;
         }
     }
 
     internal static class DemoTourPendingSelection
     {
-        private static string _documentPath;
-        private static ElementId _viewId;
-        private static string _tourId;
-        private static DateTime _deadlineUtc;
-
-        internal static void Begin(Document document, ElementId viewId, string tourId)
-        {
-            _documentPath = document.PathName;
-            _viewId = viewId;
-            _tourId = tourId;
-            _deadlineUtc = DateTime.UtcNow.AddSeconds(30);
-        }
-
-        internal static bool ProcessIdling(UIApplication app)
-        {
-            if (_tourId == null) return false;
-            UIDocument uiDocument = app?.ActiveUIDocument;
-            if (uiDocument == null || !string.Equals(uiDocument.Document.PathName,
-                _documentPath, StringComparison.OrdinalIgnoreCase))
-            {
-                Clear();
-                return false;
-            }
-            if (!uiDocument.ActiveView.Id.Equals(_viewId))
-            {
-                if (DateTime.UtcNow < _deadlineUtc) return true;
-                Clear();
-                DemoTourMessage.Show(app.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurIsWaitingForTheView"),
-                    UiLanguage.Get("DemoTourService.RevitDidNotActivateTheTrainingViewOpen"));
-                return true;
-            }
-            string tourId = _tourId;
-            Clear();
-            PrepareNow(app, tourId);
-            return true;
-        }
-
         internal static bool PrepareNow(UIApplication app, string tourId)
         {
             UIDocument uiDocument = app.ActiveUIDocument;
@@ -718,13 +682,6 @@ namespace BIMaestro.Tutorials
             return true;
         }
 
-        private static void Clear()
-        {
-            _documentPath = null;
-            _viewId = null;
-            _tourId = null;
-            _deadlineUtc = DateTime.MinValue;
-        }
     }
 
     internal static class DemoCalculationExercise
@@ -1027,12 +984,13 @@ namespace BIMaestro.Tutorials
             }
             _stage = 3;
             View targetView = _parkingViewId == null ? null : uiDocument.Document.GetElement(_parkingViewId) as View;
-            if (targetView != null && uiDocument.ActiveView.Id != targetView.Id)
-            {
-                _pendingAction = 2;
-                _deadlineUtc = DateTime.UtcNow.AddSeconds(30);
-                uiDocument.RequestViewChange(targetView);
-            }
+            if (targetView != null)
+                TrainingViewSwitch.Begin(targetView, current =>
+                {
+                    _pendingAction = 2;
+                    _deadlineUtc = DateTime.UtcNow.AddSeconds(30);
+                    ProcessIdling(current);
+                });
             else
             {
                 _pendingAction = 2;
@@ -1125,7 +1083,11 @@ namespace BIMaestro.Tutorials
             View3D target = new FilteredElementCollector(uiDocument.Document).OfClass(typeof(View3D))
                 .Cast<View3D>().FirstOrDefault(view => view.Name == "BIMaestro - 07 Gabarit cible");
             if (target == null) return;
-            uiDocument.ActiveView = target;
+            TrainingViewSwitch.Begin(target, current => FinishExport(current, path));
+        }
+
+        private static void FinishExport(UIApplication app, string path)
+        {
             _exportedFile = path;
             _waitingForImport = true;
             DemoTourMessage.Show(app.MainWindowHandle, UiLanguage.Get("DemoTourService.WellDoneExportSucceeded"),
@@ -1175,6 +1137,8 @@ namespace BIMaestro.Tutorials
     internal static class DemoTrainingInvitation
     {
         private static string _pendingPath;
+        private static string _requestedExercise;
+        internal static void RequestExercise(string exercise) => _requestedExercise = exercise;
         private static DateTime _readyAfterUtc;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -1186,6 +1150,7 @@ namespace BIMaestro.Tutorials
             if (!DemoProjectBuilder.IsLearningDocument(document))
                 return;
             _pendingPath = path;
+            _requestedExercise = null;
             _readyAfterUtc = DateTime.UtcNow.AddMilliseconds(600);
         }
 
@@ -1193,7 +1158,7 @@ namespace BIMaestro.Tutorials
         // first-run prompts wait until the learner has made a choice.
         internal static bool ProcessIdling(UIApplication uiApp)
         {
-            if (DemoTourPendingSelection.ProcessIdling(uiApp)) return true;
+            if (TrainingViewSwitch.ProcessIdling(uiApp)) return true;
             if (DemoTourCompletion.ProcessIdling(uiApp)) return true;
             if (DemoExcelExercise.ProcessIdling(uiApp)) return true;
             if (string.IsNullOrEmpty(_pendingPath) || uiApp?.ActiveUIDocument?.Document == null)
@@ -1206,6 +1171,15 @@ namespace BIMaestro.Tutorials
                 return true;
 
             _pendingPath = null;
+            if (_requestedExercise != null)
+            {
+                var exercise = _requestedExercise;
+                _requestedExercise = null;
+                string error = null;
+                try { DemoToursCommand.RunChoice(uiApp, exercise, ref error); }
+                catch (Exception ex) { TrainingViewSwitch.Report(uiApp, ex); }
+                return true;
+            }
             var invitation = new DemoTrainingChoiceWindow();
             new WindowInteropHelper(invitation).Owner = uiApp.MainWindowHandle;
             invitation.ShowDialog();
@@ -1217,8 +1191,7 @@ namespace BIMaestro.Tutorials
             }
             catch (Exception ex)
             {
-                DemoTourMessage.Show(uiApp.MainWindowHandle, UiLanguage.Get("DemoTourService.BulbasaurNeedsHelp"),
-                    UiLanguage.Get("DemoTourService.TheTutorialCouldNotStart") + ex.Message);
+                TrainingViewSwitch.Report(uiApp, ex);
             }
             return true;
         }
@@ -1930,15 +1903,15 @@ namespace BIMaestro.Tutorials
     internal static class DemoTourCompletion
     {
         private static string _nextTour;
-        private static readonly string[] Order = { "reservation", "history", "colors", "pipe-calculation", "organizer", "view-template", "excel", "family-browser", "mep-booster", "clash-3d" };
-        private static string[] Labels => new[] { UiLanguage.Get("DemoTourService.AutoOpening"), UiLanguage.Get("DemoTourService.WhoDidThat"), UiLanguage.Get("DemoTourService.ColorsAndViews"), UiLanguage.Get("DemoTourService.PipeCalculation"), UiLanguage.Get("DemoTourService.Organizer"), UiLanguage.Get("DemoTourService.ViewTemplate"), UiLanguage.Get("DemoTourService.ExcelManager"), UiLanguage.Get("DemoTourService.FamilyBrowser"), "MEP Booster", "Clash 3D" };
+        private static readonly string[] Order = TutorialAnalytics.Catalog;
+        private static string Label(string tourId) => AppUI.CommandLabel(BIMaestro.Discovery.Activity.ForExercise(tourId).Id);
         internal static void Show(IntPtr owner, string completed, string summary, Action beforeNext = null)
         {
             TutorialAnalytics.Complete(completed);
             int index = Array.IndexOf(Order, completed);
             int next = index < 0 || index + 1 == Order.Length ? 0 : index + 1;
             bool continueTour = DemoTourMessage.Show(owner, UiLanguage.Get("DemoTourService.TutorialComplete"),
-                summary + UiLanguage.Get("DemoTourService.MoreTutorialsAreAvailableDoYouWantTo") + Labels[next] + UiLanguage.Get("DemoTourService.EstimatedTime") + DemoTourCatalog.EstimatedDurations[Order[next]] + ".",
+                summary + UiLanguage.Get("DemoTourService.MoreTutorialsAreAvailableDoYouWantTo") + Label(Order[next]) + UiLanguage.Get("DemoTourService.EstimatedTime") + DemoTourCatalog.EstimatedDurations[Order[next]] + ".",
                 UiLanguage.Get("DemoTourService.NextTutorial"), UiLanguage.Get("DemoTourService.FinishForNow"), primaryButtonIsAction: true);
             if (!continueTour) return;
             beforeNext?.Invoke();
@@ -1951,7 +1924,7 @@ namespace BIMaestro.Tutorials
             _nextTour = null;
             string message = null;
             try { DemoToursCommand.RunChoice(app, tour, ref message); }
-            catch (Exception ex) { DemoTourMessage.Show(app.MainWindowHandle, UiLanguage.Get("DemoTourService.TheTutorialCouldNotStart2"), ex.Message); }
+            catch (Exception ex) { TrainingViewSwitch.Report(app, ex); }
             return true;
         }
     }
@@ -2023,58 +1996,41 @@ namespace BIMaestro.Tutorials
                 FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
             stack.Children.Add(new TextBlock { Text = UiLanguage.Get("DemoTourService.ChooseATutorialClickItsCardToStart"),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
-            AddCard(stack, UiLanguage.Get("DemoTourService.1AutoOpening"),
-                UiLanguage.Get("DemoTourService.WhenASystemPassesThroughAWallBIMaestro"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.2WhoDidThat"),
-                UiLanguage.Get("DemoTourService.FindWhoMadeAChangeAndInWhat"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.3ColorsAndViews"),
-                UiLanguage.Get("DemoTourService.CustomizeTheProjectBrowserWithoutRenamingOrRecreating"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.4PipeCalculation"),
-                UiLanguage.Get("DemoTourService.SelectTwoPipingSystemsWithElbowsAndA"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.5Organizer"),
-                UiLanguage.Get("DemoTourService.NumberEightCMLParkingSpacesOnTwoLevels"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.6ViewTemplate"),
-                UiLanguage.Get("DemoTourService.ExportTheSettingsOfA3DViewThen"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.7ExcelManager"),
-                UiLanguage.Get("DemoTourService.ExportTheCMLParkingSpacesEditableNumberAnd"));
-            AddCard(stack, UiLanguage.Get("DemoTourService.8FamilyBrowser"),
-                UiLanguage.Get("DemoTourService.ExploreACatalogOf35FamiliesOrganizedIn"));
-            AddCard(stack, "9 · MEP Booster", UiLanguage.Get("DemoTourService.RotateAValveLookAtTheResultAnd"));
-            AddCard(stack, "10 · Clash 3D", UiLanguage.Get("DemoTourService.AnalyzeTwoIntersectionsRaiseATestPipeCreate"));
+            AddCard(stack, "reservation", UiLanguage.Get("DemoTourService.WhenASystemPassesThroughAWallBIMaestro"));
+            AddCard(stack, "history", UiLanguage.Get("DemoTourService.FindWhoMadeAChangeAndInWhat"));
+            AddCard(stack, "colors", UiLanguage.Get("DemoTourService.CustomizeTheProjectBrowserWithoutRenamingOrRecreating"));
+            AddCard(stack, "pipe-calculation", UiLanguage.Get("DemoTourService.SelectTwoPipingSystemsWithElbowsAndA"));
+            AddCard(stack, "organizer", UiLanguage.Get("DemoTourService.NumberEightCMLParkingSpacesOnTwoLevels"));
+            AddCard(stack, "view-template", UiLanguage.Get("DemoTourService.ExportTheSettingsOfA3DViewThen"));
+            AddCard(stack, "excel", UiLanguage.Get("DemoTourService.ExportTheCMLParkingSpacesEditableNumberAnd"));
+            AddCard(stack, "family-browser", UiLanguage.Get("DemoTourService.ExploreACatalogOf35FamiliesOrganizedIn"));
+            AddCard(stack, "mep-booster", UiLanguage.Get("DemoTourService.RotateAValveLookAtTheResultAnd"));
+            AddCard(stack, "clash-3d", UiLanguage.Get("DemoTourService.AnalyzeTwoIntersectionsRaiseATestPipeCreate"));
             var close = new Button { Content = UiLanguage.Get("DemoTourService.FinishForNow2"), Padding = new Thickness(12, 7, 12, 7),
                 HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0) };
             close.Click += (_, __) => Close();
             stack.Children.Add(close);
         }
 
-        private void AddExerciseButton(Panel parent, string label, string tourId)
+        private void AddCard(Panel parent, string tourId, string description)
         {
-            var button = new Button { Content = label, Padding = new Thickness(9, 5, 9, 5),
-                Margin = new Thickness(0, 0, 8, 0) };
-            button.Click += (_, __) => { SelectedTour = tourId; Close(); };
-            parent.Children.Add(button);
-        }
-
-        private void AddCard(Panel parent, string title, string description)
-        {
-            string[] ids = { "reservation", "history", "colors", "pipe-calculation", "organizer", "view-template", "excel", "family-browser", "mep-booster", "clash-3d" };
-            string[] icons = { "Auto réservation.png", "qui à fait ça (2).png", "Couleur oui non.png", "Calcul de canalisation.png", "Organisateur.png", "Gabarit de vue simple.png", "Gestion Excel.png", "FamilyBrowser.png", "MEP Booster vanne rotation.png", "Clash 3D.png" };
-            int index = int.Parse(title.Substring(0, title.IndexOf('·')).Trim()) - 1;
+            var activity = BIMaestro.Discovery.Activity.ForExercise(tourId);
+            if (activity == null) return;
+            int number = Array.IndexOf(TutorialAnalytics.Catalog, tourId) + 1;
+            string title = number + " · " + AppUI.CommandLabel(activity.Id);
             var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) }); row.ColumnDefinitions.Add(new ColumnDefinition());
             var image = new Image { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 12, 0) };
-            using (var stream = typeof(DemoDiscoveryWindow).Assembly.GetManifestResourceStream(typeof(DemoDiscoveryWindow).Assembly.GetManifestResourceNames().First(name => name.EndsWith("." + icons[index], StringComparison.OrdinalIgnoreCase))))
-            {
-                if (stream != null) { var bitmap = new System.Windows.Media.Imaging.BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze(); image.Source = bitmap; }
-            }
+            image.Source = AppUI.CommandIcon(activity.Id, 84);
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
             row.Children.Add(image);
             var body = new StackPanel(); Grid.SetColumn(body, 1); row.Children.Add(body);
             body.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = DemoTourPalette.Accent });
-            body.Children.Add(new TextBlock { Text = UiLanguage.Get("DemoTourService.EstimatedTime2") + DemoTourCatalog.EstimatedDurations[ids[index]],
+            body.Children.Add(new TextBlock { Text = UiLanguage.Get("DemoTourService.EstimatedTime2") + DemoTourCatalog.EstimatedDurations[tourId],
                 Foreground = Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
             body.Children.Add(new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 8) });
             body.Children.Add(new TextBlock { Text = UiLanguage.Get("DemoTourService.StartThisTutorial"), FontWeight = FontWeights.SemiBold, Foreground = DemoTourPalette.Accent });
             var button = new Button { Content = row, Padding = new Thickness(14), Margin = new Thickness(0, 0, 0, 12), HorizontalContentAlignment = HorizontalAlignment.Stretch, BorderBrush = DemoTourPalette.Accent, BorderThickness = new Thickness(1), Background = Brushes.White };
-            button.Click += (_, __) => { SelectedTour = ids[index]; Close(); };
+            button.Click += (_, __) => { SelectedTour = tourId; Close(); };
             parent.Children.Add(button);
         }
     }

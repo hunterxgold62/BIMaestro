@@ -349,7 +349,13 @@
     </Compile>
     <Compile Include="app et excel\Supabase\IssueReporter.cs" />
     <Compile Include="app et excel\Touche\AppUI.cs" />
+    <Compile Include="app et excel\Touche\Discovery\*.cs" />
+    <EmbeddedResource Include="Resources\Mint_*.png" />
+    <Page Include="app et excel\Touche\Discovery\DiscoveryWindow.xaml"><Generator>MSBuild:Compile</Generator></Page>
     <Compile Include="app et excel\Touche\RibbonToolTipExamples.cs" />
+    <Content Include="Content\Discovery\*.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="Content\ToolTipExamples\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -474,6 +480,7 @@
     <Compile Include="commands\Tutoriels\DemoClashExercise.cs" />
     <Compile Include="commands\analyse erreur maquette 3D\SmartCheckWindow.Tutorial.cs" />
     <Compile Include="commands\Tutoriels\DemoTourService.cs" />
+    <Compile Include="commands\Tutoriels\TrainingViewSwitch.cs" />
     <Compile Include="commands\Tutoriels\FamilyRibbonTutorialGuide.cs" />
     <Compile Include="commands\vue en survol\ViewDeckPreviewCache.cs" />
     <Compile Include="commands\vue en survol\ViewDeckPreviewMemory.cs" />

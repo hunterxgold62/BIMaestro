@@ -1386,8 +1386,20 @@ namespace Couleur
         private const string LegacyBetaPanelName = "Panneaux réservés au test";
         private const string BetaPanelName = "Beta";
 
-        private static readonly Dictionary<string, RibbonPanelColorScheme> DefaultColors =
-            new Dictionary<string, RibbonPanelColorScheme>(StringComparer.OrdinalIgnoreCase)
+        private static readonly Dictionary<string, RibbonPanelColorScheme> DefaultColors = BuildPanelDefaults();
+
+        private static Dictionary<string, RibbonPanelColorScheme> BuildPanelDefaults()
+        {
+            if (!BIMaestro.Discovery.DiscoveryState.Classic)
+            {
+                return BIMaestro.Discovery.RibbonPlan.Panels.ToDictionary(
+                    panel => panel.ColorKey,
+                    panel => CreateDefault(Color.FromRgb((byte)(panel.Color >> 16),
+                        (byte)((panel.Color >> 8) & 255), (byte)(panel.Color & 255))),
+                    StringComparer.OrdinalIgnoreCase);
+            }
+
+            return new Dictionary<string, RibbonPanelColorScheme>(StringComparer.OrdinalIgnoreCase)
             {
                 { "Outils de Visualisation", CreateDefault(Color.FromRgb(255, 230, 230)) },
                 { "Modification", CreateDefault(Color.FromRgb(230, 255, 230)) },
@@ -1397,6 +1409,7 @@ namespace Couleur
                 { "Couleur et information", CreateDefault(Color.FromRgb(230, 230, 230)) },
                 { BetaPanelName, CreateDefault(Color.FromRgb(255, 255, 230)) }
             };
+        }
 
         private static readonly Dictionary<string, string> PanelNameAliases =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -1486,10 +1499,32 @@ namespace Couleur
             return schemes.TryGetValue(canonicalName, out scheme) && scheme != null;
         }
 
+        // Keep stored panel keys stable so switching layouts never rewrites a palette.
+        internal static string DisplayPanel(string name)
+        {
+            if (BIMaestro.Discovery.DiscoveryState.Classic) return BIMaestro.Localization.UiLanguage.T(name);
+            return BIMaestro.Discovery.RibbonPlan.Panels.FirstOrDefault(p => p.ColorKey == name)?.Title
+                ?? BIMaestro.Localization.UiLanguage.T(name);
+        }
+
         private static bool TryGetCanonicalPanelName(string value, out string canonicalName)
         {
             canonicalName = null;
             if (string.IsNullOrWhiteSpace(value)) return false;
+
+            if (!BIMaestro.Discovery.DiscoveryState.Classic)
+            {
+                foreach (string key in PanelNames)
+                {
+                    string display = DisplayPanel(key);
+                    if (value.Equals(display, StringComparison.OrdinalIgnoreCase) ||
+                        value.IndexOf("%BIMaestro%" + display, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        canonicalName = key;
+                        return true;
+                    }
+                }
+            }
 
             if (PanelNameAliases.TryGetValue(value.Trim(), out canonicalName))
                 return true;
@@ -1546,7 +1581,10 @@ namespace Couleur
                     StringComparer.OrdinalIgnoreCase);
 
                 JObject root = LoadPreferenceRoot();
-                root["BIMaestro"] = JObject.FromObject(serializedColors);
+                // Preserve additional panels if a user temporarily switches back to Classic.
+                var saved = root["BIMaestro"] as JObject ?? new JObject();
+                foreach (var item in serializedColors) saved[item.Key] = JObject.FromObject(item.Value);
+                root["BIMaestro"] = saved;
                 SavePreferenceRoot(root);
                 _cachedColors = normalized;
             }
