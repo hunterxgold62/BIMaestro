@@ -20,7 +20,12 @@ export function summarizeAccountUsage(usage) {
   const totals = {r2_bytes:0,r2_a:0,r2_b:0,worker_requests:0,d1_reads:0,d1_writes:0,d1_bytes:0};
   for (const row of usage.r2OperationsAdaptiveGroups) {
     const action=row.dimensions.actionType, count=integer(row.sum.requests);
-    if(classA.has(action))totals.r2_a+=count;
+    // Dashboard reads without an explicit R2 pricing class. Reserve margin in both budgets.
+    if(action==='GetBucketNotificationConfiguration'||action==='GetBucketSippyConfiguration'){
+      totals.r2_a+=count;
+      totals.r2_b+=count;
+    }
+    else if(classA.has(action))totals.r2_a+=count;
     else if(classB.has(action))totals.r2_b+=count;
     else if(!free.has(action))throw new Error('Unclassified R2 operation: '+action);
   }
