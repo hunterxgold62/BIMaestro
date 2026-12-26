@@ -653,6 +653,8 @@ namespace BIMaestro.VideoGames
             foreach(var zone in ArrayOf(data["landscaping"]??new JArray(),0,300))Loops(zone["loops"]);
             foreach(var zone in ArrayOf(data["landCover"]??new JArray(),0,300))Loops(zone["loops"]);
             foreach(var tree in ArrayOf(data["trees"]??new JArray(),0,3000))ConvertPoint(tree["base"]);
+            foreach(var work in ArrayOf(data["works"]??new JArray(),0,MaxWorks))
+                foreach(var beam in ArrayOf(work["beams"],1,MaxWorkSolids)){ConvertPoint(beam[0]);ConvertPoint(beam[1]);}
             foreach(var b in ArrayOf(data["buildings"],0,1000)){
                 Loops(b["loops"]);
                 if(b["windows"] is JArray panels)foreach(var panel in panels)ConvertPoint(panel,true);
@@ -661,6 +663,75 @@ namespace BIMaestro.VideoGames
             if(data["orthophoto"] is JObject photo){
                 ConvertPoint(photo["corner"]);
                 photo["rotation"]=Number(photo["rotation"])-Math.Atan2(s,c)*180/Math.PI;
+            }
+        }
+
+        // Legacy exports carry no confidence. Never infer it from a source label.
+        private static string? BoundaryConfidence(JToken work) =>
+            work["confidence"]?.Type==JTokenType.String ? (string?)work["confidence"] : null;
+
+        private static (string title, Color colour) BoundaryStyle(string? confidence) => confidence switch {
+            "strong"=>("Haie ou clôture estimée · confiance forte",new Color(0,143,129)),
+            "moderate"=>("Haie ou clôture estimée · confiance modérée",new Color(241,166,26)),
+            _=>("Limite possible · clôture ou haie",new Color(189,165,119))
+        };
+
+        // One shared budget for all civil works, including access ramps and kerbs.
+        private const int MaxWorks=1000, MaxWorkSolids=2400;
+
+        // A beam uses two centreline endpoints in internal feet, its width and depth.
+        // Generate real planar solids so the viewer triangles never become Revit edges.
+        private static void SyncWorks(Document doc,JArray works,string key,Dictionary<string,DirectShape> existing,HashSet<string> built,double tol,
+            bool includeBoundaries,bool strongOnly)
+        {
+            int total=0,index=0;
+            foreach(var work in works)
+            {
+                var kind=(string?)work["kind"];
+                // Keep the source index stable when filtering the same package on reimport.
+                var id=key+"|civil|"+kind+"|"+index++;
+                if(kind=="boundary" && (!includeBoundaries || (strongOnly && BoundaryConfidence(work)!="strong")))continue;
+                var (title,colour)=kind switch {
+                    "deck"=>("Tablier",new Color(173,149,128)),
+                    "frame"=>("Structure indicative",new Color(115,88,74)),
+                    "pier"=>("Appui indicatif",new Color(181,171,157)),
+                    "rail"=>("Garde-corps indicatif",new Color(70,59,55)),
+                    "bank"=>("Mur de quai ou soutènement estimé",new Color(187,174,151)),
+                    "sidewalk"=>("Trottoir estimé",new Color(217,207,192)),
+                    "curb"=>("Bordure estimée",new Color(238,230,216)),
+                    "ramp"=>("Rampe estimée",new Color(113,126,135)),
+                    "rampWall"=>("Mur de rampe estimé",new Color(201,189,168)),
+                    "boundary"=>BoundaryStyle(BoundaryConfidence(work)),
+                    _=>throw new InvalidOperationException("Type d’ouvrage inconnu.")
+                };
+                if(!built.Add(id))throw new InvalidOperationException("Identifiant d’ouvrage en double.");
+                var mat=SiteMaterial(doc,"BIMaestro · "+title,colour);
+                var geometry=new List<GeometryObject>();
+                foreach(var beam in ArrayOf(work["beams"],1,MaxWorkSolids))
+                {
+                    if(++total>MaxWorkSolids)throw new InvalidOperationException($"Plus de {MaxWorkSolids:N0} composants d’ouvrage. Réduis le rayon d’export.");
+                    var row=ArrayOf(beam,4,4);
+                    var p=Point(row[0]);var q=Point(row[1]);var w=Number(row[2]);var h=Number(row[3]);
+                    var span=q-p;var length=span.GetLength();
+                    if(length<tol*2||length>500||w<tol*2||h<tol*2||w>150||h>350)
+                        throw new InvalidOperationException("Section d’ouvrage hors limites.");
+                    var axis=span.Normalize();
+                    var side=XYZ.BasisZ.CrossProduct(axis);
+                    if(side.GetLength()<1e-8)side=XYZ.BasisX;
+                    var u=side.Normalize()*(w*.5);
+                    var v=axis.CrossProduct(side).Normalize()*(h*.5);
+                    var pts=new[]{p-u-v,p+u-v,p+u+v,p-u+v};
+                    var loop=new CurveLoop();
+                    for(int i=0;i<4;i++)loop.Append(Line.CreateBound(pts[i],pts[(i+1)%4]));
+                    geometry.Add(GeometryCreationUtilities.CreateExtrusionGeometry(new[]{loop},axis,length,new SolidOptions(mat,ElementId.InvalidElementId)));
+                }
+                if(!existing.TryGetValue(id,out var shape)){
+                    shape=DirectShape.CreateElement(doc,new ElementId(BuiltInCategory.OST_GenericModel));
+                    shape.ApplicationId=App;shape.ApplicationDataId=id;
+                }
+                shape.Name="BIMaestro · "+title;
+                shape.SetShape(geometry);
+                Label(shape,"IGN · "+title+" · "+(string?)work["source"]);
             }
         }
 
@@ -728,6 +799,28 @@ namespace BIMaestro.VideoGames
         {
             double drop = Math.Max(top, plane) - bottom;
             return checked((int)Math.Ceiling(drop * 304.8 + 1000.0));
+        }
+
+        // Validate the actual shape after Revit's own triangulation. An incorrect
+        // vertical datum must roll back the transaction instead of shifting the site.
+        private static void CheckAdaptiveSurface(Toposolid terrain,List<XYZ> points)
+        {
+            var vertices=terrain.GetSlabShapeEditor().SlabShapeVertices.Cast<SlabShapeVertex>()
+                .Select(v=>v.Position).ToLookup(p=>((int)Math.Floor(p.X*100),(int)Math.Floor(p.Y*100)));
+            int matches=0,errors=0;
+            foreach(var p in points){
+                int x=(int)Math.Floor(p.X*100), y=(int)Math.Floor(p.Y*100);
+                bool hit=false;
+                for(int i=x-1;i<=x+1&&!hit;i++)for(int j=y-1;j<=y+1&&!hit;j++)
+                    foreach(var q in vertices[(i,j)]){
+                        if(Math.Abs(q.X-p.X)>.005||Math.Abs(q.Y-p.Y)>.005)continue;
+                        hit=true;matches++;
+                        if(Math.Abs(q.Z-p.Z)*.3048>.03)errors++;
+                        break;
+                    }
+            }
+            if(matches<Math.Min(3,points.Count)||errors>Math.Max(2,matches/100))
+                throw new InvalidOperationException("Revit ne restitue pas les altitudes du maillage adaptatif. Le site précédent est conservé.");
         }
 
         private static void FitRims(Document doc,Toposolid terrain,List<XYZ> rim,Level level)
@@ -803,8 +896,16 @@ namespace BIMaestro.VideoGames
             return ids;
         }
 
-        // Schema 1 reserves surface 5 for IGN parking. The web viewer stores
-        // newer classes in landCover so older importers can still read the file.
+        // Schema 1 reserves surface 5 for parking. Classes 6–8 come from landCover.
+        // A dry basin floor (9) or bank (10) is a ground surface, never open water.
+        private static int SurfaceCode(JToken zone)
+        {
+            if(zone["parkingId"] is JToken parking && parking.Type!=JTokenType.Null)return 5;
+            double code=Number(zone["surface"]);
+            if(code!=Math.Truncate(code)||code<1||code>10)throw new InvalidOperationException("Type de surface invalide.");
+            return (int)code;
+        }
+
         private static JArray LandscapeZones(JObject data)
         {
             var zones=(JArray)ArrayOf(data["landscaping"]??new JArray(),0,300).DeepClone();
@@ -830,6 +931,33 @@ namespace BIMaestro.VideoGames
         {
             private readonly double[] origin, axis;
             private readonly int count;
+            // Check the original observations independently of the final user offset.
+            // Each held-out point is predicted by a rigid fit on the other points.
+            private static string CrossCheck(List<double[]> local,List<double[]> map)
+            {
+                if(local.Count==2)return "Deux visées · sans contrôle croisé";
+                double worst=0;
+                for(int skip=0;skip<local.Count;skip++){
+                    double x=0,y=0,e=0,n=0;
+                    for(int i=0;i<local.Count;i++)if(i!=skip){
+                        x+=local[i][0];y+=local[i][1];e+=map[i][0];n+=map[i][1];
+                    }
+                    int k=local.Count-1;x/=k;y/=k;e/=k;n/=k;
+                    double dot=0,cross=0;
+                    for(int i=0;i<local.Count;i++)if(i!=skip){
+                        double a=local[i][0]-x,b=local[i][1]-y,u=map[i][0]-e,v=map[i][1]-n;
+                        dot+=a*u+b*v;cross+=a*v-b*u;
+                    }
+                    double length=Math.Sqrt(dot*dot+cross*cross);
+                    if(length<1e-8)return "Contrôle croisé impossible · vérifie les visées";
+                    double dx=local[skip][0]-x,dy=local[skip][1]-y;
+                    double de=e+(dot*dx-cross*dy)/length-map[skip][0];
+                    double dn=n+(cross*dx+dot*dy)/length-map[skip][1];
+                    worst=Math.Max(worst,Math.Sqrt(de*de+dn*dn));
+                }
+                return $"Contrôle croisé des visées avant ajustement · {worst:F2} m max."+(worst>.5?" Vérifie les visées.":"");
+            }
+            private readonly string check;
             private readonly double rms;
             private readonly bool applied;
             private static void Require(bool ok,string reason="Calage IGN invalide. Prépare de nouveau le site depuis le viewer.")
@@ -879,6 +1007,7 @@ namespace BIMaestro.VideoGames
                     error+=Square(east+axis[0]*local[0]-axis[1]*local[1]-map[0])+Square(north+axis[1]*local[0]+axis[0]*local[1]-map[1]);
                 }
                 rms=Math.Sqrt(error/count);
+                check=CrossCheck(locals,maps);
                 Require(Math.Abs(rms-Number(r["rms"]))<.00001,"Les visées ne correspondent pas au calage.");
                 var current=doc.ActiveProjectLocation;
                 applied=Matches(current,origin,axis);
@@ -891,7 +1020,7 @@ namespace BIMaestro.VideoGames
                 Require(initial,"Le site actif ne correspond ni au repère de publication ni au calage demandé. Réactive le site d’origine ou republie depuis Revit.");
             }
             internal string ShortSummary => (applied?"Calage IGN actif":"Nouveau calage IGN") +
-                $"  ·  {count} visées  ·  écart RMS {rms:F2} m";
+                $"  ·  {count} visées  ·  écart RMS {rms:F2} m\n{check}";
             internal string Summary => (applied?"Calage IGN déjà actif.":"Calage IGN avant import sur un nouveau site. Site initial conservé.")+
                 $" Lambert-93 · {count} visées · écart RMS {rms:F2} m · rotation {Math.Atan2(axis[1],axis[0])*180/Math.PI:F3}° · Z origine interne {origin[2]*.3048:F2} m.\n";
             internal void Apply(Document doc)
@@ -941,6 +1070,8 @@ namespace BIMaestro.VideoGames
             string key=publication.ToString("D");
             var schema=GetSchema();
             var terrain=data["terrain"];
+            var sampling=terrain?["sampling"] as JObject;
+            bool adaptive=(string?)sampling?["method"]=="adaptive-v1";
             var points=ArrayOf(terrain?["points"],3,12000).Select(Point).ToList();
             double tol=doc.Application.ShortCurveTolerance*1.1;
             var rim=ArrayOf(terrain?["loops"],1,500).SelectMany(loop=>ArrayOf(loop,3,20000).Select(Point)).ToList();
@@ -949,8 +1080,10 @@ namespace BIMaestro.VideoGames
             var trees=data["trees"]==null?new JArray():ArrayOf(data["trees"],0,3000);
             var water=data["water"]==null?new JArray():ArrayOf(data["water"],0,500);
             var landscaping=LandscapeZones(data);
+            var surfaces=landscaping.Select(SurfaceCode).ToArray();
             var roads=ArrayOf(data["roads"],0,500);
             var buildings=ArrayOf(data["buildings"],0,1000);
+            var works=ArrayOf(data["works"]??new JArray(),0,MaxWorks);
             double z=points.Min(p=>p.Z);
             var level=new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l=>Math.Abs(l.ProjectElevation-z)).FirstOrDefault();
             var soilTypes=new FilteredElementCollector(doc).OfClass(typeof(ToposolidType)).Cast<ToposolidType>().ToList();
@@ -986,17 +1119,50 @@ namespace BIMaestro.VideoGames
             if(overlap.Length>0)warnings.Add(overlap);
             if(owned.Count>0)warnings.Add($"Les éléments absents du fichier seront retirés du contexte géré ({owned.Count} éléments). "+
                 "Les retouches manuelles seront remplacées. Changer de mode peut rétablir les arbres supprimés.");
-            var summary=$"{buildings.Count:N0} bâtiments  ·  {trees.Count:N0} arbres  ·  {points.Count:N0} points de terrain";
+            int retainingCount=buildings.Count(b=>(string?)b["lidarKind"]=="retaining");
+            int roofParts=buildings.Count(b=>(string?)b["lidarKind"] is "vault" or "equipment" or "wing");
+            string buildingSummary=$"{buildings.Count-roofParts-retainingCount:N0} bâtiments";
+            int decks=works.Count(w=>(string?)w["kind"]=="deck");
+            int approx=works.Count(w=>(string?)w["kind"]=="deck" && ((string?)w["source"])?.StartsWith("BD TOPO")==true);
+            int banks=works.Count(w=>(string?)w["kind"]=="bank");
+            int walks=works.Count(w=>(string?)w["kind"]=="sidewalk");
+            int kerbs=works.Count(w=>(string?)w["kind"]=="curb");
+            int ramps=works.Count(w=>(string?)w["kind"]=="ramp");
+            int rampWalls=works.Count(w=>(string?)w["kind"]=="rampWall");
+            var boundaries=works.Where(w=>(string?)w["kind"]=="boundary").ToList();
+            int limits=boundaries.Count;
+            int strong=boundaries.Count(w=>BoundaryConfidence(w)=="strong");
+            int moderate=boundaries.Count(w=>BoundaryConfidence(w)=="moderate");
+            if(decks>0)buildingSummary+=(decks==1?" · 1 tablier, structure indicative":$" · {decks} tabliers, structures indicatives");
+            if(approx>0)buildingSummary+=$" · largeur estimée pour {approx}";
+            if(banks>0)buildingSummary+=$" · {banks} murs estimés";
+            if(walks>0)buildingSummary+=walks==1 ? " · 1 trottoir" : $" · {walks} trottoirs";
+            if(kerbs>0)buildingSummary+=kerbs==1 ? " · 1 bordure" : $" · {kerbs} bordures";
+            if(ramps>0)buildingSummary+=ramps==1 ? " · 1 rampe" : $" · {ramps} rampes";
+            if(rampWalls>0)buildingSummary+=rampWalls==1 ? " · 1 mur de rampe" : $" · {rampWalls} murs de rampe";
+            if(roofParts>0)buildingSummary+=$" · {roofParts} volumes de toiture LiDAR";
+            if(retainingCount>0)buildingSummary+=$" · {retainingCount} soutènements estimés";
+            string LimitSummary(int count) => count==0 ? "" : count==1 ? " · 1 limite estimée" : $" · {count} limites estimées";
+            var summary=$"{buildingSummary}{LimitSummary(limits)}  ·  {trees.Count:N0} arbres  ·  {points.Count:N0} points de terrain";
             string location=registration?.ShortSummary??
                 (((string?)data["sourceDocumentId"])?.StartsWith("navisworks:")==true
                     ? "Navisworks · "+data["crs"]+" · coordonnées partagées du projet actif"
                     : "Coordonnées partagées du projet actif");
+            if(adaptive){
+                var nodes=Number(sampling?["measuredNodes"]);
+                var returns=Number(sampling?["groundReturns"]);
+                if(nodes<0 || nodes>1000000 || returns<0 || returns>100000000 || nodes>0 && returns<3)
+                    throw new InvalidOperationException("Données de sol incohérentes.");
+                location+="\nMaillage adaptatif · "+(nodes>0?$"{returns:N0} mesures sol LiDAR analysées + relief IGN":"relief IGN");
+            }
             var details=(registration?.Summary??"")+$"Révision {data["revision"]} · {data["source"]}\n"+
                 $"{landscaping.Count} aménagements · {roads.Count} zones de voirie · {water.Count} zones d’eau · {windowCount} fenêtres indicatives\n"+
                 (photo==null?"":"Photo IGN visible en mode Réaliste. Texture enregistrée sur ce poste.\n")+
                 "Les aménagements sont indicatifs et les volumes voisins simplifiés. Vérifie le calage sur un point connu."+
                 (water.Count==0?"":" Les zones d’eau suivent le relief et ne matérialisent pas un niveau hydraulique.");
             bool woodland=trees.Any(tree=>(string?)tree["kind"]=="woodland");
+            if(walks+kerbs+ramps+rampWalls>0)details+="\nLes dimensions et les pentes des accès et bordures sont estimées.";
+            if(surfaces.Contains(9)||surfaces.Contains(10))details+="\nLes fonds de bassins intermittents, talus et fossés suivent le relief. Ils ne représentent pas un niveau d’eau.";
             details+="\nEn mode basique, réimporte les revêtements après une modification du relief.";
             if(woodland)details+="\nEn mode basique, les arbres des boisements sont simplifiés à partir de 90 m du centre, selon leur taille. Le détail reste fixe dans toutes les vues.";
             string? initial=null;
@@ -1007,8 +1173,9 @@ namespace BIMaestro.VideoGames
                 initial=current!=null && current.IsValid ? $"{current.Red:X2}{current.Green:X2}{current.Blue:X2}" : ReadBuildingColour();
             }
             var options=new SiteImportWindow(owned.Count>0,summary,location,string.Join("\n\n",warnings),
-                details,initial,woodland,trees.Count);
+                details,initial,woodland,trees.Count,limits,strong,moderate);
             if(!choose(options))return;
+            if(options.IncludeBoundaries)buildingSummary+=LimitSummary(options.StrongBoundariesOnly ? strong : limits);
             bool light=options.Basic;
             var centreTrees=light && woodland ? ForestCentre(data,rim) : null;
             string treesHash;
@@ -1019,7 +1186,7 @@ namespace BIMaestro.VideoGames
                 existing.Values.Where(e=>e.ApplicationDataId.StartsWith(key+"|tree|",StringComparison.Ordinal)).All(e=>e.GroupId==grove.Id);
             if(light)hash="light-v1|"+hash;
             var groundIds=existing.Keys.Where(id=>id.StartsWith(key+"|ground|",StringComparison.Ordinal)).ToList();
-            int surfaceGroups=landscaping.Select(z=>z["parkingId"]!=null?5:(int)z["surface"]).Distinct().Count()+(roads.Count>0?1:0)+(water.Count>0?1:0);
+            int surfaceGroups=surfaces.Distinct().Count()+(roads.Count>0?1:0)+(water.Count>0?1:0);
             bool replace=main==null||Read(main,schema,"Hash")!=hash||
                 (light ? old.Count!=1 || groundIds.Count!=surfaceGroups : old.Count!=roads.Count+water.Count+landscaping.Count+1);
             var built=new HashSet<string>();
@@ -1085,20 +1252,21 @@ namespace BIMaestro.VideoGames
                             offset.Set(offset.AsDouble()-level.ProjectElevation);
                         doc.Regenerate();
                         FitRims(doc,main,rim,level);
+                        if(adaptive)CheckAdaptiveSurface(main,points);
                         Stamp(main,schema,key,hash);
                         Label(main,"BIMaestro · Terrain "+data["source"]);
                         doc.Regenerate();
                         if(landscaping.Count>0)
                         {
-                            var names=new[]{"Pelouse","Arbres","Allée","Sol minéral","Parking IGN","Sol nu","Parcelle agricole","Broussailles"};
-                            var colors=new[]{new Color(137,165,94),new Color(65,113,78),new Color(206,179,144),new Color(161,159,153),new Color(72,78,86),new Color(182,143,104),new Color(213,186,102),new Color(130,148,77)};
+                            var names=new[]{"Pelouse","Arbres","Allée","Sol minéral","Parking IGN","Sol nu","Parcelle agricole","Broussailles",
+                                "Bassin intermittent · fond","Talus et fossés"};
+                            var colors=new[]{new Color(137,165,94),new Color(65,113,78),new Color(206,179,144),new Color(161,159,153),new Color(72,78,86),new Color(182,143,104),new Color(213,186,102),new Color(130,148,77),
+                                new Color(138,155,107),new Color(118,137,88)};
                             var materials=new Dictionary<int,ElementId>();
-                            foreach(var zone in landscaping)
+                            for(int i=0;i<landscaping.Count;i++)
                             {
-                                var code=zone["parkingId"]!=null ? 5 : Number(zone["surface"]);
-                                if(code!=Math.Truncate(code))throw new InvalidOperationException("Type de surface invalide.");
-                                int k=(int)code-1;
-                                if(k<0 || k>=names.Length)throw new InvalidOperationException("Type de surface inconnu.");
+                                var zone=landscaping[i];
+                                int k=surfaces[i]-1;
                                 var name="BIMaestro · "+names[k];
                                 if(!materials.TryGetValue(k,out var matId)){
                                     matId=SiteMaterial(doc,name,colors[k]);
@@ -1109,7 +1277,7 @@ namespace BIMaestro.VideoGames
                         }
                         if(water.Count>0)
                         {
-                            var blue=SiteMaterial(doc,"BIMaestro · Eau",new Color(48,125,153));
+                            var blue=SiteMaterial(doc,"BIMaestro · Eau",new Color(80,125,125));
                             foreach(var area in water)
                             {
                                 zones.Add(new SiteZone{Rings=area,Material=blue,Name="BIMaestro · Eau et littoral",Title="N° "+(zones.Count+1)+" · "+("BIMaestro · Eau et littoral")});
@@ -1143,6 +1311,7 @@ namespace BIMaestro.VideoGames
                             if(painted==0||upper==0)throw new InvalidOperationException("Faces du terrain non identifiées.");
                         }
                     }
+                    SyncWorks(doc,works,key,existing,built,tol,options.IncludeBoundaries,options.StrongBoundariesOnly);
                     var tint=initial==null ? null : BuildingColour(options.Tint);
                     var contextMaterial=tint==null ? ElementId.InvalidElementId : SiteMaterial(doc,NeighbourMaterial,tint);
                     if(tint!=null && initial!=options.Tint)
@@ -1168,7 +1337,15 @@ namespace BIMaestro.VideoGames
                             shape.ApplicationId=App;
                             shape.ApplicationDataId=key+"|"+id;
                         }
-                        shape.Name="BIMaestro · Bâtiment voisin";
+                        var kind=(string?)b["lidarKind"];
+                        var description=kind switch{
+                            "retaining"=>"Soutènement estimé",
+                            "equipment"=>"Édicule de toiture",
+                            "wing"=>"Volume en surélévation",
+                            "vault"=>"Toiture voûtée",
+                            _=>"Bâtiment voisin"
+                        };
+                        shape.Name="BIMaestro · "+description;
                         if(ApplyEnvelope(shape,b["envelope"],Point(loops[0]![0]),height,tol,contextMaterial)) detailed++;
                         else
                         {
@@ -1180,7 +1357,7 @@ namespace BIMaestro.VideoGames
                         if(b["windows"] is JArray panels && panels.Count>0 &&
                             AddFacadePanels(shape,panels,Point(loops[0]![0]),height,glass,frame,(bool?)b["centerMullion"] ?? true))
                             importedWindows+=panels.Count;
-                        Label(shape,"BD TOPO IGN · "+id);
+                        Label(shape,kind==null?"BD TOPO IGN · "+id:"LiDAR HD IGN · "+description+" · "+id);
                     }
                     if(light){
                         if(replace)Drape(doc,main!,zones,level.ProjectElevation,tol,key,existing,built);
@@ -1253,10 +1430,10 @@ namespace BIMaestro.VideoGames
             if(options.Remember)RememberBuildingColour(options.Tint,report);
             int treeCount=built.Count(id=>id.StartsWith(key+"|tree|",StringComparison.Ordinal));
             if(light){
-                report("BIMaestro · Quartier",$"Contexte basique synchronisé. Terrain Revit, {landscaping.Count+roads.Count+water.Count} zones réunies en {surfaceGroups} revêtements, {treeCount} arbres et {buildings.Count} bâtiments.\n{importedWindows} / {windowCount} fenêtres. Utilise « Gérer le quartier » pour les sélectionner."+(photo==null?"":"\nPhoto IGN · "+photoStatus));
+                report("BIMaestro · Quartier",$"Contexte basique synchronisé. Terrain Revit, {landscaping.Count+roads.Count+water.Count} zones réunies en {surfaceGroups} revêtements, {treeCount} arbres et {buildingSummary}.\n{importedWindows} / {windowCount} fenêtres. Utilise « Gérer le quartier » pour les sélectionner."+(photo==null?"":"\nPhoto IGN · "+photoStatus));
                 return;
             }
-            report("BIMaestro · Site",$"Contexte détaillé synchronisé. Un solide topographique, {landscaping.Count+roads.Count+water.Count-skipped.Count} sous-divisions ({skipped.Count} ignorées, {retried.Count} reprises, hauteur 10 mm) et {buildings.Count} volumes voisins et {treeCount} arbres.\n{detailed} toitures ajustées importées · {fallback} remplacées par un volume simple.\n{importedWindows} / {windowCount} fenêtres indicatives importées."+(photo==null?"":"\nPhoto IGN · "+photoStatus+" · vérifie le calage en vue Réaliste."));
+            report("BIMaestro · Site",$"Contexte détaillé synchronisé. Un solide topographique, {landscaping.Count+roads.Count+water.Count-skipped.Count} sous-divisions ({skipped.Count} ignorées, {retried.Count} reprises, hauteur 10 mm) et {buildingSummary} et {treeCount} arbres.\n{detailed} toitures ajustées importées · {fallback} remplacées par un volume simple.\n{importedWindows} / {windowCount} fenêtres indicatives importées."+(photo==null?"":"\nPhoto IGN · "+photoStatus+" · vérifie le calage en vue Réaliste."));
         }
     }
 
@@ -1270,6 +1447,10 @@ namespace BIMaestro.VideoGames
         internal bool Remember => hasBuildings && remember.IsChecked==true;
         readonly bool hasBuildings;
         readonly C.CheckBox detailed=new C.CheckBox { Name="DetailedContext", IsChecked=false };
+        readonly C.CheckBox boundaries=new C.CheckBox { Name="IncludeBoundaries", IsChecked=true };
+        readonly C.CheckBox strongBoundaries=new C.CheckBox { Name="StrongBoundariesOnly", IsChecked=false };
+        internal bool IncludeBoundaries => boundaries.IsChecked==true;
+        internal bool StrongBoundariesOnly => strongBoundaries.IsChecked==true;
         readonly C.CheckBox remember=new C.CheckBox();
         readonly C.Border swatch=new C.Border {Width=30,Height=17,CornerRadius=new W.CornerRadius(3),
             BorderBrush=Ink("#45000000"),BorderThickness=new W.Thickness(1)};
@@ -1312,7 +1493,7 @@ namespace BIMaestro.VideoGames
         }
 
         internal SiteImportWindow(bool update,string summary,string location,string warning,string details,
-            string? tint,bool woodland,int treeCount)
+            string? tint,bool woodland,int treeCount,int boundaryCount=0,int strongCount=0,int moderateCount=0)
         {
             hasBuildings=tint!=null;
             Title="BIMaestro  ·  Contexte géographique";
@@ -1371,6 +1552,35 @@ namespace BIMaestro.VideoGames
             var caution=Text(cost,13,true,"#87460D");
             caution.Margin=new W.Thickness(20,5,0,0);
             options.Children.Add(caution);
+            if(boundaryCount>0){
+                boundaries.Content=Text("Importer les haies et clôtures estimées",13,true);
+                boundaries.Margin=new W.Thickness(0,14,0,0);
+                boundaries.VerticalContentAlignment=W.VerticalAlignment.Center;
+                boundaries.Cursor=System.Windows.Input.Cursors.Hand;
+                options.Children.Add(boundaries);
+                if(strongCount+moderateCount>0){
+                    var levels=new List<string>();
+                    if(strongCount>0)levels.Add($"Bleu-vert · confiance forte ({strongCount})");
+                    if(moderateCount>0)levels.Add($"Ambre · confiance modérée ({moderateCount})");
+                    int unknown=boundaryCount-strongCount-moderateCount;
+                    if(unknown>0)levels.Add($"Beige · sans niveau ({unknown})");
+                    var legend=Text(string.Join("\n",levels),13,false,"#435E60");
+                    legend.Margin=new W.Thickness(20,3,0,0);
+                    options.Children.Add(legend);
+                    if(strongCount>0 && strongCount<boundaryCount){
+                        strongBoundaries.Content=Text("Garder uniquement les tracés de confiance forte");
+                        strongBoundaries.Margin=new W.Thickness(20,6,0,0);
+                        strongBoundaries.VerticalContentAlignment=W.VerticalAlignment.Center;
+                        strongBoundaries.Cursor=System.Windows.Input.Cursors.Hand;
+                        boundaries.Checked+=(s,e)=>strongBoundaries.IsEnabled=true;
+                        boundaries.Unchecked+=(s,e)=>strongBoundaries.IsEnabled=false;
+                        options.Children.Add(strongBoundaries);
+                    }
+                }
+                var hint=Text("Tracés indicatifs. L’actualisation retire les tracés exclus de l’import.",13,false,"#435E60");
+                hint.Margin=new W.Thickness(20,3,0,0);
+                options.Children.Add(hint);
+            }
             W.Automation.AutomationProperties.SetHelpText(detailed,purpose.Text+" "+cost);
 
             // Keep the active mode and its performance impact visible even
