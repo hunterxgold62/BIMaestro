@@ -32,9 +32,35 @@
                     <TextBlock x:Name="SourceViewText" Margin="0,5,0,0" Foreground="#FFB6D7DD" TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
-            <TextBlock Text="Nom de la publication" Foreground="#FFAFC0C6" Margin="0,0,0,6"/>
-            <TextBox x:Name="PublicationNameTextBox" MaxLength="120"/>
-
+            <Border Style="{StaticResource ShareCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <WrapPanel x:Name="ModePanel">
+                        <RadioButton x:Name="NewPublication" GroupName="PublishMode" Foreground="#FFE9F0F2"
+                                     FontWeight="SemiBold" Margin="0,4,22,6" Checked="ModeChanged"/>
+                        <RadioButton x:Name="UpdatePublication" GroupName="PublishMode" Foreground="#FFE9F0F2"
+                                     FontWeight="SemiBold" Margin="0,4,22,6" Checked="ModeChanged"/>
+                        <RadioButton x:Name="ComparePublication" GroupName="PublishMode" Foreground="#FFE9F0F2"
+                                     FontWeight="SemiBold" Margin="0,4,0,6" Checked="ModeChanged"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="ModeHelp" Foreground="#FFB6D7DD" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    <StackPanel x:Name="TargetPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                        <DockPanel>
+                            <Button x:Name="RefreshListButton" DockPanel.Dock="Right" Margin="8,0,0,0"
+                                    Padding="9,5" Click="RefreshListButton_Click"/>
+                            <ComboBox x:Name="PublicationList" Padding="8,6" VerticalContentAlignment="Center"
+                                      MaxDropDownHeight="260" SelectionChanged="TargetChanged"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TargetHelp" Margin="0,6,0,0" Foreground="#FF81DFDA" TextWrapping="Wrap"/>
+                        <CheckBox x:Name="WebComparison" Visibility="Collapsed" Foreground="#FFE9F0F2" Margin="0,10,0,0">
+                            <TextBlock TextWrapping="Wrap" MaxWidth="530" x:Name="WebComparisonLabel"/>
+                        </CheckBox>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <StackPanel x:Name="NamePanel" Visibility="Collapsed">
+                <TextBlock x:Name="NameHeading" Foreground="#FFAFC0C6" Margin="0,0,0,6"/>
+                <TextBox x:Name="PublicationNameTextBox" MaxLength="120"/>
+            </StackPanel>
             <Border Style="{StaticResource ShareCard}" Margin="0,14,0,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -74,6 +100,7 @@
 
             <Border x:Name="LinksPanel" Visibility="Collapsed" Style="{StaticResource ShareCard}" Margin="0,14,0,0">
                 <StackPanel>
+                    <TextBlock x:Name="LocalIdentity" Margin="0,0,0,7" TextWrapping="Wrap" Foreground="#FFB6D7DD"/>
                     <StackPanel x:Name="ActiveLinksPanel">
                         <Border x:Name="ViewerLinkRow" Background="#FF17353D" CornerRadius="7" Padding="11">
                             <StackPanel>

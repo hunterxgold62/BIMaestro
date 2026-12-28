@@ -48,6 +48,8 @@ namespace BIMaestro.VideoGames
 
         public string Key { get; set; } = string.Empty;
         public string StableKey { get; set; } = string.Empty;
+        public double? WallHeight { get; set; }
+        public double? WallTopOffset { get; set; }
         public long ElementId { get; set; }
         public string Name { get; set; } = string.Empty;
         public string Category { get; set; } = string.Empty;

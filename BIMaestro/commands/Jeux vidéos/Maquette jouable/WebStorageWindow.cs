@@ -11,6 +11,9 @@ namespace BIMaestro.VideoGames
     {
         public long UsedBytes { get; set; }
         public long LimitBytes { get; set; }
+        public long RemainingBytes => Math.Max(0L, LimitBytes - UsedBytes);
+        public double RemainingFraction => LimitBytes > 0 ? RemainingBytes / (double)LimitBytes : 0;
+        public string LimitGigabytes => (LimitBytes / 1_000_000_000m).ToString("0.###");
         public WebPublication[] Items { get; set; }
     }
 
@@ -119,8 +122,8 @@ namespace BIMaestro.VideoGames
                 }
                 usage.Text = "Actualisation…";
                 var summary = await client.ListStorageAsync();
-                bar.Value = (int)Math.Min(1000, 1000 * summary.UsedBytes / summary.LimitBytes);
-                usage.Text = $"Stockage utilisé    {SizeText(summary.UsedBytes)} / 1 Go     ·     {summary.Items.Length} maquette(s)";
+                bar.Value = summary.LimitBytes > 0 ? (int)Math.Min(1000, 1000d * summary.UsedBytes / summary.LimitBytes) : 1000;
+                usage.Text = $"Stockage utilisé    {SizeText(summary.UsedBytes)} / {summary.LimitGigabytes} Go     ·     {summary.Items.Length} maquette(s)";
                 if (done > 0) usage.Text += $"     ·     {done} suppression(s) effectuée(s)";
                 foreach (var item in summary.Items.OrderByDescending(x => x.Bytes))
                 {

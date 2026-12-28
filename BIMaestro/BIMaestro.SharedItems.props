@@ -398,6 +398,10 @@
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepWebPackage.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepPublishClient.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\WebStorageWindow.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\ComparisonSurface.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\ComparisonGpu.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\MepPublicationDiff.cs" />
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\MepComparisonWindow.cs" />
     <Compile Include="commands\Jeux vidéos\Maquette jouable\GameMepShareWindow.xaml.cs">
       <DependentUpon>GameMepShareWindow.xaml</DependentUpon>
     </Compile>

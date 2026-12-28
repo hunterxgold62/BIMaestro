@@ -511,6 +511,23 @@ namespace BIMaestro.VideoGames
             if (element == null)
                 return data;
 
+            // A join or an attachment can trim a wall without changing its requested height.
+            if (element is Wall wall)
+            {
+                double? LengthValue(BuiltInParameter key)
+                {
+                    try
+                    {
+                        var parameter = wall.get_Parameter(key);
+                        return parameter != null && parameter.HasValue && parameter.StorageType == StorageType.Double
+                            ? (double?)parameter.AsDouble() : null;
+                    }
+                    catch (Autodesk.Revit.Exceptions.InvalidOperationException) { return null; }
+                }
+                data.WallHeight = LengthValue(BuiltInParameter.WALL_USER_HEIGHT_PARAM);
+                data.WallTopOffset = LengthValue(BuiltInParameter.WALL_TOP_OFFSET);
+            }
+
             // Le calorifuge reste affiché, mais il n'a aucune utilité dans
             // la fiche fonctionnelle. Un clic sur son volume doit donc viser
             // directement la canalisation ou l'accessoire qu'il enveloppe.
@@ -727,7 +744,9 @@ namespace BIMaestro.VideoGames
             {
                 var outcome = global::BIMaestro.MepBooster.MaintenanceAutoSheets.Detect(document, pending.Select(element => element.ElementId), cancellation,
                     (index, count, name) => reportStage?.Invoke(string.Format(UiLanguage.T("Détection des vannes et filtres · géométrie {0} sur {1} : {2}",
-                        "Detecting valves and filters · geometry {0} of {1}: {2}"), index, count, name)));
+                        "Detecting valves and filters · geometry {0} of {1}: {2}"), index, count, name)),
+                    scanned => reportStage?.Invoke(string.Format(UiLanguage.T("Repérage des vannes et filtres · élément {0} sur {1}",
+                        "Finding valves and filters · element {0} of {1}"), scanned, pending.Count)));
                 foreach (var element in pending)
                     if (outcome.Sheets.TryGetValue(element.ElementId, out var sheet)) element.Maintenance = sheet;
                 GameRuntimeDiagnostics.Write("Fiches maintenance détectées : " + outcome.Sheets.Count + " élément(s), "

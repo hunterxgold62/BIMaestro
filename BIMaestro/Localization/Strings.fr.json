@@ -1466,7 +1466,7 @@
   "GameMepShareWindow.xaml.RefreshQuota": "Actualiser le quota",
   "GameMepShareWindow.xaml.QuotaLoading": "Vérification de l’espace disponible…",
   "GameMepShareWindow.xaml.QuotaUnavailable": "Impossible de vérifier l’espace disponible.",
-  "GameMepShareWindow.xaml.QuotaRemaining": "{0} Mo disponibles sur 1 Go (Revit et Navisworks)",
+  "GameMepShareWindow.xaml.QuotaRemaining": "{0} Mo disponibles sur {1} Go (Revit et Navisworks)",
   "GameMepShareWindow.xaml.SharingHasBeenExtendedBy30Days": "Le partage est prolongé de 30 jours.",
   "GameMepShareWindow.xaml.SimplifiedDetailsForTheNextPublication": "Détails allégés pour la prochaine publication.",
   "GameMepShareWindow.xaml.SimplifyDetails": "Alléger les détails",

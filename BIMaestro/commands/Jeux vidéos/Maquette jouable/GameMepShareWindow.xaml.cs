@@ -4,6 +4,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -59,6 +63,15 @@ namespace BIMaestro.VideoGames
             PublicationNameTextBox.Text = string.IsNullOrWhiteSpace(scene.ViewName)
                 ? scene.MepGraph.DocumentTitle
                 : scene.MepGraph.DocumentTitle + " · " + scene.ViewName;
+            _defaultName = PublicationNameTextBox.Text.Substring(0, Math.Min(PublicationNameTextBox.MaxLength, PublicationNameTextBox.Text.Length));
+            NewPublication.Content = T("Nouvelle publication", "New publication");
+            UpdatePublication.Content = T("Mettre à jour", "Update");
+            WebComparisonLabel.Text = T("Bêta – Comparateur web — rendre les volumes, noms et identifiants de la version précédente visibles avec le lien de consultation.",
+                "Beta – Web comparison — share previous volumes, labels and IDs with anyone with the viewing link.");
+            ComparePublication.Content = T("Comparer", "Compare");
+            NameHeading.Text = T("Nom de la publication", "Publication name");
+            RefreshListButton.Content = T("Actualiser", "Refresh");
+            System.Windows.Automation.AutomationProperties.SetName(PublicationList, T("Publication de référence", "Reference publication"));
             _state = GameMepPublishClient.Load(scene.MepGraph);
             string[] names = scene.Elements.SelectMany(item => item.WebProperties.Keys)
                 .Distinct(StringComparer.CurrentCultureIgnoreCase).OrderBy(item => item).ToArray();
@@ -75,6 +88,135 @@ namespace BIMaestro.VideoGames
             PublishProgressBar.IsIndeterminate = true;
             AnalyzeAsync();
         }
+
+        private bool Creating => NewPublication.IsChecked == true;
+        private bool Updating => UpdatePublication.IsChecked == true;
+        private bool Comparing => ComparePublication.IsChecked == true;
+        private PublicationChoice Target => PublicationList.SelectedItem as PublicationChoice;
+        private CancellationTokenSource? _listRequest;
+        private string _defaultName;
+        private static string T(string fr, string en) => UiLanguage.T(fr, en);
+
+        private async void ModeChanged(object sender, RoutedEventArgs e)
+        {
+            StatusText.Text = "";
+            if (Creating) PublicationNameTextBox.Text = _defaultName;
+            else if (Updating && Target != null) PublicationNameTextBox.Text = Target.Name;
+            ShowState();
+            SetBusy(false);
+            if (!Creating && PublicationList.ItemsSource == null && _listRequest == null) await RefreshListAsync();
+        }
+
+        private async void RefreshListButton_Click(object sender, RoutedEventArgs e) => await RefreshListAsync();
+
+        private async Task RefreshListAsync()
+        {
+            _listRequest?.Cancel();
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            _listRequest = request;
+            PublicationList.ItemsSource = null;
+            RefreshListButton.IsEnabled = false;
+            TargetHelp.Text = T("Chargement de vos publications…", "Loading your publications…");
+            SetBusy(_busy);
+            try
+            {
+                var choices = await _publishClient.GetChoicesAsync(request.Token);
+                if (_closed || _listRequest != request) return;
+                var available = choices.Where(x => x?.Usable == true).OrderBy(x => x.Name).ToArray();
+                PublicationList.ItemsSource = available;
+                TargetHelp.Text = available.Length > 0
+                    ? T("Choisissez une publication dans la liste.", "Select a publication from the list.")
+                    : choices.Length == 0 ? T("Vous n’avez aucune publication.", "You have no publications.")
+                    : T("Aucune révision disponible. Actualisez la liste après la fin des envois.", "No revision available. Refresh after uploads finish.");
+            }
+            catch (Exception ex)
+            {
+                if (_closed || _listRequest != request) return;
+                TargetHelp.Text = T("Liste indisponible. Actualisez pour réessayer.", "List unavailable. Refresh to try again.");
+                Debug.WriteLine(ex.Message);
+            }
+            finally
+            {
+                if (_listRequest == request)
+                {
+                    _listRequest = null;
+                    RefreshListButton.IsEnabled = true;
+                    SetBusy(_busy);
+                }
+            }
+        }
+
+        private void TargetChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (WebComparison != null) WebComparison.IsChecked = false;
+            if (Target != null)
+            {
+                if (Updating) PublicationNameTextBox.Text = Target.Name;
+                TargetHelp.Text = Target.Name + "   ·   r" + Target.Revision + "   ·   " + Target.Id;
+            }
+            else TargetHelp.Text = "";
+            ShowState();
+            SetBusy(_busy);
+        }
+
+        private void ShowModes()
+        {
+            WebComparison.Visibility = Updating ? Visibility.Visible : Visibility.Collapsed;
+            if (!Updating) WebComparison.IsChecked = false;
+            TargetPanel.Visibility = Updating || Comparing ? Visibility.Visible : Visibility.Collapsed;
+            NamePanel.Visibility = Creating || Updating ? Visibility.Visible : Visibility.Collapsed;
+            ModeHelp.Text = Creating
+                ? T("Crée de nouveaux liens. Les publications précédentes restent indépendantes.",
+                    "Create new links. Existing publications stay independent.")
+                : Updating
+                ? T("Remplace la version choisie après confirmation, même si le fichier Revit a changé de nom.",
+                    "Replace the selected version after confirmation, even if the Revit file was renamed.")
+                : Comparing
+                ? T("Compare la vue active à la publication. La maquette et les données web restent intactes.",
+                    "Compare this view with a publication. The model and online data remain unchanged.")
+                : T("Choisissez une action pour cette vue.", "Choose an action for this view.");
+            PublishButton.Content = Creating ? T("Publier une nouvelle maquette", "Create publication")
+                : Updating ? T("Mettre à jour…", "Update…")
+                : Comparing ? T("Comparer en 3D", "Compare in 3D") : T("Continuer", "Continue");
+            SharingNotice.Visibility = Comparing ? Visibility.Collapsed : Visibility.Visible;
+            CurrentLinkText.Visibility = Visibility.Collapsed;
+        }
+
+        private async Task CompareAsync(PublicationChoice choice)
+        {
+            var token = BeginCancellableOperation();
+            var scene = ExportScene;
+            StatusText.Text = T("Lecture de la révision publiée…", "Reading the published revision…");
+            try
+            {
+                byte[] index = await _publishClient.ReadIndexAsync(choice, token);
+                token.ThrowIfCancellationRequested();
+                StatusText.Text = T("Comparaison des éléments visibles…", "Comparing visible elements…");
+                var report = await Task.Run(() => MepPublicationDiff.Analyze(index, scene, token), token);
+                token.ThrowIfCancellationRequested();
+                PublishProgressBar.IsIndeterminate = false;
+                PublishProgressBar.Value = 100;
+                StatusText.Text = T("Comparaison terminée. Aucune modification publiée.", "Comparison complete. No changes published.");
+                CancelOperationButton.IsEnabled = false;
+                var viewer = new MepComparisonWindow(report, choice.ToString(), scene.MepGraph.DocumentTitle + " · " + scene.ViewName,
+                    owner => ShowReport(choice, report, owner)) { Owner = this };
+                viewer.ShowDialog();
+            }
+            catch (Exception) when (token.IsCancellationRequested)
+            {
+                StatusText.Text = T("Comparaison annulée.", "Comparison cancelled.");
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = T("Comparaison impossible. ", "Comparison unavailable. ") + ex.Message;
+            }
+            finally { EndCancellableOperation(); }
+        }
+
+        private void ShowReport(PublicationChoice choice, MepPublicationDiff.Report report, Window owner) =>
+            MepComparisonTable.Show(choice.ToString(), _scene.ViewName, "BIMaestro-r" + choice.Revision + ".csv", report, owner);
+
+        internal static string CsvCell(string value) => MepComparisonTable.CsvCell(value);
 
         private async void AnalyzeAsync()
         {
@@ -147,13 +289,13 @@ namespace BIMaestro.VideoGames
             QuotaMeter.Visibility = Visibility.Collapsed;
             try
             {
-                long remaining = await _publishClient.GetRemainingStorageBytesAsync(request.Token);
+                var quota = await _publishClient.GetStorageQuotaAsync(request.Token);
                 if (!request.IsCancellationRequested)
                 {
                     _quotaSupported = true;
                     QuotaText.Text = string.Format(UiLanguage.Get("GameMepShareWindow.xaml.QuotaRemaining"),
-                        GameMepPublishClient.FormatQuotaRemainingMegabytes(remaining));
-                    QuotaMeter.Value = Math.Max(0, Math.Min(1, remaining / (double)(GameMepPublishClient.RevitLimitMb * GameMepPublishClient.Megabyte)));
+                        GameMepPublishClient.FormatQuotaRemainingMegabytes(quota.RemainingBytes), quota.LimitGigabytes);
+                    QuotaMeter.Value = quota.RemainingFraction;
                     QuotaMeter.Visibility = Visibility.Visible;
                     UpdateRetentionText();
                 }
@@ -275,11 +417,22 @@ namespace BIMaestro.VideoGames
 
         private async void PublishButton_Click(object sender, RoutedEventArgs e)
         {
+            if (_busy || _analyzing || !(Creating || Updating || Comparing)) return;
+            var target = Creating ? null : Target;
+            if (!Creating && target?.Usable != true) return;
+            if (Comparing) { await CompareAsync(target); return; }
             if (string.IsNullOrWhiteSpace(PublicationNameTextBox.Text))
             {
                 StatusText.Text = UiLanguage.Get("GameMepShareWindow.xaml.EnterAPublicationName");
                 return;
             }
+            string title = Updating ? target.Name : PublicationNameTextBox.Text.Trim();
+            if (Updating && MessageBox.Show(this, string.Format(
+                T("Remplacer « {0} » (révision {1}) par la vue « {2} » du fichier « {3} » ?\n\nNom après mise à jour : {4}\nIdentifiant : {5}\nLes personnes disposant du lien verront cette nouvelle version.",
+                  "Replace “{0}” (revision {1}) with view “{2}” of file “{3}”?\n\nUpdated name: {4}\nID: {5}\nPeople with the link will see the new version."),
+                target.Name, target.Revision, _scene.ViewName, _scene.MepGraph.DocumentTitle, title, target.Id),
+                T("Confirmer la mise à jour", "Confirm update"), MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             var token = BeginCancellableOperation();
             var progress = new Progress<GameMepPublishProgress>(value =>
             {
@@ -291,9 +444,10 @@ namespace BIMaestro.VideoGames
             });
             try
             {
-                _state = await _publishClient.PublishAsync(
-                    ExportScene, PublicationNameTextBox.Text.Trim(), progress,
-                    token);
+                _state = await _publishClient.PublishChoiceAsync(ExportScene, title, progress, token,
+                    Updating ? "replace" : "create", target, Updating && WebComparison.IsChecked == true);
+                NewPublication.IsChecked = UpdatePublication.IsChecked = ComparePublication.IsChecked = false;
+                PublicationList.ItemsSource = null;
                 ShowState();
                 PublishProgressBar.IsIndeterminate = false;
                 PublishProgressBar.Value = 100;
@@ -374,16 +528,20 @@ namespace BIMaestro.VideoGames
             EditorUrlTextBox.Text = editable ? _state.EditorUrl : string.Empty;
             UpdateRetentionText();
             ExtendButton.IsEnabled = active;
-            CurrentLinkText.Visibility = viewable ? Visibility.Visible : Visibility.Collapsed;
-            CurrentLinkText.Text = UiLanguage.T("Le lien actuel sera conservé.", "The current link will be kept.");
-            PublishButton.Content = active
-                ? UiLanguage.T("Mettre à jour la maquette web", "Update the web model")
-                : UiLanguage.T("Publier la vue", "Publish the view");
+            LocalIdentity.Text = T("Dernière publication associée à ce fichier", "Last publication linked to this file") +
+                "   ·   r" + _state.Revision + "   ·   " + _state.PublicationId;
+            if (Creating || Comparing || Updating && Target?.Id != _state.PublicationId) LinksPanel.Visibility = Visibility.Collapsed;
+            ShowModes();
         }
 
         private void UpdateRetentionText()
         {
-            if (_state.Revision > 0 && _state.ExpiresAtUtc > DateTime.UtcNow)
+            if (Comparing || Updating && Target?.Id != _state.PublicationId)
+            {
+                RetentionText.Text = string.Empty;
+                return;
+            }
+            if (!Creating && _state.Revision > 0 && _state.ExpiresAtUtc > DateTime.UtcNow)
             {
                 RetentionText.Text = string.Format(UiLanguage.T("Lien valide jusqu’au {0:d}", "Link valid until {0:d}"),
                     _state.ExpiresAtUtc.ToLocalTime());
@@ -431,12 +589,16 @@ namespace BIMaestro.VideoGames
             _busy = busy;
             LinksPanel.IsEnabled = !busy;
             LightenButton.IsEnabled = !busy && !_analyzing && _lighterSize < _originalSize;
-            PublishButton.IsEnabled = !busy && !_analyzing && _scene.MepGraph.ScenarioCanPersist;
+            ModePanel.IsEnabled = !busy;
+            TargetPanel.IsEnabled = !busy;
+            PublishButton.IsEnabled = !busy && !_analyzing && (Comparing && Target?.Usable == true ||
+                _scene.MepGraph.ScenarioCanPersist && (Creating || Updating && Target?.Usable == true));
             LocalExportButton.IsEnabled = !busy && !_analyzing;
             bool canCancel = _analyzing || (busy && _cancellation != null);
             CancelOperationButton.Visibility = canCancel ? Visibility.Visible : Visibility.Collapsed;
             CancelOperationButton.IsEnabled = canCancel;
             PublicationNameTextBox.IsEnabled = !busy;
+            PublicationNameTextBox.IsReadOnly = Updating;
         }
 
         private void OpenViewerButton_Click(object sender, RoutedEventArgs e) => OpenPublishedLink(ViewerUrlTextBox.Text);
@@ -468,6 +630,7 @@ namespace BIMaestro.VideoGames
         protected override void OnClosed(EventArgs e)
         {
             _closed = true;
+            _listRequest?.Cancel();
             _quotaRequest?.Cancel();
             _sizeCalculationCancellation.Cancel();
             _sizeCalculationCancellation.Dispose();

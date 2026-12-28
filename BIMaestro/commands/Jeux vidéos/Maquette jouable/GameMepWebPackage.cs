@@ -312,6 +312,8 @@ namespace BIMaestro.VideoGames
                         name = element.Name,
                         category = element.Category,
                         typeName = element.TypeName,
+                        wallHeight = element.WallHeight,
+                        wallTopOffset = element.WallTopOffset,
                         levelName = element.LevelName,
                         documentTitle = element.DocumentTitle,
                         selectionTargetKey = element.SelectionTargetKey,
@@ -372,7 +374,11 @@ namespace BIMaestro.VideoGames
 
         public static GameMepWebPackageResult Build(
             GameSceneData scene,
-            string publicationName, CancellationToken cancellation = default)
+            string publicationName, CancellationToken cancellation = default, byte[] previousIndex = null) =>
+            BuildWithGeometry(scene, publicationName, cancellation, previousIndex, null);
+
+        internal static GameMepWebPackageResult BuildWithGeometry(GameSceneData scene, string publicationName,
+            CancellationToken cancellation, byte[] previousIndex, byte[] previousGlb)
         {
             if (scene == null) throw new ArgumentNullException(nameof(scene));
             cancellation.ThrowIfCancellationRequested();
@@ -422,6 +428,13 @@ namespace BIMaestro.VideoGames
                 ["viewer.json"] = viewer,
                 ["thumbnail.webp"] = thumbnail
             };
+            if (previousIndex != null)
+            {
+                if (properties.LongLength + previousIndex.LongLength > 230L * 1024 * 1024)
+                    throw new InvalidDataException("Comparaison web trop volumineuse. Réduisez la sélection.");
+                files["previous.json"] = previousIndex;
+                if (previousGlb != null) files["previous.glb"] = previousGlb;
+            }
             if (scene.WebOverviewGlb.Length > 0) files["overview.glb"] = scene.WebOverviewGlb;
             var manifest = new
             {
@@ -632,6 +645,137 @@ namespace BIMaestro.VideoGames
                     }
                 }
                 if (count > 0) yield return part;
+            }
+        }
+
+        // Network awaits can resume on a different worker. Only keep plain CLR
+        // lists across awaits. WPF collections must be created and read on the
+        // same thread, so materialize them once, just before encoding the GLB.
+        private sealed class ReferenceBuffer
+        {
+            internal readonly List<Point3D> Positions = new List<Point3D>();
+            internal readonly List<Vector3D> VertexNormals = new List<Vector3D>();
+            internal readonly List<int> ElementIndices = new List<int>();
+            internal readonly List<int> Indices = new List<int>();
+            internal long ByteCount => Positions.Count * 32L + Indices.Count * 4L;
+
+            internal GameMeshData ToMesh(CancellationToken token)
+            {
+                var mesh = new GameMeshData { HasCompleteNormals = true };
+                for (int i = 0; i < Positions.Count; ++i)
+                {
+                    if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                    mesh.Positions.Add(Positions[i]);
+                    mesh.VertexNormals.Add(VertexNormals[i]);
+                    mesh.ElementIndices.Add(ElementIndices[i]);
+                }
+                foreach (int i in Indices) mesh.Indices.Add(i);
+                return mesh;
+            }
+        }
+
+        // Only consume the flat, indexed GLB layout written by BuildGlb. Each
+        // source zone is authenticated against the owner's revision manifest.
+        internal static async System.Threading.Tasks.Task<byte[]> ReferenceGlb(byte[] index, HashSet<int> wanted,
+            Func<string, CancellationToken, System.Threading.Tasks.Task<byte[]>> fetch, CancellationToken token)
+        {
+            if (wanted.Count == 0 || wanted.Count > 8192) return null;
+            var manifest = MepPublicationDiff.ReadReferenceManifest<JObject>(index, token);
+            var tiles = ((JArray)manifest["tiles"]).Where(t => t["elements"].Values<int>().Any(wanted.Contains)).ToArray();
+            if (tiles.Length == 0 || tiles.Length > 64 || tiles.Sum(t => (long)t["size"]) > 64L * 1024 * 1024) return null;
+            var result = new ReferenceBuffer();
+            foreach (var tile in tiles)
+            {
+                token.ThrowIfCancellationRequested();
+                string name = (string)tile["name"];
+                if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\Atile-[0-9]{5}\.glb\.gz\z"))
+                    throw new InvalidDataException("Nom de zone invalide.");
+                int length = (int)tile["decodedBytes"];
+                if (length < 28 || length > 48 * 1024 * 1024) return null;
+                var gzip = await fetch(name, token).ConfigureAwait(false);
+                if (gzip.Length != (long)tile["size"] || Hash(gzip) != (string)tile["sha256"])
+                    throw new InvalidDataException("Zone de référence incohérente.");
+                var data = new byte[length];
+                using (var stream = new GZipStream(new MemoryStream(gzip, false), CompressionMode.Decompress))
+                {
+                    for (int i = 0; i < length;)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int n = stream.Read(data, i, Math.Min(81920, length - i));
+                        if (n == 0) throw new InvalidDataException("Zone tronquée.");
+                        i += n;
+                    }
+                    if (stream.ReadByte() != -1) throw new InvalidDataException("Zone trop grande.");
+                }
+                AppendReference(data, wanted, result, token);
+            }
+            if (result.Indices.Count == 0) return null;
+            return BuildGlb(new List<Tuple<GameMeshData, GameDoorData?>> {
+                Tuple.Create<GameMeshData, GameDoorData?>(result.ToMesh(token), null) });
+        }
+
+        private static void AppendReference(byte[] data, HashSet<int> wanted, ReferenceBuffer result, CancellationToken token)
+        {
+            int Int(int i) => BitConverter.ToInt32(data, i);
+            float F(int i) => BitConverter.ToSingle(data, i);
+            int start = checked(28 + Int(12));
+            if (Int(0) != 0x46546c67 || Int(4) != 2 || Int(8) != data.Length || start > data.Length || start < 28 ||
+                Int(16) != 0x4e4f534a || Int(start - 4) != 0x004e4942 || Int(start - 8) != data.Length - start)
+                throw new InvalidDataException("Format GLB inattendu.");
+            var json = JObject.Parse(Encoding.UTF8.GetString(data, 20, Int(12)));
+            foreach (var node in json["nodes"])
+            {
+                if (node["matrix"] != null || node["translation"] != null || node["rotation"] != null ||
+                    node["scale"] != null || node["children"] != null) throw new InvalidDataException();
+                foreach (var primitive in json["meshes"][(int)node["mesh"]]["primitives"])
+                {
+                    JToken Access(string key) => json["accessors"][(int)(key == "indices" ? primitive[key] : primitive["attributes"][key])];
+                    int vertices = (int)Access("POSITION")["count"], count = (int)Access("indices")["count"];
+                    if (vertices <= 0 || count <= 0 || count % 3 != 0 || (int)primitive["mode"] != 4) throw new InvalidDataException();
+                    int Offset(string key, int type, string shape, int size, int expected)
+                    {
+                        var a = Access(key);
+                        var view = json["bufferViews"][(int)a["bufferView"]];
+                        int offset = checked(start + (int)view["byteOffset"]);
+                        if ((int)a["componentType"] != type || (string)a["type"] != shape || (int)a["count"] != expected ||
+                            ((int?)a["byteOffset"] ?? 0) != 0 || view["byteStride"] != null || (int)view["buffer"] != 0 ||
+                            offset < start || offset + (long)size * expected > data.Length ||
+                            (long)view["byteLength"] != (long)size * expected) throw new InvalidDataException();
+                        return offset;
+                    }
+                    int pos = Offset("POSITION", 5126, "VEC3", 12, vertices), normal = Offset("NORMAL", 5126, "VEC3", 12, vertices);
+                    int ids = Offset("_ELEMENT", 5125, "SCALAR", 4, vertices), indices = Offset("indices", 5125, "SCALAR", 4, count);
+                    var remap = new Dictionary<int, int>();
+                    int Vertex(int i)
+                    {
+                        int v = Int(indices + i * 4);
+                        if (v < 0 || v >= vertices) throw new InvalidDataException();
+                        return v;
+                    }
+                    void Add(int v, int id)
+                    {
+                        if (!remap.TryGetValue(v, out int dst))
+                        {
+                            remap.Add(v, dst = result.Positions.Count);
+                            int p = pos + v * 12, n = normal + v * 12;
+                            result.Positions.Add(new Point3D(F(p), -F(p + 8), F(p + 4)));
+                            result.VertexNormals.Add(new Vector3D(F(n), -F(n + 8), F(n + 4)));
+                            result.ElementIndices.Add(id);
+                        }
+                        result.Indices.Add(dst);
+                    }
+                    for (int i = 0; i < count; i += 3)
+                    {
+                        if (i % 12288 == 0) token.ThrowIfCancellationRequested();
+                        int a = Vertex(i), id = Int(ids + a * 4);
+                        if (!wanted.Contains(id)) continue;
+                        int b = Vertex(i + 1), c = Vertex(i + 2);
+                        if (id != Int(ids + b * 4) || id != Int(ids + c * 4)) throw new InvalidDataException();
+                        Add(a, id); Add(b, id); Add(c, id);
+                        if (result.Indices.Count > 900000 || result.ByteCount > 12 * 1024 * 1024)
+                            throw new InvalidDataException("Budget de géométrie précédente dépassé.");
+                    }
+                }
             }
         }
 
