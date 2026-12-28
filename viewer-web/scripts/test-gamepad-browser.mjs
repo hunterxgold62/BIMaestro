@@ -41,7 +41,8 @@ const archive = zipSync(files);
 // Camera observations are injected into the dev response and never shipped.
 await mkdir('test-results', { recursive: true });
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}), args: ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+// Keep the full CSS viewport, with fewer WebGL pixels for software rendering in CI.
+const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: .4 });
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 page.setDefaultTimeout(20000);
 await page.addInitScript(() => {
@@ -67,29 +68,41 @@ await page.route('**/mep-share', async route => {
 });
 await page.route('**/gamepad.zip', route => route.fulfill({ body: Buffer.from(archive) }));
 const frames = (count = 8) => page.evaluate(count => new Promise(resolve => { const next = () => --count <= 0 ? resolve() : requestAnimationFrame(next); requestAnimationFrame(next); }), count);
-const input = async ({ axes = [0, 0, 0, 0], buttons = {}, connected = true } = {}) => {
+const input = async ({ axes = [0, 0, 0, 0], buttons = {}, connected = true } = {}, count = 8) => {
   await page.evaluate(({ axes, buttons, connected }) => { window.__pads = connected ? [{ id: 'Xbox Wireless Controller', index: 0, mapping: 'standard', connected: true, axes, buttons: Array.from({ length: 17 }, (_, i) => ({ value: buttons[i] || 0, pressed: (buttons[i] || 0) > .5 })) }] : []; }, { axes, buttons, connected });
-  await frames();
+  await frames(count);
 };
-const tap = async index => { await input(); await input({ buttons: { [index]: 1 } }); await input(); };
+// A tap needs a neutral frame, a button edge and time for React to commit.
+// Keep held inputs and physics checks on their original frame counts.
+const tap = async index => { await input({}, 2); await input({ buttons: { [index]: 1 } }, 3); await input({}, 3); };
 const quickTap = index => page.evaluate(async index => {
   const frames = n => new Promise(resolve => { const tick = () => --n <= 0 ? resolve() : requestAnimationFrame(tick); requestAnimationFrame(tick); });
   const buttons = value => { window.__pads[0].axes = [0, 0, 0, 0]; window.__pads[0].buttons = Array.from({ length: 17 }, (_, i) => ({ value: i === index ? value : 0, pressed: i === index && !!value })); };
-  buttons(0); await frames(2); buttons(1); await frames(3); buttons(0); await frames(3);
+  buttons(0); await frames(1); buttons(1); await frames(2); buttons(0); await frames(2);
 }, index);
 const controllerFocus = async locator => {
   assert.equal(await locator.count(), 1, 'The requested controller target must exist');
-  for (let count = 0; count < 160; count++) {
-    if (await locator.evaluate(element => element === document.activeElement)) return;
-    const keyboard = await page.locator('.gamepad-field-editor').count();
-    const backward = keyboard && await locator.evaluate(target => {
-      const buttons = Array.from(target.closest('.gamepad-field-editor').querySelectorAll('button:not(:disabled)'));
+  // Traverse with real controller edges in the page. A focus move is synchronous:
+  // one pressed frame and one released frame suffice, including on slow WebGL.
+  await locator.evaluate(async target => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const pad = window.__pads[0];
+    const keyboard = target.closest('.gamepad-field-editor');
+    let key = document.activeElement?.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING ? 12 : 13;
+    if (keyboard) {
+      const buttons = Array.from(keyboard.querySelectorAll('button:not(:disabled)'));
       const from = buttons.indexOf(document.activeElement), to = buttons.indexOf(target), size = buttons.length;
-      return (from - to + size) % size < (to - from + size) % size;
-    });
-    await quickTap(keyboard ? backward ? 4 : 5 : 13);
-  }
-  throw new Error('Controller navigation could not reach ' + await locator.evaluate(element => element.outerHTML.slice(0, 200)));
+      key = (from - to + size) % size < (to - from + size) % size ? 4 : 5;
+    }
+    for (let count = 0; count < 160; count++) {
+      if (target === document.activeElement) return;
+      pad.buttons[key] = { pressed: true, value: 1 };
+      await frame();
+      pad.buttons[key] = { pressed: false, value: 0 };
+      await frame();
+    }
+    throw new Error('Controller navigation could not reach ' + target.outerHTML.slice(0, 200));
+  });
 };
 const controllerClick = async locator => { await controllerFocus(locator); await quickTap(0); };
 const controllerText = async (field, value) => {
@@ -147,7 +160,7 @@ try {
     const before = await state(); await input({ axes: [1, 0, 1, 0] }); assert.ok(distance(before.position, (await state()).position) < 1e-6);
     await input(); await page.getByRole('button', { name: 'Mesurer', exact: true }).evaluate(button => button.focus());
     await tap(0); assert.ok(await page.locator('.gamepad-reticle').isVisible(), 'A measurement must leave menu mode');
-    assert.match(await page.locator('.measure-controls').textContent(), /appuyez sur A/);
+    assert.equal(await page.locator('.measure-controls [role=status]').textContent(), 'Point A · A');
     assert.doesNotMatch(await page.locator('.measure-controls').textContent(), /Cliquez|Échap/);
     await aimAtWall(); await tap(0); assert.ok(await page.locator('.measure-label').count() > 0, 'A places the first measurement point');
     await tap(1);
@@ -156,18 +169,35 @@ try {
     await aimAtWall(); await tap(9);
     await page.locator('.view-toolbar').getByRole('button', { name: /^Coupe/ }).evaluate(button => button.focus());
     await tap(0); assert.ok(await page.locator('.gamepad-reticle').isVisible());
-    assert.match(await page.locator('.section-controls [role=status]').textContent(), /appuyez sur A/);
+    assert.equal(await page.locator('.section-controls [role=status]').textContent(), 'Viser une face · A');
     await tap(0); const panel = page.locator('.section-controls');
     assert.match(await panel.innerText(), /LB \+ LT \/ RT/);
     const offset = await panel.locator('output').innerText(), before = await state();
     await input({ buttons: { 4: 1, 7: 1 } }); await input();
     assert.notEqual(await panel.locator('output').innerText(), offset);
     assert.ok(distance(before.position, (await state()).position) < 1e-6, 'Cut adjustment must not zoom the camera');
-    await tap(9); await controllerFocus(panel.getByRole('slider'));
-    const sliderOffset = await panel.locator('output').innerText(); await quickTap(15);
-    assert.notEqual(await panel.locator('output').innerText(), sliderOffset, 'Controller navigation must adjust the cut slider');
+    const slider = panel.getByRole('slider'), output = panel.locator('output');
+    await tap(9); await controllerFocus(slider);
+    // The trigger moves continuously. The HTML range snaps to steps measured
+    // from -extent, which can differ from the displayed two-decimal offset.
+    const stepRight = async () => {
+      const previous = Number(await slider.inputValue());
+      const target = previous + .01;
+      await quickTap(15);
+      await page.waitForFunction(expected => {
+        const input = document.querySelector('.section-controls input[type=range]');
+        return input && Math.abs(Number(input.getAttribute('aria-valuenow')) - expected) < 1e-7;
+      }, target, { timeout: 3000 });
+      assert.ok(Math.abs(Number(await slider.inputValue()) - target) < 1e-7, 'D-pad right must move the cut by one slider step');
+      assert.equal(await output.innerText(), target.toFixed(2) + ' m');
+    };
+    await stepRight();
+    const alignedOffset = parseFloat(await output.innerText());
+    await stepRight();
+    assert.equal(await output.innerText(), (alignedOffset + .01).toFixed(2) + ' m', 'D-pad right must visibly increase the offset by 1 cm');
     await tap(1);
-    await panel.getByRole('button', { name: 'Tout réafficher', exact: true }).click(); await input();
+    await panel.getByRole('button', { name: 'Supprimer la coupe', exact: true }).click(); await input();
+    assert.equal(await panel.locator('output').count(), 0, 'Removing the only cut must clear the offset');
   });
   await check('keyboard takeover preserves focus and requires neutral controller before resuming', async () => {
     await input({ axes: [.7, 0, 0, 0] }); await page.keyboard.press('Escape'); await frames();
@@ -225,11 +255,11 @@ try {
   await check('maquette tool prompts use RT, which places a measure; RS click cancels it', async () => {
     await tap(9);
     await page.getByRole('button', { name: 'Mesurer', exact: true }).evaluate(button => button.focus()); await tap(0);
-    assert.match(await page.locator('.measure-controls').textContent(), /appuyez sur RT/);
-    assert.match(await page.locator('.measure-controls').textContent(), /RS clic pour annuler/);
+    assert.equal(await page.locator('.measure-controls [role=status]').textContent(), 'Point A · RT');
+    assert.match(await page.locator('.gamepad-hint').textContent(), /RS clic\s+Annuler/);
     await aimAtWall(); await tap(7); assert.ok(await page.locator('.measure-label').count() > 0);
     await tap(11); assert.equal(await page.locator('.measure-label').count(), 0);
-    await page.locator('.measure-controls').getByRole('button', { name: 'Fermer', exact: true }).click(); await input();
+    await page.locator('.measure-controls').getByRole('button', { name: 'Fermer les mesures', exact: true }).click(); await input();
   });
   await check('holding A on the menu ascent button raises the camera', async () => {
     await tap(9); await page.getByRole('button', { name: 'Monter', exact: true }).evaluate(button => button.focus());
@@ -241,14 +271,16 @@ try {
     await aimAtWall(); await tap(9);
     await page.locator('.view-toolbar').getByRole('button', { name: /^Coupe/ }).evaluate(button => button.focus()); await tap(0);
     const panel = page.locator('.section-controls');
-    assert.match(await panel.locator('[role=status]').textContent(), /appuyez sur RT\. RS clic pour annuler/);
+    assert.equal(await panel.locator('[role=status]').textContent(), 'Viser une face · RT');
+    assert.match(await page.locator('.gamepad-hint').textContent(), /RS clic\s+Annuler/);
     await tap(7);
     const offset = await panel.locator('output').innerText(), before = await state();
     await input({ buttons: { 4: 1, 7: 1 } }); await input();
     assert.notEqual(await panel.locator('output').innerText(), offset);
     assert.equal((await state()).selected, before.selected, 'Cut adjustment must not select an object');
     assert.ok(distance(before.position, (await state()).position) < 1e-6, 'Cut adjustment must not move the camera');
-    await panel.getByRole('button', { name: 'Tout réafficher', exact: true }).click(); await input();
+    await panel.getByRole('button', { name: 'Supprimer la coupe', exact: true }).click(); await input();
+    assert.equal(await panel.locator('output').count(), 0, 'Removing the only cut must clear the offset');
   });
   await check('disconnect during flight stops input and restores keyboard hints', async () => {
     await input({ axes: [.7, 0, 0, 0] }); await input({ connected: false });
@@ -272,15 +304,19 @@ try {
   });
   await check('controller help stays visible and clear of navigation on a narrow viewport', async () => {
     await page.setViewportSize({ width: 640, height: 800 }); await input(); await input({ axes: [.5, 0, 0, 0] }); await input();
+    // The compact viewer opens help and the lot controls from separate summaries.
+    await tap(9);
+    await page.locator('.navigation-help summary').focus();
+    await tap(0); await tap(1);
     const hint = page.locator('.gamepad-hint'); assert.ok(await hint.isVisible());
     const h = await hint.boundingBox(), n = await page.locator('.navigation-switch').boundingBox();
     assert.ok(h.x >= 0 && h.x + h.width <= 640 && h.y + h.height <= 800);
     assert.ok(n.y + n.height <= h.y || h.y + h.height <= n.y, 'Navigation buttons and controller help must not overlap');
-    const lot = await page.locator('.reservation-lot-toolbar').boundingBox();
+    const lot = await page.locator('.context-lot summary').boundingBox();
     assert.ok(lot.y + lot.height <= h.y || h.y + h.height <= lot.y, 'Lots toolbar must not cover controller help');
     await page.screenshot({ path: 'test-results/xbox-narrow.png' });
     await tap(9);
-    await page.locator('.section-controls').getByRole('button', { name: '+ Viser une face', exact: true }).evaluate(button => button.focus());
+    await page.locator('.section-controls').getByRole('button', { name: 'Nouvelle', exact: true }).evaluate(button => button.focus());
     await tap(0);
     assert.equal(await page.locator('.section-controls').isVisible(), false, 'The pointing panel must not hide the aimed face');
     assert.ok(await page.evaluate(() => { const r = document.querySelector('.three-mount canvas').getBoundingClientRect(); return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.three-mount'); }));
@@ -297,6 +333,7 @@ try {
   if (!((await page.locator('.statusbar').innerText()).includes('NAVIGATION WEB'))) await quickTap(8);
   await check('controller navigation reaches lists, checkboxes and expandable inspection sections', async () => {
     await aimAtWall(); await quickTap(0); await quickTap(9);
+    await controllerClick(page.locator('.context-lot summary'));
     const lot = page.getByRole('combobox', { name: 'Lot actif', exact: true }); await controllerFocus(lot);
     const previous = await lot.inputValue(), camera = await state(); await quickTap(14);
     assert.notEqual(await lot.inputValue(), previous, 'Left changes the selected lot');

@@ -30,6 +30,14 @@
     <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
   </PropertyGroup>
   <Import Project="BIMaestro.SharedItems.props" />
+  <!-- Compile the viewer importers into the main add-in. No separate plug-in
+       or runtime assembly probing is required in Revit 2025 and later. -->
+  <ItemGroup>
+    <Compile Include="commands\Jeux vidéos\Maquette jouable\WebImportFile.cs" />
+    <Compile Include="..\viewer-web\revit\AtelierCommand.cs" Link="Atelier\AtelierCommand.cs" />
+    <Compile Include="..\viewer-web\revit\AtelierGeometry.cs" Link="Atelier\AtelierGeometry.cs" />
+    <Compile Include="..\viewer-web\revit\GirationImport.cs" Link="Atelier\GirationImport.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Remove="System.IO;System.IO.FileSystem.Primitives;System.Net.Http;System.Runtime;System.Runtime.InteropServices.RuntimeInformation;System.Security.Cryptography.Algorithms;System.Security.Cryptography.Encoding;System.Security.Cryptography.Primitives;System.Security.Cryptography.X509Certificates;System.Text.RegularExpressions" />
     <PackageReference Update="System.Security.Cryptography.Pkcs" Version="8.0.1" />
