@@ -36,49 +36,74 @@ namespace Famille
             uiapp = data.Application;
             bool startTutorial = Couleur.AppearanceOnboarding.ConsumeTourClick("family-browser");
 
-            if (MainWindowRef != null)
-            {
-                if (MainWindowRef.WindowState == System.Windows.WindowState.Minimized)
-                    MainWindowRef.WindowState = System.Windows.WindowState.Normal;
-                if (!MainWindowRef.IsVisible)
-                    MainWindowRef.Show();
-                MainWindowRef.Activate();
-                if (startTutorial)
-                    BIMaestro.Tutorials.DemoTourService.StartInWindow("family-browser", MainWindowRef);
-                return Result.Succeeded;
-            }
-
-            LoadFamilyHandlerInstance = new LoadFamilyHandler();
-            LoadFamilyEventInstance = ExternalEvent.Create(LoadFamilyHandlerInstance);
-
-            ReloadFamilyHandlerInstance = new ReloadFamilyHandler();
-            ReloadFamilyEventInstance = ExternalEvent.Create(ReloadFamilyHandlerInstance);
-
-            LoadCollectionHandlerInstance = new LoadCollectionHandler();
-            LoadCollectionEventInstance = ExternalEvent.Create(LoadCollectionHandlerInstance);
-
-            GeneratePreviewHandlerInstance = new GeneratePreviewImagesHandler();
-            GeneratePreviewEventInstance = ExternalEvent.Create(GeneratePreviewHandlerInstance);
-
+            var window = MainWindowRef;
+            bool creating = window == null || window.IsClosed;
+            bool loadingCatalog = false;
             try
             {
-                var window = new FamilyBrowserWindow(startTutorial);
-                MainWindowRef = window;
-                window.Closed += (s, e) => MainWindowRef = null;
-                window.Show();
+                if (creating)
+                {
+                    SetStage(CommandStage.window_create);
+                    LoadFamilyHandlerInstance = new LoadFamilyHandler();
+                    LoadFamilyEventInstance = ExternalEvent.Create(LoadFamilyHandlerInstance);
+
+                    ReloadFamilyHandlerInstance = new ReloadFamilyHandler();
+                    ReloadFamilyEventInstance = ExternalEvent.Create(ReloadFamilyHandlerInstance);
+
+                    LoadCollectionHandlerInstance = new LoadCollectionHandler();
+                    LoadCollectionEventInstance = ExternalEvent.Create(LoadCollectionHandlerInstance);
+
+                    GeneratePreviewHandlerInstance = new GeneratePreviewImagesHandler();
+                    GeneratePreviewEventInstance = ExternalEvent.Create(GeneratePreviewHandlerInstance);
+
+                    window = new FamilyBrowserWindow(startTutorial, () =>
+                    {
+                        loadingCatalog = true;
+                        SetStage(CommandStage.catalog);
+                    });
+                    loadingCatalog = false;
+                    // Le choix des dossiers peut fermer la fenêtre dans son constructeur.
+                    if (window.IsClosed) return Result.Cancelled;
+                    MainWindowRef = window;
+                }
+
+                SetStage(creating ? CommandStage.window_show : CommandStage.window_restore);
+                if (window.WindowState == System.Windows.WindowState.Minimized)
+                    window.WindowState = System.Windows.WindowState.Normal;
+                if (!window.IsVisible) window.Show();
+                if (window.IsClosed) return Result.Cancelled;
                 window.Activate();
                 if (startTutorial)
-                    BIMaestro.Tutorials.DemoTourService.StartInWindow("family-browser", window);
+                {
+                    SetStage(CommandStage.tutorial);
+                    if (!BIMaestro.Tutorials.DemoTourService.StartInWindow("family-browser", window))
+                    {
+                        if (!window.CatalogFailed)
+                            return Fail(CommandStage.tutorial, FailureCause.tutorial_start);
+                        SetStage(CommandStage.catalog);
+                        return window.CatalogError == null
+                            ? Fail(CommandStage.catalog, FailureCause.catalog_load)
+                            : FailException(window.CatalogError, FailureCause.catalog_load);
+                    }
+                }
                 return Result.Succeeded;
             }
             catch (Exception ex)
             {
+                var result = FailException(ex, loadingCatalog ? FailureCause.catalog_load :
+                    window?.IsClosed == true ? FailureCause.window_closed : (FailureCause?)null);
+                if (creating && window != null && !window.IsVisible && !window.IsClosed)
+                {
+                    if (ReferenceEquals(MainWindowRef, window)) MainWindowRef = null;
+                    try { window.Close(); } catch { }
+                }
+                if (result == Result.Cancelled) return result;
                 if (startTutorial)
                     BIMaestro.Tutorials.DemoTourMessage.Show(uiapp.MainWindowHandle,
                         "Bulbizarre a besoin d’aide", ex.Message, "Fermer");
                 else
                     TaskDialog.Show(UiLanguage.Get("FamilyBrowserCommand.Error"), ex.Message);
-                return Result.Failed;
+                return result;
             }
         }
     }

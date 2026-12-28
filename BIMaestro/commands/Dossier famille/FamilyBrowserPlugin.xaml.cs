@@ -235,7 +235,13 @@ namespace Famille
         private ObservableCollection<Collection> _collections = new();
         private Collection _selectedCollection;
 
-        public FamilyBrowserWindow(bool useTutorialCatalog = false)
+        internal bool IsClosed { get; private set; }
+        internal bool CatalogFailed { get; private set; }
+        internal Exception CatalogError { get; private set; }
+
+        public FamilyBrowserWindow(bool useTutorialCatalog = false) : this(useTutorialCatalog, null) { }
+
+        internal FamilyBrowserWindow(bool useTutorialCatalog, Action loadingCatalog)
         {
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
@@ -248,8 +254,6 @@ namespace Famille
                 _revitMajorVersion = major;
             }
 
-            FamilyPreviewBridge.PreviewVisibilityChanged += OnPreviewVisibilityChanged;
-
             if (AlwaysOnTopSwitch != null)
             {
                 AlwaysOnTopSwitch.FollowScope = SettingsPanelRoot;
@@ -257,6 +261,7 @@ namespace Famille
 
             UpdateGhostFollowMode();
 
+            loadingCatalog?.Invoke();
             LoadSavedPaths();
             SetPreviewFolders(familiesFolder, imagesFolder);
             if (useTutorialCatalog && !BeginTutorialCatalog())
@@ -283,10 +288,14 @@ namespace Famille
 
             _index = new FamilyIndexService(familiesFolder, imagesFolder);
             _index.IndexUpdated += OnIndexUpdated;
+            FamilyPreviewBridge.PreviewVisibilityChanged += OnPreviewVisibilityChanged;
         }
 
         protected override void OnClosed(EventArgs e)
         {
+            IsClosed = true;
+            if (ReferenceEquals(FamilyBrowserCommand.MainWindowRef, this))
+                FamilyBrowserCommand.MainWindowRef = null;
             FamilyPreviewBridge.PreviewVisibilityChanged -= OnPreviewVisibilityChanged;
             _searchDebounce.Stop();
             _searchRequestVersion++;
@@ -3438,6 +3447,8 @@ namespace Famille
         // Never persist these temporary paths over the user's own selection.
         internal bool BeginTutorialCatalog()
         {
+            CatalogFailed = false;
+            CatalogError = null;
             if (_tutorialCatalogActive)
             {
                 _tutorialRestoreWhenPreviewCompletes = false;
@@ -3446,6 +3457,7 @@ namespace Famille
             string catalogue = FindTutorialCatalogue();
             if (catalogue == null)
             {
+                CatalogFailed = true;
                 if (IsLoaded)
                     MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.TheTrainingCatalogWasNotFoundCheckThat"),
                         UiLanguage.Get("FamilyBrowserPlugin.xaml.BIMaestroTraining"), MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -3498,6 +3510,8 @@ namespace Famille
             catch (Exception ex)
             {
                 _tutorialCatalogActive = false;
+                CatalogError = ex;
+                CatalogFailed = true;
                 if (IsLoaded)
                     MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.UnableToOpenTheTrainingCatalog") + ex.Message,
                         UiLanguage.Get("FamilyBrowserPlugin.xaml.BIMaestroTraining"), MessageBoxButton.OK, MessageBoxImage.Warning);

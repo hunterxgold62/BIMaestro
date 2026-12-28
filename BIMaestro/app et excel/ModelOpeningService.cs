@@ -96,6 +96,7 @@ namespace BIMaestro.ModelLoading
         private static int _opening;
         private static bool _stopping;
         private static bool _databaseReady;
+        private static int _supportRequested;
         private static string _requestedPath, _requestedCentralPath;
         private static int _syncLookupGeneration = -1;
         private static Task<CentralSync> _syncLookup;
@@ -537,6 +538,17 @@ namespace BIMaestro.ModelLoading
         {
             if (sender is UIApplication host) _hostMainWindow = host.MainWindowHandle;
             if (_databaseReady && _opening != 0) { _databaseReady = false; TraceOpening("interface-idle"); Hide(); }
+            // The browser can take focus and compete with Revit for CPU during model loading.
+            // Wait for the first idle callback after dismissal, including modal-dialog cases.
+            if (_opening == 0 && Interlocked.Exchange(ref _supportRequested, 0) != 0)
+            {
+                TraceOpening("support-dispatch-idle");
+                _ = Task.Run(() =>
+                {
+                    try { global::Page.SupportCommand.OpenSupportPage(); TraceOpening("support-launched"); }
+                    catch (Exception ex) { TraceOpening("support-launch-failed " + ex.Message); }
+                });
+            }
             if (PendingPreviewCatalogs.Count > 0)
             {
                 var doc = PendingPreviewCatalogs.Dequeue();
@@ -715,7 +727,7 @@ namespace BIMaestro.ModelLoading
                 var available = (model.Views ?? new List<Preview>()).Where(v => File.Exists(v.Path)).OrderByDescending(v => v.Seen).ToList();
                 var preview = available.FirstOrDefault(v => v.ViewType == "ThreeD") ?? available.FirstOrDefault();
 
-                // Only the linked-files button and panel take clicks; the rest of the card stays passive.
+                // Keep the non-activating window passive except for explicit actions.
                 var layout = new Grid { Focusable = false };
                 layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3) });
                 layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(69) });
@@ -733,7 +745,7 @@ namespace BIMaestro.ModelLoading
                 var name = Text("BIMaestro", 18, "#28534F", true); name.Margin = new Thickness(11, 0, 0, 0); name.VerticalAlignment = VerticalAlignment.Center; brand.Children.Add(name); header.Children.Add(brand);
                 var context = Text("OUVERTURE DE LA MAQUETTE", 10, "#7A8B94"); context.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(context, 1); header.Children.Add(context);
 
-                var main = new Grid { Margin = new Thickness(24, 0, 28, 20), IsHitTestVisible = false };
+                var main = new Grid { Margin = new Thickness(24, 0, 28, 20) };
                 main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.16, GridUnitType.Star) });
                 main.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetRow(main, 2); layout.Children.Add(main);
                 var left = new Grid { Margin = new Thickness(18, 16, 18, 16) };
@@ -769,12 +781,16 @@ namespace BIMaestro.ModelLoading
                 _cachedSyncTime = model.LastSynchronized;
                 if (model.IsWorkshared == true) SetSyncFact(model.LastSynchronized, model.LastSynchronizedBy);
                 Grid.SetRow(history, 2); right.Children.Add(history);
-                var tip = new StackPanel(); tip.Children.Add(Text("LE SAVIEZ-VOUS ?", 10, "#26776E", true));
-                // Reuse the same tip even if the startup history index refreshes this card.
                 var selectedTip = openingTip ?? ModelOpeningTips.Next();
-                var tipTitle = Text(selectedTip.Title, 15, "#315D56", true); tipTitle.Margin = new Thickness(0, 8, 0, 6);
-                tip.Children.Add(tipTitle); tip.Children.Add(Text(selectedTip.Message, 12, "#59776F"));
-                var tipPanel = new Border { Background = Brush("#F0F6F3"), CornerRadius = new CornerRadius(9), Padding = new Thickness(16), Child = tip, VerticalAlignment = VerticalAlignment.Bottom };
+                if (selectedTip.IsSupport)
+                {
+                    // Reserve room for the action and up to four lines of text on long project names.
+                    title.MaxHeight = 68;
+                    time.Margin = new Thickness(0, 15, 0, 12);
+                    history.Margin = new Thickness(0, 0, 0, 10);
+                }
+                main.IsHitTestVisible = selectedTip.IsSupport;
+                var tipPanel = CreateTipPanel(selectedTip);
                 Grid.SetRow(tipPanel, 3); right.Children.Add(tipPanel);
 
                 var footer = new Grid { Margin = new Thickness(26, 0, 26, 0) };
@@ -949,12 +965,50 @@ namespace BIMaestro.ModelLoading
                 if (seconds >= 60) return ((int)(seconds / 60)) + " min " + ((int)(seconds % 60)).ToString("00") + " s";
                 return seconds.ToString(seconds < 10 ? "0.0" : "0", CultureInfo.CurrentCulture) + " s";
             }
-            private static Border ClickableChip(TextBlock label, Action click)
+            private static Border CreateTipPanel(ModelOpeningTips.Tip selectedTip)
             {
-                var chip = new Border { Background = Brush("#F0F6F3"), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 5, 12, 5),
+                bool support = selectedTip.IsSupport;
+                var tip = new StackPanel();
+                if (support)
+                {
+                    var row = new Grid();
+                    var label = Text("♥   VOTRE SOUTIEN COMPTE", 10, "#B03062", true);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    row.Children.Add(label);
+                    var action = Text("Soutenir BIMaestro", 12, "#FFFFFF", true);
+                    var button = ClickableChip(action, () => RequestSupport(action), "#B82F63", "#99234E");
+                    button.HorizontalAlignment = HorizontalAlignment.Right;
+                    row.Children.Add(button);
+                    tip.Children.Add(row);
+                }
+                else tip.Children.Add(Text("LE SAVIEZ-VOUS ?", 10, "#26776E", true));
+
+                var title = Text(selectedTip.Title, 15, support ? "#842044" : "#315D56", true);
+                title.Margin = new Thickness(0, 8, 0, 6);
+                tip.Children.Add(title);
+                tip.Children.Add(Text(selectedTip.Message, 12, support ? "#724152" : "#59776F"));
+                return new Border { Background = Brush(support ? "#FFF0F5" : "#F0F6F3"),
+                    CornerRadius = new CornerRadius(9), Padding = new Thickness(16), Child = tip,
+                    VerticalAlignment = VerticalAlignment.Bottom };
+            }
+
+            private static void RequestSupport(TextBlock action)
+            {
+                var button = (Border)action.Parent;
+                if (!button.IsEnabled) return;
+                button.IsEnabled = false;
+                action.Text = "Ko-fi après chargement";
+                Interlocked.Exchange(ref _supportRequested, 1);
+                TraceOpening("support-requested");
+            }
+
+            private static Border ClickableChip(TextBlock label, Action click,
+                string background = "#F0F6F3", string hover = "#E1EEEA")
+            {
+                var chip = new Border { Background = Brush(background), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 5, 12, 5),
                     VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand, Child = label, Focusable = false };
-                chip.MouseEnter += (_, __) => chip.Background = Brush("#E1EEEA");
-                chip.MouseLeave += (_, __) => chip.Background = Brush("#F0F6F3");
+                chip.MouseEnter += (_, __) => chip.Background = Brush(hover);
+                chip.MouseLeave += (_, __) => chip.Background = Brush(background);
                 chip.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
                 return chip;
             }
@@ -1014,7 +1068,7 @@ namespace BIMaestro.ModelLoading
             }
             private static IntPtr PassiveHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
             {
-                // WM_MOUSEACTIVATE: MA_NOACTIVATE. Clicks reach the linked-files button, Revit keeps the focus.
+                // WM_MOUSEACTIVATE: MA_NOACTIVATE. Clicks reach the card controls, Revit keeps the focus.
                 if (message == 0x0021) { handled = true; return new IntPtr(3); }
                 return IntPtr.Zero;
             }

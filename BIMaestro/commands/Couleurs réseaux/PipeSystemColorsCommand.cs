@@ -80,7 +80,7 @@ namespace Visualisation
             if (solidFillId == ElementId.InvalidElementId)
             {
                 TaskDialog.Show(UiLanguage.Get("PipeSystemColorsCommand.SystemColors"), UiLanguage.Get("PipeSystemColorsCommand.TheSolidFillPatternCouldNotBeFound"));
-                return Result.Failed;
+                return Fail(CommandStage.view_filters, FailureCause.missing_solid_fill);
             }
 
             var categories = new List<ElementId>
@@ -96,7 +96,7 @@ namespace Visualisation
                 TaskDialog.Show(
                     UiLanguage.Get("PipeSystemColorsCommand.SystemColors"),
                     UiLanguage.Get("PipeSystemColorsCommand.ThisRevitVersionDoesNotAllowSystemType"));
-                return Result.Failed;
+                return Fail(CommandStage.view_filters, FailureCause.unsupported_filter);
             }
 
             using (var transaction = new Transaction(document, UiLanguage.Get("PipeSystemColorsCommand.BIMaestroEnableSystemColors")))

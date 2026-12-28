@@ -10,7 +10,8 @@ namespace BIMaestro.ModelLoading
         internal sealed class Tip
         {
             internal readonly string Id, Title, Message;
-            internal Tip(string id, string title, string message) { Id = id; Title = title; Message = message; }
+            internal readonly bool IsSupport;
+            internal Tip(string id, string title, string message, bool isSupport = false) { IsSupport = isSupport; Id = id; Title = title; Message = message; }
         }
 
         // Short, local tips based on the ribbon's existing tools. No telemetry or network lookup.
@@ -39,9 +40,29 @@ namespace BIMaestro.ModelLoading
             new Tip("text-correction", "Gardez la main sur les corrections", "« Corr. IA » permet de valider, modifier ou ignorer chaque suggestion sur les textes sélectionnés."),
             new Tip("text-audit", "Un audit texte plus ciblé", "Pour accélérer l’Audit IA, sélectionnez seulement les vues ou feuilles dont vous voulez contrôler les textes."),
             new Tip("dynamo-buttons", "Vos scripts Dynamo à portée de main", "Les boutons Dynamo Auto sont configurables pour lancer vos scripts habituels depuis le ruban."),
+            new Tip("similar", "Retrouvez les objets similaires", "Dans « Sélection d’objet », choisissez un élément de référence pour retrouver les objets similaires du projet."),
+            new Tip("mep-angle", "Vérifiez l’angle avant de tourner", "Sur la pastille MEP Booster, survolez un angle pour prévisualiser la rotation avant de cliquer."),
+            new Tip("pipe-colors", "Distinguez les réseaux d’un coup d’œil", "Dans la vue active, appliquez les couleurs des systèmes aux canalisations et à leurs raccords."),
+            new Tip("ribbon-colors", "Un double-clic pour changer le ruban", "Double-cliquez sur « Couleur de projet » pour activer ou désactiver les couleurs des panneaux du ruban."),
+            new Tip("view-tabs", "Repérez une vue parmi vos onglets", "Activez les miniatures des vues dans les onglets. Pour gagner de la place, revenez aux onglets compacts."),
+            new Tip("community", "Une famille vous manque ?", "Parcourez la bibliothèque communautaire par catégorie pour retrouver les familles partagées par d’autres utilisateurs."),
+            new Tip("family-translate", "Traduisez les paramètres d’une famille", "Dans l’éditeur de familles, traduisez les noms des paramètres utilisateur en français. Les noms déjà en français sont conservés."),
+            new Tip("opening-links", "Consultez les liens pendant l’ouverture", "Quand « Fichiers liés » apparaît en bas de cette fenêtre, cliquez dessus pour consulter les liens de la maquette."),
             new Tip("default-flange", "Choisissez votre bride par défaut", "Dans « Bride auto », l’option « Choix bride » permet de sélectionner la bride utilisée par défaut.")
         };
 
+        private static readonly Tip[] Support =
+        {
+            new Tip("support-help", "Le petit coup de pouce", "BIMaestro est gratuit et compte bien le rester ! Si cet outil vous fait gagner du temps au quotidien, un petit don serait un grand coup de pouce pour son développement.", true),
+            new Tip("support-coffee", "Le café du développeur", "BIMaestro vous fait gagner du temps ? Offrez un café à son développeur ! Chaque don, même modeste, contribue à faire évoluer cet outil gratuit.", true),
+            new Tip("support-project", "Le soutien au projet", "Derrière BIMaestro, il y a des centaines d’heures de développement et beaucoup de passion. L’outil est gratuit, mais votre soutien est précieux pour la suite de l’aventure.", true),
+            new Tip("support-future", "Les futures fonctionnalités", "Vous aimez BIMaestro ? Aidez-le à aller encore plus loin ! Vos dons contribuent au développement de nouvelles fonctionnalités accessibles gratuitement à tous.", true),
+            new Tip("support-time", "Le temps gagné", "Quelques minutes économisées chaque jour, des heures gagnées chaque année… Si BIMaestro vous facilite la vie, pensez à soutenir son développement par un petit don.", true),
+            new Tip("support-humor", "Une pause café ?", "BIMaestro est gratuit, mais son développeur fonctionne encore au café et aux bonnes intentions ! Un petit don pour recharger les batteries ?", true)
+        };
+
+        private const int SupportInterval = 6;
+        private static int _openings, _nextSupport;
         private static readonly object Gate = new object();
         private static readonly Random Random = new Random();
         private static readonly Queue<int> Bag = new Queue<int>();
@@ -55,8 +76,20 @@ namespace BIMaestro.ModelLoading
             lock (Gate)
             {
                 _statePath = statePath;
-                try { _lastId = File.Exists(statePath) ? File.ReadAllText(statePath).Trim() : null; }
-                catch { _lastId = null; }
+                _lastId = null;
+                _openings = 0;
+                _nextSupport = Random.Next(Support.Length);
+                try
+                {
+                    // Older installations stored only the last green tip ID.
+                    var state = File.Exists(statePath) ? File.ReadAllLines(statePath) : Array.Empty<string>();
+                    if (state.Length > 0) _lastId = state[0].Trim();
+                    if (state.Length > 1 && int.TryParse(state[1], out int count) && count >= 0 && count < SupportInterval)
+                        _openings = count;
+                    if (state.Length > 2 && int.TryParse(state[2], out int index) && index >= 0 && index < Support.Length)
+                        _nextSupport = index;
+                }
+                catch { }
                 Bag.Clear();
             }
         }
@@ -65,7 +98,8 @@ namespace BIMaestro.ModelLoading
         {
             lock (Gate)
             {
-                if (Bag.Count == 0)
+                bool support = ++_openings == SupportInterval;
+                if (!support && Bag.Count == 0)
                 {
                     var order = new int[Items.Length];
                     for (int i = 0; i < order.Length; i++) order[i] = i;
@@ -80,14 +114,26 @@ namespace BIMaestro.ModelLoading
                     }
                     foreach (int index in order) Bag.Enqueue(index);
                 }
-                var tip = Items[Bag.Dequeue()]; _lastId = tip.Id;
+                Tip tip;
+                if (support)
+                {
+                    _openings = 0;
+                    tip = Support[_nextSupport];
+                    _nextSupport = (_nextSupport + 1) % Support.Length;
+                }
+                else
+                {
+                    tip = Items[Bag.Dequeue()];
+                    _lastId = tip.Id;
+                }
                 if (!string.IsNullOrEmpty(_statePath))
                 {
-                    string file = _statePath, id = tip.Id;
+                    string file = _statePath;
+                    var state = new[] { _lastId, _openings.ToString(), _nextSupport.ToString() };
                     // Keep disk writes ordered and away from the opening/repainting threads.
                     _save = _save.ContinueWith(_ =>
                     {
-                        try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllText(file, id); }
+                        try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllLines(file, state); }
                         catch { }
                     }, TaskScheduler.Default);
                 }

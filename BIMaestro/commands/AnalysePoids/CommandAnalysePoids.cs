@@ -35,11 +35,14 @@ namespace Analyse
 
         protected override Result OnExecute(ExternalCommandData data, ref string message, ElementSet elements)
         {
+            SetStage(CommandStage.document);
             var commandData = data;
             UIDocument uiDoc = commandData.Application.ActiveUIDocument;
-            Document doc = uiDoc.Document;
+            Document doc = uiDoc?.Document;
+            if (doc == null) return Fail(CommandStage.document, FailureCause.no_document);
 
             // 1. Confirmation rapide
+            SetStage(CommandStage.confirmation);
             var td = new TaskDialog(UiLanguage.Get("CommandAnalysePoids.SizeAnalysis"))
             {
                 MainInstruction = UiLanguage.Get("CommandAnalysePoids.AnalyzeFamiliesAndImports"),
@@ -51,16 +54,20 @@ namespace Analyse
                 return Result.Cancelled;
 
             // 2. Préparer cache familles
+            SetStage(CommandStage.cache_open);
             string logsFolder = global::BIMaestro.Storage.PreferenceStorage.Folder("Analyse de Poids");
             Directory.CreateDirectory(logsFolder);
             string cacheFile = Path.Combine(logsFolder, "CacheTailleFamille.json");
             var cache = LoadCache(cacheFile);
 
             // 3. Préparer les fichiers à retrouver sur disque. La recherche est bornée plus bas.
+            SetStage(CommandStage.import_names);
             var importNames = GetImportNames(doc);
+            SetStage(CommandStage.search_roots);
             var roots = GetSearchRoots(doc);
 
             // 4. Analyser les familles
+            SetStage(CommandStage.families);
             List<ElementInfo> famInfos;
             try
             {
@@ -72,10 +79,13 @@ namespace Analyse
             }
 
             // 5. Recherche disque limitée, puis analyse des imports & PDF
+            SetStage(CommandStage.file_index);
             var fileIndex = BuildFileIndex(importNames, roots);
+            SetStage(CommandStage.imports);
             var impInfos = AnalyseImports(doc, fileIndex);
 
             // 6. Fusionner et calculer total
+            SetStage(CommandStage.results);
             var elems = new List<ElementInfo>();
             elems.AddRange(famInfos);
             elems.AddRange(impInfos);
@@ -199,19 +209,23 @@ private List<string> GetImportNames(Document doc)
         /// <summary>
         /// Construit la liste de dossiers racine à parcourir.
         /// </summary>
+        // Les emplacements cloud et Revit Server ne sont pas des chemins Windows.
+        internal static string LocalFolder(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Contains("://") ||
+                !Path.IsPathRooted(path)) return null;
+            return Path.GetDirectoryName(path);
+        }
+
         private List<SearchRoot> GetSearchRoots(Document doc)
         {
             var roots = new List<SearchRoot>();
 
-            string rvtPath = doc.IsWorkshared
-                ? ModelPathUtils.ConvertModelPathToUserVisiblePath(
-                    doc.GetWorksharingCentralModelPath())
-                : doc.PathName;
-            // Le fichier peut être une famille non enregistrée : dans ce cas PathName est vide
-            // et DirectoryInfo ne doit pas être construit avec une chaîne vide/null.
-            var dirPath = string.IsNullOrEmpty(rvtPath)
-                ? null
-                : Path.GetDirectoryName(rvtPath);
+            var central = doc.IsWorkshared && !doc.IsModelInCloud
+                ? doc.GetWorksharingCentralModelPath() : null;
+            var dirPath = central == null ? null :
+                LocalFolder(ModelPathUtils.ConvertModelPathToUserVisiblePath(central));
+            dirPath = dirPath ?? LocalFolder(doc.PathName);
 
             if (!string.IsNullOrEmpty(dirPath))
             {
@@ -509,6 +523,7 @@ private List<string> GetImportNames(Document doc)
             }
 
             prog.Close();
+            SetStage(CommandStage.cache_save);
             SaveCache(cacheFile, cache);
             return result.OrderByDescending(f => f.TailleEnMo).ToList();
         }
@@ -744,9 +759,7 @@ private List<string> GetImportNames(Document doc)
 
         private string FindPointCloudFileNearModel(Document doc, string pointCloudName)
         {
-            var rvtFolder = string.IsNullOrWhiteSpace(doc.PathName)
-                ? null
-                : Path.GetDirectoryName(doc.PathName);
+            var rvtFolder = LocalFolder(doc.PathName);
 
             if (string.IsNullOrWhiteSpace(rvtFolder) || !Directory.Exists(rvtFolder))
                 return null;

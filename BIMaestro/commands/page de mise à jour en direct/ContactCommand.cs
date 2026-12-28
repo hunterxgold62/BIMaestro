@@ -40,17 +40,18 @@ namespace Page
     {
         private const string SupportUrl = "https://ko-fi.com/bimaestro";
 
+        internal static void OpenSupportPage()
+        {
+            using (Process.Start(new ProcessStartInfo { FileName = SupportUrl, UseShellExecute = true })) { }
+        }
+
         protected override string ButtonId => "SupportCommand";
 
         protected override Result OnExecute(ExternalCommandData data, ref string message, ElementSet elements)
         {
             try
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = SupportUrl,
-                    UseShellExecute = true
-                });
+                OpenSupportPage();
 
                 return Result.Succeeded;
             }

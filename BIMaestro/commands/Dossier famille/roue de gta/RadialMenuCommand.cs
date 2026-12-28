@@ -120,6 +120,7 @@ namespace BIMaestro.UI
                     s_reloadEvent.Raise();
                 };
 
+                SetStage(CommandStage.window_show);
                 win.Show();
                 win.Activate();
                 BIMaestro.Tutorials.DemoTourService.ReportExternalAction("radial-opened");
@@ -128,7 +129,7 @@ namespace BIMaestro.UI
             catch (Exception ex)
             {
                 message = ex.ToString();
-                return Result.Failed;
+                return FailException(ex);
             }
         }
 

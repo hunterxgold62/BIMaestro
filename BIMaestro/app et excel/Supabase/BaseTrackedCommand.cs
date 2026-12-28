@@ -142,22 +142,70 @@ namespace Licensing
             };
         }
 
-        protected virtual object BuildContext(ExternalCommandData data)
+        protected enum CommandStage
         {
-            var doc = data.Application?.ActiveUIDocument?.Document;
-            var view = data.Application?.ActiveUIDocument?.ActiveView;
+            launch, execute, document, confirmation, cache_open, cache_save, import_names,
+            search_roots, families, file_index, imports, results, window_create,
+            window_show, window_restore, tutorial, catalog, view_filters
+        }
+
+        protected enum FailureCause
+        {
+            access_denied, unsupported_path, path_too_long, io_error, no_document,
+            catalog_load, window_closed, tutorial_start, missing_solid_fill, unsupported_filter
+        }
+
+        private CommandStage _stage;
+        private FailureCause? _cause;
+        private bool _exception;
+
+        protected void SetStage(CommandStage stage) => _stage = stage;
+
+        protected Result Fail(CommandStage stage, FailureCause cause)
+        {
+            _stage = stage;
+            _cause = cause;
+            return Result.Failed;
+        }
+
+        // Use the same event for exceptions handled locally and at the command boundary.
+        protected Result FailException(Exception error, FailureCause? fallback = null)
+        {
+            if (error is OperationCanceledException || error is Autodesk.Revit.Exceptions.OperationCanceledException)
+                return Result.Cancelled;
+
+            _exception = true;
+            if (error is UnauthorizedAccessException || error is System.Security.SecurityException)
+                _cause = FailureCause.access_denied;
+            else if (error is System.IO.PathTooLongException)
+                _cause = FailureCause.path_too_long;
+            else if (error is System.IO.IOException)
+                _cause = FailureCause.io_error;
+            else if (error is NotSupportedException && (_stage == CommandStage.search_roots ||
+                _stage == CommandStage.file_index || _stage == CommandStage.imports ||
+                _stage == CommandStage.import_names || _stage == CommandStage.cache_open ||
+                _stage == CommandStage.cache_save))
+                _cause = FailureCause.unsupported_path;
+            else
+                _cause = fallback;
+            return Result.Failed;
+        }
+
+        private object BuildContext(string revitVersion, string viewType)
+        {
+            bool failed = _commandStatus == "failed";
             return new
             {
-                doc_title = doc?.Title ?? "",
-                view = view?.Name ?? "",
-                view_type = view?.ViewType.ToString() ?? "",
-                revit_username = data.Application?.Application?.Username ?? Environment.UserName,
-                windows_user = Environment.UserName,
-                revit_version = data.Application?.Application?.VersionNumber,
+                view_type = viewType,
+                revit_version = revitVersion,
                 command_id = ButtonId,
                 event_kind = "command_usage",
                 command_status = _commandStatus,
                 usage_id = _usageId,
+                diagnostic_version = 1,
+                diagnostic_kind = failed && _exception ? "exception" : _commandStatus,
+                cause_code = failed ? _cause?.ToString() : null,
+                stage = _stage.ToString(),
                 operation_result = _operationResult
             };
         }
@@ -188,7 +236,15 @@ namespace Licensing
         public Result Execute(ExternalCommandData data, ref string message, ElementSet elements)
         {
             _operationResult = null;
-            _commandStatus = "unknown";
+            _commandStatus = "failed";
+            _stage = CommandStage.launch;
+            _cause = null;
+            _exception = false;
+            string revitVersion = null, viewType = null;
+            try { revitVersion = data.Application?.Application?.VersionNumber; } catch { }
+            try { viewType = data.Application?.ActiveUIDocument?.ActiveView?.ViewType.ToString(); } catch { }
+            string label = ButtonId;
+            Result result = Result.Failed;
             _usageId = Guid.NewGuid().ToString("D");
             CommandChangeMeasurement measurement = null;
             // ✅ Hook global : au tout premier bouton BIMaestro, start timer (2 min), puis popup.
@@ -216,32 +272,35 @@ namespace Licensing
 
             try
             {
-                var trackedButtonLabel = ResolveButtonDisplayName();
+                label = ResolveButtonDisplayName();
                 ButtonUpdateNotesManager.TryShowButtonNotesBeforeLaunch(ButtonId, GetType().FullName, data.Application);
-                measurement = new CommandChangeMeasurement(data.Application);
-                var res = OnExecute(data, ref message, elements);
-                _commandStatus = res == Result.Succeeded ? "succeeded" : res == Result.Cancelled ? "cancelled" : "failed";
-                CaptureGenericResult(measurement);
-                Telemetry.TrackButton(trackedButtonLabel, res == Result.Succeeded, BuildContext(data));
-                if (res == Result.Succeeded)
+                try { measurement = new CommandChangeMeasurement(data.Application); } catch { }
+                SetStage(CommandStage.execute);
+                result = OnExecute(data, ref message, elements);
+                if (result == Result.Succeeded)
                 {
-                    ButtonRecentManager.RegisterUse(trackedButtonLabel, GetType().FullName);
-                    SupportPromptManager.RegisterSuccessfulUse(ButtonId);
+                    try { ButtonRecentManager.RegisterUse(label, GetType().FullName); } catch { }
+                    try { SupportPromptManager.RegisterSuccessfulUse(ButtonId); } catch { }
                 }
-                return res;
             }
             catch (Exception ex)
             {
-                CaptureGenericResult(measurement);
-                var trackedButtonLabel = ResolveButtonDisplayName();
-                Telemetry.TrackButton(trackedButtonLabel, false, new { error = ex.GetType().Name, ex.Message,
-                    command_id = ButtonId, event_kind = "command_usage", command_status = "failed", usage_id = _usageId,
-                    operation_result = _operationResult });
-                message = ex.Message;
-                IssueReporter.ShowCommandError(trackedButtonLabel, ex, data);
-                return Result.Failed;
+                result = FailException(ex);
+                if (result == Result.Failed)
+                {
+                    message = ex.Message;
+                    try { IssueReporter.ShowCommandError(label, ex, data); } catch { }
+                }
             }
-            finally { measurement?.Dispose(); }
+            finally
+            {
+                _commandStatus = result == Result.Succeeded ? "succeeded" : result == Result.Cancelled ? "cancelled" : "failed";
+                try { CaptureGenericResult(measurement); } catch { }
+                try { measurement?.Dispose(); } catch { }
+                try { Telemetry.TrackButton(label, result == Result.Succeeded, BuildContext(revitVersion, viewType)); }
+                catch { /* La télémétrie ne doit jamais modifier le résultat Revit. */ }
+            }
+            return result;
         }
 
         private void CaptureGenericResult(CommandChangeMeasurement measurement)
