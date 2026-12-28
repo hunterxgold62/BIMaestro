@@ -42,7 +42,7 @@ const archive = zipSync(files);
 await mkdir('test-results', { recursive: true });
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}), args: ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 // Keep the full CSS viewport, with fewer WebGL pixels for software rendering in CI.
-const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: .5 });
+const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: .4 });
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 page.setDefaultTimeout(20000);
 await page.addInitScript(() => {
@@ -82,17 +82,27 @@ const quickTap = index => page.evaluate(async index => {
 }, index);
 const controllerFocus = async locator => {
   assert.equal(await locator.count(), 1, 'The requested controller target must exist');
-  for (let count = 0; count < 160; count++) {
-    if (await locator.evaluate(element => element === document.activeElement)) return;
-    const keyboard = await page.locator('.gamepad-field-editor').count();
-    const backward = keyboard && await locator.evaluate(target => {
-      const buttons = Array.from(target.closest('.gamepad-field-editor').querySelectorAll('button:not(:disabled)'));
+  // Traverse with real controller edges in the page. A focus move is synchronous:
+  // one pressed frame and one released frame suffice, including on slow WebGL.
+  await locator.evaluate(async target => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const pad = window.__pads[0];
+    const keyboard = target.closest('.gamepad-field-editor');
+    let key = document.activeElement?.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING ? 12 : 13;
+    if (keyboard) {
+      const buttons = Array.from(keyboard.querySelectorAll('button:not(:disabled)'));
       const from = buttons.indexOf(document.activeElement), to = buttons.indexOf(target), size = buttons.length;
-      return (from - to + size) % size < (to - from + size) % size;
-    });
-    await quickTap(keyboard ? backward ? 4 : 5 : 13);
-  }
-  throw new Error('Controller navigation could not reach ' + await locator.evaluate(element => element.outerHTML.slice(0, 200)));
+      key = (from - to + size) % size < (to - from + size) % size ? 4 : 5;
+    }
+    for (let count = 0; count < 160; count++) {
+      if (target === document.activeElement) return;
+      pad.buttons[key] = { pressed: true, value: 1 };
+      await frame();
+      pad.buttons[key] = { pressed: false, value: 0 };
+      await frame();
+    }
+    throw new Error('Controller navigation could not reach ' + target.outerHTML.slice(0, 200));
+  });
 };
 const controllerClick = async locator => { await controllerFocus(locator); await quickTap(0); };
 const controllerText = async (field, value) => {
