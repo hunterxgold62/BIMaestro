@@ -1,0 +1,79 @@
+﻿<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{width:2400px;font-family:"Segoe UI",Arial,sans-serif;background:#F4F6F3;color:#1C2A24}
+  header{background:linear-gradient(120deg,#163A2D,#1F5A43);color:#fff;padding:56px 72px 48px;position:relative}
+  header .tag{display:inline-block;background:#B4DD8B;color:#163A2D;font-weight:700;font-size:22px;padding:6px 16px;border-radius:20px;letter-spacing:.5px}
+  header h1{font-size:64px;font-weight:700;margin:18px 0 10px}
+  header p{font-size:28px;color:#D4ECD9;max-width:1500px;line-height:1.4}
+  .atouts{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:30px}
+  .atouts div{display:flex;align-items:center;gap:16px;background:rgba(255,255,255,.09);border:1px solid rgba(180,221,139,.45);border-radius:16px;padding:18px 22px}
+  .atouts i{font-style:normal;flex:none;width:46px;height:46px;border-radius:50%;background:#B4DD8B;color:#163A2D;font-weight:800;font-size:26px;display:flex;align-items:center;justify-content:center}
+  .atouts span{font-size:21px;color:#D4ECD9;line-height:1.35}
+  .atouts b{display:block;font-size:27px;color:#fff}
+  .grid{display:grid;grid-template-columns:repeat(6,1fr);gap:26px;padding:44px 72px 10px}
+  .card{background:#fff;border-radius:18px;box-shadow:0 6px 22px rgba(20,50,40,.10);overflow:hidden;display:flex;flex-direction:column}
+  .card .num{display:inline-flex !important;vertical-align:middle;margin-right:12px;width:40px;height:40px;flex:none;border-radius:50%;background:#163A2D;color:#B4DD8B;font-weight:700;font-size:22px;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  .shot{position:relative;overflow:hidden;border-bottom:1px solid #E3E8E4}
+  .shot img{width:100%;display:block}
+  .card h2{display:flex;align-items:center;font-size:26px;padding:20px 22px 8px;color:#163A2D}
+  .card p{font-size:20px;padding:0 22px 22px;color:#4A5A52;line-height:1.4}
+  .bottom{display:grid;grid-template-columns:1.25fr 1fr;gap:26px;padding:26px 72px 40px}
+  .panel{background:#fff;border-radius:18px;box-shadow:0 6px 22px rgba(20,50,40,.10);padding:30px 34px}
+  .panel h3{font-size:30px;color:#163A2D;margin-bottom:20px}
+  .chips{display:flex;flex-wrap:wrap;gap:12px}
+  .chip{font-size:21px;background:#EAF4E1;border:1px solid #C9E3B3;color:#1F4A38;padding:9px 18px;border-radius:24px}
+  .chip b{color:#163A2D}
+  .tabs img{width:100%;border-radius:8px;border:1px solid #DDE3DF;margin:6px 0 16px}
+  .tabs p{font-size:21px;color:#4A5A52;line-height:1.45}
+  footer{background:#163A2D;color:#B4DD8B;font-size:24px;padding:22px 72px;display:flex;justify-content:space-between}
+  footer span{color:#fff;font-weight:600}
+</style></head><body>
+<header>
+  <span class="tag">BIMaestro for Revit</span>
+  <h1>A Project Browser that fits your project</h1>
+  <p>Give every Revit project its own Project Browser style: colors, icons, backgrounds, light or dark theme.
+     Find your views at a glance, and the style switches automatically when you move from one project to another.</p>
+</header>
+
+<section class="grid">
+  <div class="card"><div class="shot"><img src="arbre1.png"></div>
+    <h2><span class="num">1</span>Color by view group</h2><p>A pastel band for each group (Design, Review, Issued, Archive), with its own icon and favorites ★.</p></div>
+  <div class="card"><div class="shot"><img src="arbre2.png"></div>
+    <h2><span class="num">2</span>Backgrounds and moods</h2><p>An illustrated background or a decorative pattern gives the browser the project's visual identity.</p></div>
+  <div class="card"><div class="shot"><img src="arbre3.png"></div>
+    <h2><span class="num">3</span>Color by building or zone</h2><p>Building A, Building B, Outdoor areas… each zone has its own color and pictogram.</p></div>
+  <div class="card"><div class="shot"><img src="arbre4.png"></div>
+    <h2><span class="num">4</span>Dark theme, by phase</h2><p>Existing, Demolition, New, Coordination: a high-contrast dark theme for renovation projects.</p></div>
+  <div class="card"><div class="shot"><img src="arbre5.png"></div>
+    <h2><span class="num">5</span>Color by discipline</h2><p>Architecture, Plumbing, Structure, HVAC, Electrical: every discipline stands out instantly.</p></div>
+  <div class="card"><div class="shot"><img src="arbre6.png"></div>
+    <h2><span class="num">6</span>Clean and minimal</h2><p>For those who prefer subtle: just icons, bullets and text formatting.</p></div>
+</section>
+
+<section class="bottom">
+  <div class="panel">
+    <h3>Everything you can customize</h3>
+    <div class="chips">
+      <span class="chip"><b>Color bands</b> per group</span>
+      <span class="chip"><b>Icons</b> per view group</span>
+      <span class="chip"><b>Favorites ★</b></span>
+      <span class="chip"><b>Active view</b> in bold</span>
+      <span class="chip"><b>Bold, italic, underline</b></span>
+      <span class="chip"><b>Bullets</b> before views</span>
+      <span class="chip"><b>Background</b>: solid, gradient, pattern or image</span>
+      <span class="chip"><b>Light or dark theme</b></span>
+      <span class="chip"><b>One style per project</b></span>
+      <span class="chip"><b>Colored view tabs</b></span>
+    </div>
+  </div>
+  <div class="panel tabs">
+    <h3>The style follows the active project</h3>
+    <img src="onglets.png">
+    <p>View tabs take on the color of their project. Click a tab or pick a view from the list:
+       the Project Browser instantly switches to that project's style.</p>
+  </div>
+</section>
+<footer><span>BIMaestro</span>Project Browser customization</footer>
+</body></html>

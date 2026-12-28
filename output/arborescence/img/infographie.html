@@ -1,0 +1,79 @@
+﻿<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{width:2400px;font-family:"Segoe UI",Arial,sans-serif;background:#F4F6F3;color:#1C2A24}
+  header{background:linear-gradient(120deg,#163A2D,#1F5A43);color:#fff;padding:56px 72px 48px;position:relative}
+  header .tag{display:inline-block;background:#B4DD8B;color:#163A2D;font-weight:700;font-size:22px;padding:6px 16px;border-radius:20px;letter-spacing:.5px}
+  header h1{font-size:64px;font-weight:700;margin:18px 0 10px}
+  header p{font-size:28px;color:#D4ECD9;max-width:1500px;line-height:1.4}
+  .atouts{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:30px}
+  .atouts div{display:flex;align-items:center;gap:16px;background:rgba(255,255,255,.09);border:1px solid rgba(180,221,139,.45);border-radius:16px;padding:18px 22px}
+  .atouts i{font-style:normal;flex:none;width:46px;height:46px;border-radius:50%;background:#B4DD8B;color:#163A2D;font-weight:800;font-size:26px;display:flex;align-items:center;justify-content:center}
+  .atouts span{font-size:21px;color:#D4ECD9;line-height:1.35}
+  .atouts b{display:block;font-size:27px;color:#fff}
+  .grid{display:grid;grid-template-columns:repeat(6,1fr);gap:26px;padding:44px 72px 10px}
+  .card{background:#fff;border-radius:18px;box-shadow:0 6px 22px rgba(20,50,40,.10);overflow:hidden;display:flex;flex-direction:column}
+  .card .num{display:inline-flex !important;vertical-align:middle;margin-right:12px;width:40px;height:40px;flex:none;border-radius:50%;background:#163A2D;color:#B4DD8B;font-weight:700;font-size:22px;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  .shot{position:relative;overflow:hidden;border-bottom:1px solid #E3E8E4}
+  .shot img{width:100%;display:block}
+  .card h2{display:flex;align-items:center;font-size:26px;padding:20px 22px 8px;color:#163A2D}
+  .card p{font-size:20px;padding:0 22px 22px;color:#4A5A52;line-height:1.4}
+  .bottom{display:grid;grid-template-columns:1.25fr 1fr;gap:26px;padding:26px 72px 40px}
+  .panel{background:#fff;border-radius:18px;box-shadow:0 6px 22px rgba(20,50,40,.10);padding:30px 34px}
+  .panel h3{font-size:30px;color:#163A2D;margin-bottom:20px}
+  .chips{display:flex;flex-wrap:wrap;gap:12px}
+  .chip{font-size:21px;background:#EAF4E1;border:1px solid #C9E3B3;color:#1F4A38;padding:9px 18px;border-radius:24px}
+  .chip b{color:#163A2D}
+  .tabs img{width:100%;border-radius:8px;border:1px solid #DDE3DF;margin:6px 0 16px}
+  .tabs p{font-size:21px;color:#4A5A52;line-height:1.45}
+  footer{background:#163A2D;color:#B4DD8B;font-size:24px;padding:22px 72px;display:flex;justify-content:space-between}
+  footer span{color:#fff;font-weight:600}
+</style></head><body>
+<header>
+  <span class="tag">BIMaestro pour Revit</span>
+  <h1>Une arborescence de projet à votre image</h1>
+  <p>Chaque projet Revit peut avoir son propre style d'arborescence : couleurs, icônes, fonds, thème clair ou sombre.
+     Vos vues se retrouvent en un coup d'œil, et le style change automatiquement quand vous passez d'un projet à l'autre.</p>
+</header>
+
+<section class="grid">
+  <div class="card"><div class="shot"><img src="arbre1.png"></div>
+    <h2><span class="num">1</span>Couleur par groupe de vues</h2><p>Un bandeau pastel par groupe (Études, Validation, Publication, Archives), avec icône dédiée et favoris ★.</p></div>
+  <div class="card"><div class="shot"><img src="arbre2.png"></div>
+    <h2><span class="num">2</span>Fonds et ambiances</h2><p>Fond illustré ou motif décoratif : l'arborescence prend l'identité visuelle du projet.</p></div>
+  <div class="card"><div class="shot"><img src="arbre3.png"></div>
+    <h2><span class="num">3</span>Couleur par bâtiment ou zone</h2><p>Bâtiment A, Bâtiment B, Extérieurs… chaque zone est repérée par sa couleur et son pictogramme.</p></div>
+  <div class="card"><div class="shot"><img src="arbre4.png"></div>
+    <h2><span class="num">4</span>Thème sombre, par phases</h2><p>Existant, Démolition, Projet, Synthèse : un thème sombre contrasté pour les projets de rénovation.</p></div>
+  <div class="card"><div class="shot"><img src="arbre5.png"></div>
+    <h2><span class="num">5</span>Couleur par discipline</h2><p>Architecture, Plomberie, Structure, Ventilation, Électricité : chaque lot est identifiable immédiatement.</p></div>
+  <div class="card"><div class="shot"><img src="arbre6.png"></div>
+    <h2><span class="num">6</span>Version sobre et épurée</h2><p>Pour ceux qui préfèrent la discrétion : seulement des icônes, des puces et la mise en forme du texte.</p></div>
+</section>
+
+<section class="bottom">
+  <div class="panel">
+    <h3>Tout ce que vous pouvez personnaliser</h3>
+    <div class="chips">
+      <span class="chip"><b>Bandeaux de couleur</b> par groupe</span>
+      <span class="chip"><b>Icônes</b> par groupe de vues</span>
+      <span class="chip"><b>Favoris ★</b></span>
+      <span class="chip"><b>Vue active</b> en gras</span>
+      <span class="chip"><b>Gras, italique, souligné</b></span>
+      <span class="chip"><b>Puces</b> devant les vues</span>
+      <span class="chip"><b>Fond</b> : uni, dégradé, motif ou image</span>
+      <span class="chip"><b>Thème clair ou sombre</b></span>
+      <span class="chip"><b>Un style par projet</b></span>
+      <span class="chip"><b>Onglets de vues colorés</b></span>
+    </div>
+  </div>
+  <div class="panel tabs">
+    <h3>Le style suit le projet actif</h3>
+    <img src="onglets.png">
+    <p>Les onglets de vues reprennent la couleur de leur projet. Cliquez sur un onglet ou choisissez une vue dans la liste :
+       l'arborescence bascule instantanément sur le style du projet correspondant.</p>
+  </div>
+</section>
+<footer><span>BIMaestro</span>Personnalisation de l'arborescence de projet</footer>
+</body></html>

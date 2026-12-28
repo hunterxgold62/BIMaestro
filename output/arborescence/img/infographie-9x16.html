@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{width:1080px;height:1920px;overflow:hidden;font-family:"Segoe UI",Arial,sans-serif;background:#F4F6F3;color:#1C2A24;display:flex;flex-direction:column}
+  header{background:linear-gradient(140deg,#163A2D,#1F5A43);color:#fff;padding:64px 56px 52px}
+  .tag{display:inline-block;background:#B4DD8B;color:#163A2D;font-weight:700;font-size:24px;padding:7px 18px;border-radius:22px}
+  h1{font-size:66px;line-height:1.08;font-weight:700;margin:22px 0 18px}
+  header p{font-size:28px;color:#D4ECD9;line-height:1.4}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;padding:36px 40px 0}
+  .card{background:#fff;border-radius:16px;box-shadow:0 5px 18px rgba(20,50,40,.11);overflow:hidden}
+  .shot{height:418px;overflow:hidden;border-bottom:1px solid #E3E8E4}
+  .shot img{width:100%;display:block}
+  .card h2{display:flex;align-items:center;gap:10px;font-size:22px;line-height:1.15;color:#163A2D;padding:14px 14px 16px;min-height:84px}
+  .num{flex:none;width:34px;height:34px;border-radius:50%;background:#163A2D;color:#B4DD8B;font-weight:700;font-size:19px;display:flex;align-items:center;justify-content:center}
+  .chips{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;padding:30px 40px 0}
+  .chip{font-size:21px;background:#EAF4E1;border:1px solid #C9E3B3;color:#1F4A38;padding:8px 16px;border-radius:22px}
+  .chip b{color:#163A2D}
+  .spacer{flex:1}
+  .note{margin:34px 40px 0;text-align:center;font-size:27px;color:#163A2D;font-weight:600;line-height:1.4}
+  .note span{display:block;font-weight:400;font-size:23px;color:#4A5A52}
+  footer{background:#163A2D;color:#B4DD8B;font-size:24px;padding:24px 56px;display:flex;justify-content:space-between}
+  footer span{color:#fff;font-weight:600}
+</style></head><body>
+<header>
+  <span class="tag">BIMaestro pour Revit</span>
+  <h1>Une arborescence de projet à votre image</h1>
+  <p>Couleurs, icônes, fonds, thème clair ou sombre : chaque projet a son style,
+     et il change automatiquement quand vous passez d'un projet à l'autre.</p>
+</header>
+<section class="grid">
+  <div class="card"><div class="shot"><img src="arbre1.png"></div><h2><span class="num">1</span>Par groupe de vues</h2></div>
+  <div class="card"><div class="shot"><img src="arbre2.png"></div><h2><span class="num">2</span>Fonds et ambiances</h2></div>
+  <div class="card"><div class="shot"><img src="arbre3.png"></div><h2><span class="num">3</span>Par bâtiment ou zone</h2></div>
+  <div class="card"><div class="shot"><img src="arbre4.png"></div><h2><span class="num">4</span>Thème sombre par phases</h2></div>
+  <div class="card"><div class="shot"><img src="arbre5.png"></div><h2><span class="num">5</span>Par discipline</h2></div>
+  <div class="card"><div class="shot"><img src="arbre6.png"></div><h2><span class="num">6</span>Sobre et épurée</h2></div>
+</section>
+<section class="chips">
+  <span class="chip"><b>Bandeaux</b> de couleur</span>
+  <span class="chip"><b>Icônes</b></span>
+  <span class="chip"><b>Favoris ★</b></span>
+  <span class="chip"><b>Gras, italique, souligné</b></span>
+  <span class="chip"><b>Puces</b></span>
+  <span class="chip"><b>Fonds</b> et motifs</span>
+  <span class="chip"><b>Thème clair ou sombre</b></span>
+  <span class="chip"><b>Onglets colorés</b></span>
+</section>
+<p class="note">✓ Personnalisé une fois, il vous suit partout<span>Enregistrable dans la maquette et dans vos gabarits Revit, prêt pour toute l’équipe</span></p>
+<div class="spacer"></div>
+<footer><span>BIMaestro</span>Personnalisation de l'arborescence</footer>
+</body></html>
