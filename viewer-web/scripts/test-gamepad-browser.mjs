@@ -166,9 +166,24 @@ try {
     await input({ buttons: { 4: 1, 7: 1 } }); await input();
     assert.notEqual(await panel.locator('output').innerText(), offset);
     assert.ok(distance(before.position, (await state()).position) < 1e-6, 'Cut adjustment must not zoom the camera');
-    await tap(9); await controllerFocus(panel.getByRole('slider'));
-    const sliderOffset = await panel.locator('output').innerText(); await quickTap(15);
-    assert.notEqual(await panel.locator('output').innerText(), sliderOffset, 'Controller navigation must adjust the cut slider');
+    const slider = panel.getByRole('slider'), output = panel.locator('output');
+    await tap(9); await controllerFocus(slider);
+    const sliderOffset = await output.innerText();
+    await tap(15);
+    // Wait for React to reflect the D-pad step in the displayed offset.
+    try {
+      await page.waitForFunction(previous => {
+        const value = document.querySelector('.section-controls output')?.innerText;
+        return value && value !== previous;
+      }, sliderOffset, { timeout: 3000 });
+    } catch (error) {
+      console.error('Cut slider after D-pad right', await slider.evaluate(el => ({
+        html: el.outerHTML, value: el.value, focused: el === document.activeElement,
+        active: document.activeElement?.outerHTML.slice(0, 170), device: document.querySelector('main')?.dataset.inputDevice,
+      })));
+      throw error;
+    }
+    assert.ok(parseFloat(await output.innerText()) > parseFloat(sliderOffset), 'D-pad right must increase the cut offset');
     await tap(1);
     await panel.getByRole('button', { name: 'Supprimer la coupe', exact: true }).click(); await input();
     assert.equal(await panel.locator('output').count(), 0, 'Removing the only cut must clear the offset');
