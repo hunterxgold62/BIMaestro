@@ -26,7 +26,7 @@ namespace BIMaestro.Navisworks.Services
         public bool IsStorey => IfcType.Equals("IfcBuildingStorey", StringComparison.OrdinalIgnoreCase);
         public bool HasObjectIdentity => SourceId.Length > 0;
 
-        public static NavisworksBimMetadata Read(ModelItem item)
+        public static NavisworksBimMetadata Read(ModelItem item, bool comparison = false)
         {
             var metadata = new NavisworksBimMetadata { Name = Meaningful(item.DisplayName) };
             metadata.ReadIfcClass(item.ClassName);
@@ -40,12 +40,27 @@ namespace BIMaestro.Navisworks.Services
                 {
                     var name = property.DisplayName ?? "";
                     var key = property.Name ?? "";
+                    // Navisworks localizes the labels and exposes properties for the symbol,
+                    // level and phase too. Prefer the dedicated numeric occurrence ID.
+                    if (comparison)
+                    {
+                        if (tab.Name == "LcRevitId" && key == "LcOaNat64AttributeValue") name = "element id";
+                        else if (key == "LcRevitPropertyElementId") name = "element id";
+                        else if (key == "LcRevitPropertyElementType") name = "type";
+                        else if (key == "LcRevitPropertyElementCategory") name = "category";
+                        else if (key == "LcOaSceneBaseClassName" || (key == "LcOpItemType" &&
+                            (item.ClassName ?? "").StartsWith("LcRevit", StringComparison.Ordinal))) continue;
+                    }
                     if (!IsUseful(name) && !IsUseful(key)) continue;
                     var value = property.Value;
                     if (value == null || value.IsNone) continue;
                     var label = (value.IsDisplayString ? value.ToDisplayString()
-                        : value.IsIdentifierString ? value.ToIdentifierString() : value.ToString())?.Trim();
+                        : value.IsIdentifierString ? value.ToIdentifierString()
+                        : comparison && value.IsInt32 ? value.ToInt32().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : value.ToString())?.Trim();
                     if (string.IsNullOrEmpty(label) || label.Length > 512) continue;
+                    if (comparison && tab.Name == "LcRevitId" && key == "LcOaNat64AttributeValue" && metadata.Identity.Length == 0)
+                        metadata.SourceId = label;
                     metadata.ReadProperty(IsUseful(name) ? name : key, label);
                 }
             }

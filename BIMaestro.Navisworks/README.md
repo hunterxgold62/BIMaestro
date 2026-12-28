@@ -4,6 +4,27 @@ Module .NET Framework 4.8 x64 indépendant, sans référence au projet Revit.
 Binaires distincts pour Manage/Simulate **2025, 2026 et 2027**, compilés avec les API installées.
 Freedom n'est pas pris en charge. Les autres années ne sont pas déclarées compatibles.
 
+## Comparer en 3D
+
+Dans le ruban BIMaestro, ouvrir **Comparer en 3D** sur la première version et choisir
+**Enregistrer comme référence**. Ouvrir la nouvelle version, relancer le comparateur,
+puis choisir le fichier `.bimcompare`. Si les deux modèles sont déjà chargés,
+les choisir directement dans **Avant** et **Après**. Une source par côté évite
+les collisions de numéros entre fichiers d’une fédération.
+
+Le fichier local contient les libellés, identifiants, centres et dimensions en pieds
+des objets visibles. Le conserver avec les données du projet. Aucune publication
+web ni écriture de maquette. Les vues en coupe ne découpent pas ces volumes.
+Vérifier le repère et la visibilité avant de conclure à une suppression. Le
+rapprochement est limité aux identifiants uniques. Un changement interne qui
+conserve le même type, la même catégorie et la même enveloppe peut passer inaperçu.
+
+Le moteur partagé avec Revit propose une vue des écarts, le balayage, les filtres,
+le CSV et Direct3D 11 avec repli logiciel. Distribuer les DLL SharpDX avec le module.
+Pour la recette, comparer deux copies renommées puis déplacer cinq occurrences de
+250 mm et masquer un élément dans la seconde copie. Vérifier les filtres, le balayage,
+le retour au rendu logiciel et le rechargement du document suivant.
+
 ## Compilation et installation
 
 Depuis la racine du dépôt :
@@ -126,4 +147,4 @@ Créés : ce README, `BIMaestro.Navisworks.csproj`, `Commands/ModifyLinksCommand
 `Installer/Navisworks.PackageContents.xml`, `Installer/.gitignore`.
 
 Modifiés : `BIMaestro.sln`, `BIMaestro/BIMaestro 22 à 27.iss`,
-`BIMaestro/BIMaestro 22 à 27 - Bundle.iss`. Aucun fichier source ou projet Revit modifié.
+`BIMaestro/BIMaestro 22 à 27 - Bundle.iss`. Le comparateur utilise les sources partagées du projet BIMaestro.

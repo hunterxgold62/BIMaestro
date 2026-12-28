@@ -144,15 +144,21 @@ namespace BIMaestro.Navisworks.Services
                         ReadSiteProperties(item, codes);
 
                     NavisworksBimMetadata metadata = null;
-                    if (canExportProperties && (owner == null || item.IsComposite || item.IsInsert))
+                    // A Revit symbol may be shared across hundreds of occurrences.
+                    // Keep the occurrence ID for the exported comparison as in the local viewer.
+                    bool occurrence = item.ClassName == "LcRevitInstance" || item.ClassName == "LcRevitGroup";
+                    bool symbol = item.ClassName == "LcRevitComposite" && owner?.HasObjectIdentity == true;
+                    if (canExportProperties && !symbol && (owner == null || occurrence || item.IsComposite || item.IsInsert))
                     {
-                        metadata = NavisworksBimMetadata.Read(item);
+                        metadata = NavisworksBimMetadata.Read(item, comparison: true);
                         if (metadata.IsStorey)
                         {
                             level = metadata.Name.Length > 0 ? metadata.Name : metadata.Level;
                             owner = null;
                         }
-                        else if ((metadata.HasObjectIdentity && (owner == null || metadata.SourceId != owner.SourceId))
+                        else if ((metadata.HasObjectIdentity && item.ClassName != "LcRevitLayer" &&
+                            !(item.ClassName == "LcRevitInstance" && metadata.Category == "Instance" && owner != null) &&
+                            (owner == null || metadata.SourceId != owner.SourceId))
                             || (owner == null && (metadata.IfcType.Length > 0
                                 || (metadata.Category.Length > 0 && (item.IsComposite || item.IsInsert)))))
                             owner = metadata;

@@ -40,6 +40,11 @@
     <Reference Include="PresentationFramework" />
     <Reference Include="Microsoft.CSharp" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <Reference Include="WindowsFormsIntegration" />
+    <Reference Include="System.Xaml" />
+    <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
+    <PackageReference Include="SharpDX.D3DCompiler" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
     <Reference Include="Autodesk.Navisworks.ComApi" Condition="'$(UseHostCom)' != 'true'">
       <HintPath>$(NavisworksInstallDir)/Autodesk.Navisworks.ComApi.dll</HintPath>
       <Private>False</Private>
@@ -52,6 +57,10 @@
       <Private>False</Private>
     </Reference>
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameSceneData.cs" />
+    <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\MepPublicationDiff.cs" />
+    <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\ComparisonGpu.cs" />
+    <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\ComparisonSurface.cs" />
+    <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\MepComparisonWindow.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepData.cs" />
     <Compile Include="..\BIMaestro\commands\MEP Booster\MaintenanceSheet.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameMepReplayStore.cs" />
@@ -82,6 +91,8 @@
     </EmbeddedResource>
     <Compile Include="UI\WindowStyle.cs" />
     <Compile Include="UI\PublishWebWindow.cs" />
+    <Compile Include="UI\ComparisonWindow.cs" />
+    <Compile Include="Services\ComparisonSnapshot.cs" />
     <Compile Include="..\BIMaestro\commands\Jeux vidéos\Maquette jouable\GameRuntimeDiagnostics.cs" />
     <Compile Include="..\BIMaestro\app et excel\Supabase\UserDataStorage.cs" />
     <Compile Include="..\BIMaestro\app et excel\Supabase\PreferenceStorage.cs" />

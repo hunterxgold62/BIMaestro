@@ -14,12 +14,26 @@ namespace BIMaestro.Navisworks.Commands
         Icon = "Links16.png", LargeIcon = "Links32.png")]
     [Command("BIMA_PUBLISH_WEB", DisplayName = "Publier sur le web",
         Icon = "Publish16.png", LargeIcon = "Publish32.png")]
+    [Command("BIMA_COMPARE", DisplayName = "Comparer en 3D",
+        Icon = "Compare16.png", LargeIcon = "Compare32.png")]
     [Command("BIMA_STORAGE", DisplayName = "Mes maquettes WEB",
         Icon = "Storage16.png", LargeIcon = "Storage32.png")]
     public sealed class ModifyLinksCommand : CommandHandlerPlugin
     {
         public override int ExecuteCommand(string name, params string[] parameters)
         {
+            if (name == "BIMA_COMPARE")
+            {
+                var document = NavApplication.ActiveDocument;
+                if (document == null || document.IsClear || document.Models.Count == 0)
+                {
+                    MessageBox.Show(NavApplication.Gui.MainWindow, "Ouvrez une maquette à comparer.", "BIMaestro");
+                    return 1;
+                }
+                using var comparison = new ComparisonWindow(document);
+                comparison.ShowDialog(NavApplication.Gui.MainWindow);
+                return 0;
+            }
             if (name == "BIMA_STORAGE")
             {
                 using var window = new BIMaestro.VideoGames.WebStorageWindow(() =>

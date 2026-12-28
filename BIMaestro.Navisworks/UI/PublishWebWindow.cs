@@ -19,7 +19,6 @@ namespace BIMaestro.Navisworks.UI
         private readonly Document _document;
         private readonly string _title;
         private readonly Model[] _models;
-        private const int PublicationLimitMb = GameMepPublishClient.NavisworksLimitMb;
         private string _tileDirectory;
         private sealed class PreparedModel
         {
@@ -80,6 +79,9 @@ namespace BIMaestro.Navisworks.UI
         private readonly Button _refreshQuota = new Button { Text = "Actualiser le quota", AutoSize = true };
         private CancellationTokenSource _quotaRequest;
         private string _quotaToken;
+        private readonly CheckBox _webComparison = new CheckBox { AutoSize = true, Visible = false,
+            Text = "Bêta – Comparateur web — partager les volumes, noms et ID de la version précédente avec le lien de consultation" };
+        private GameMepShareState _displayedShare;
         private readonly Button _publish = new Button { Text = "Publier", AutoSize = true, Enabled = false };
         private readonly Button _close = new Button { Text = "Fermer", AutoSize = true };
         private readonly TextBox _viewer = new TextBox { ReadOnly = true, Dock = DockStyle.Fill };
@@ -130,7 +132,7 @@ namespace BIMaestro.Navisworks.UI
                 BackColor = WindowStyle.Card, Padding = new Padding(9), Margin = new Padding(3, 10, 3, 8) };
             account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             account.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _quota.Text = "1 Go partagé entre Revit et Navisworks";
+            _quota.Text = "Espace partagé entre Revit et Navisworks";
             _quota.ForeColor = WindowStyle.Text;
             account.Controls.Add(_quota, 0, 0);
             account.Controls.Add(_refreshQuota, 1, 0);
@@ -143,6 +145,7 @@ namespace BIMaestro.Navisworks.UI
             WindowStyle.Add(_links, LinkRow("Consultation", _viewer));
             WindowStyle.Add(_links, LinkRow("Édition", _editor));
             WindowStyle.Add(layout, _links);
+            WindowStyle.Add(layout, _webComparison);
             foreach (var button in new[] { checkAll, uncheckAll, _refreshQuota, _close })
                 WindowStyle.Style(button);
             WindowStyle.Style(_prepare, true);
@@ -340,8 +343,8 @@ namespace BIMaestro.Navisworks.UI
             _scene = scene;
             _package = package;
             long transferBytes = package.Bytes.LongLength + package.Assets.Sum(asset => asset.Size);
-            _canPublish = GameMepPublishClient.FitsPublication(package, PublicationLimitMb);
-            _size.Text = $"Transfert prévu   {transferBytes / (double)GameMepPublishClient.Megabyte:F1} Mo   /   {PublicationLimitMb:N0} Mo";
+            _canPublish = GameMepPublishClient.FitsPublication(package);
+            _size.Text = $"Transfert prévu   {transferBytes / (double)GameMepPublishClient.Megabyte:F1} Mo";
             _status.Text = _canPublish
                 ? "La sélection est prête à être publiée."
                 : package.Bytes.LongLength > GameMepPublishClient.MaxAssetBytes
@@ -373,16 +376,14 @@ namespace BIMaestro.Navisworks.UI
             {
                 string jwt = _quotaToken ?? await ValidateLicenseAsync(user, request.Token);
                 request.Token.ThrowIfCancellationRequested();
-                var client = new GameMepPublishClient(() => jwt, PublicationLimitMb);
-                long remaining = await client.GetRemainingStorageBytesAsync(request.Token);
+                var client = new GameMepPublishClient(() => jwt);
+                var quota = await client.GetStorageQuotaAsync(request.Token);
                 if (!request.IsCancellationRequested)
                 {
                     _quotaToken = jwt;
-                    _quota.Text = remaining == 0
-                        ? "Quota atteint • 0 Mo disponible sur 1 Go partagé entre Revit et Navisworks"
-                        : remaining < GameMepPublishClient.Megabyte / 10
-                            ? "Moins de 0,1 Mo disponible sur 1 Go partagé entre Revit et Navisworks"
-                            : $"{GameMepPublishClient.FormatQuotaRemainingMegabytes(remaining)} Mo disponibles sur 1 Go (Revit et Navisworks)";
+                    _quota.Text = quota.RemainingBytes == 0
+                        ? $"Quota atteint • 0 Mo disponible sur {quota.LimitGigabytes} Go (Revit et Navisworks)"
+                        : $"{GameMepPublishClient.FormatQuotaRemainingMegabytes(quota.RemainingBytes)} Mo disponibles sur {quota.LimitGigabytes} Go (Revit et Navisworks)";
                 }
             }
             catch (Exception exception)
@@ -414,7 +415,7 @@ namespace BIMaestro.Navisworks.UI
             cancellation.ThrowIfCancellationRequested();
             _quotaToken = jwt;
             SetPublicationKey(user);
-            var client = new GameMepPublishClient(() => jwt, PublicationLimitMb);
+            var client = new GameMepPublishClient(() => jwt);
             var progress = new Progress<GameMepPublishProgress>(value =>
             {
                 if (_operation == null || cancellation.IsCancellationRequested) return;
@@ -422,7 +423,10 @@ namespace BIMaestro.Navisworks.UI
                 _progress.Value = Math.Max(0, Math.Min(100, (int)(100 * value.Percentage)));
                 _status.Text = $"{value.Message} {value.Percentage:P0}";
             });
-            var share = await client.PublishAsync(_scene, _title, progress, cancellation, _package);
+            var share = _webComparison.Checked && _webComparison.Visible
+                ? await client.PublishChoiceAsync(_scene, _title, progress, cancellation, "replace",
+                    new PublicationChoice { Id = _displayedShare.PublicationId, Name = _title, Revision = _displayedShare.Revision }, true)
+                : await client.PublishAsync(_scene, _title, progress, cancellation, _package);
             ShowLinks(share);
             _status.Text = $"Révision {share.Revision} publiée.";
         }
@@ -446,6 +450,9 @@ namespace BIMaestro.Navisworks.UI
         private void ShowLinks(GameMepShareState share)
         {
             bool available = share.Revision > 0 && share.ExpiresAtUtc > DateTime.UtcNow;
+            _displayedShare = share;
+            _webComparison.Visible = available;
+            _webComparison.Checked = false;
             _links.Visible = available;
             _viewer.Text = available ? share.ViewerUrl : string.Empty;
             _editor.Text = available ? share.EditorUrl : string.Empty;
@@ -456,6 +463,7 @@ namespace BIMaestro.Navisworks.UI
             _operation = new CancellationTokenSource();
             _modelList.Columns[0].ReadOnly = true;
             _selection.Enabled = _prepare.Enabled = false;
+            _webComparison.Enabled = false;
             _publish.Enabled = _refreshQuota.Enabled = false;
             _progress.Style = ProgressBarStyle.Marquee;
             _progress.Visible = true;
@@ -473,6 +481,7 @@ namespace BIMaestro.Navisworks.UI
                 _publish.Visible = _publish.Enabled = _canPublish;
                 _refreshQuota.Enabled = true;
                 _modelList.Columns[0].ReadOnly = false;
+                _webComparison.Enabled = true;
                 _selection.Enabled = true;
                 _prepare.Enabled = _modelList.CheckedIndices.Length > 0;
                 _close.Text = "Fermer";
