@@ -29,7 +29,6 @@ const allowedOrigins = new Set([
   "http://localhost:3000",
 ]);
 const retentionDays = 90;
-const licenseStorageBytes = 1_000_000_000;
 const retentionDeadline = () => new Date(Date.now() + retentionDays * 86400000).toISOString();
 const maxPackageBytes = 50 * 1024 * 1024;
 const maxViewerStorageBytes = 850 * 1024 * 1024;
@@ -278,25 +277,81 @@ async function publicationList(req: Request) {
       // Same reservation rule as mep_license_storage_usage during replacement.
       const pending = busy && row.revision_counter > row.active_revision
         ? Number(row.pending_upload_bytes ?? size(row.revision_counter)) : 0;
-      items.push({ id: row.id, name: row.name, busy,
+      items.push({ id: row.id, name: row.name, busy, revision: active ? row.active_revision : 0,
         bytes: Math.max(active ? size(row.active_revision) : 0, pending),
         days: active && size(row.active_revision) ? Math.ceil((Date.parse(row.expires_at) - now) / 86400000) : 0 });
     }
     if (data.length < 100) break;
   }
-  return { items, limitBytes: licenseStorageBytes, usedBytes: items.reduce((sum, item) => sum + item.bytes, 0) };
+  return { items, ...await storageSummary(licenseHash) };
 }
 
 async function publicationQuota(req: Request) {
   const identity = await licenseIdentity(req);
-  const { data: usage, error } = await admin.rpc("mep_license_storage_usage", {
-    p_owner: identity.licenseHash,
+  return storageSummary(identity.licenseHash);
+}
+
+async function storageSummary(licenseHash: string) {
+  const { data: usage, error } = await admin.rpc("mep_storage_summary", {
+    p_owner: licenseHash,
   }).single();
-  if (error || !usage) throw new HttpError(503, "Quota de publication indisponible");
-  return { remainingBytes: Math.max(0, licenseStorageBytes - Number(usage.used)) };
+  const limitBytes = Number(usage?.limit_bytes);
+  const usedBytes = Number(usage?.used_bytes);
+  if (error || !Number.isSafeInteger(limitBytes) || !Number.isSafeInteger(usedBytes) ||
+      limitBytes < 0 || usedBytes < 0) throw new HttpError(503, "Quota de publication indisponible");
+  return { limitBytes, usedBytes, remainingBytes: Math.max(0, limitBytes - usedBytes) };
+}
+
+function checkRevision(pub: any, revision: unknown) {
+  if (!Number.isSafeInteger(revision) || Number(revision) < 1 || pub.active_revision !== revision ||
+      pub.revoked_at || !(Date.parse(pub.expires_at) > Date.now())) {
+    throw new HttpError(409, "Cette publication a changé ou a expiré. Actualisez la liste.");
+  }
+}
+
+function publicationIntent(body: any) {
+  if (body.action !== "publish-choice") return "legacy";
+  if (body.intent === "create" && body.publicationId == null) return "create";
+  if (body.intent === "replace" && typeof body.publicationId === "string" && body.publicationId.trim() &&
+      Number.isSafeInteger(body.expectedRevision) && body.expectedRevision > 0) return "replace";
+  throw new HttpError(400, "Choix de publication incomplet");
+}
+
+// Only allow the owner to compare the active snapshot. Never forward a share credential to the client.
+async function publicationIndex(req: Request, body: any) {
+  const identity = await licenseIdentity(req);
+  if (typeof body.publicationId !== "string" || !body.publicationId) throw new HttpError(400, "Publication requise");
+  const pub = await publicationOwned(body.publicationId, identity.licenseHash);
+  checkRevision(pub, body.expectedRevision);
+  const {data: item, error} = await admin.from("mep_exports").select("storage_path, manifest")
+    .eq("publication_id", pub.id).eq("revision", pub.active_revision).single();
+  if (error || !item) throw new HttpError(404, "Version introuvable");
+  const asset = item.manifest?.assets?.find((a: Asset) => a.name === "index.zip");
+  if (!asset || !item.storage_path?.endsWith("/index.zip")) throw new HttpError(409, "Cet ancien format nécessite une nouvelle publication pour la comparaison.");
+  let download: Response;
+  const opts = {redirect:"error" as const, signal:AbortSignal.timeout(60000)};
+  if (item.manifest.storage_backend === "r2") {
+    const token = pub.editor_link?.split("/share/").pop();
+    if (!token || await sha256(token) !== pub.editor_token_hash) throw new HttpError(409, "Lien de comparaison indisponible");
+    download = await fetch(r2WorkerUrl + "/asset", {
+      ...opts, method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:"index.zip", revision:pub.active_revision, token}),
+    }).catch(() => { throw new HttpError(503, "Comparaison momentanément indisponible"); });
+  } else {
+    const {error: limit} = await admin.rpc("reserve_mep_viewer_usage", {
+      p_publication_id:pub.id, p_kind:"download", p_amount:Number(asset.bytes),
+    });
+    if (limit) throw new HttpError(429, "Quota de téléchargement indisponible");
+    const {data: signed, error: signing} = await admin.storage.from("mep-publications").createSignedUrl(item.storage_path, 120);
+    if (signing || !signed) throw new HttpError(503, "Index indisponible");
+    download = await fetch(signed.signedUrl, opts).catch(() => { throw new HttpError(503, "Index indisponible"); });
+  }
+  if (!download.ok || !download.body) throw new HttpError(409, "Impossible de lire la version sélectionnée. Actualisez la liste.");
+  return new Response(download.body, {headers:{...cors(req), "Content-Type":"application/zip", "Cache-Control":"no-store"}});
 }
 
 async function startPublication(req: Request, body: any) {
+  const intent = publicationIntent(body);
   const identity = await licenseIdentity(req);
   const packageBytes = Number(body.packageBytes);
   let assets: Asset[] | null;
@@ -306,7 +361,6 @@ async function startPublication(req: Request, body: any) {
   if (!Number.isSafeInteger(packageBytes) || packageBytes <= 0 || packageBytes > (useR2 ? maxR2PackageBytes : assets ? 512 * 1024 * 1024 : maxPackageBytes)) {
     throw new HttpError(413, "Taille de paquet invalide");
   }
-  if (packageBytes > licenseStorageBytes) throw new HttpError(413, "Une maquette peut occuper au maximum 1 Go.");
   if (!/^[0-9a-f]{64}$/.test(packageSha256)) throw new HttpError(400, "Empreinte SHA-256 invalide");
   if (!useR2) {
     await cleanupExpiredPublications();
@@ -324,10 +378,11 @@ async function startPublication(req: Request, body: any) {
 
   if (typeof body.publicationId === "string" && body.publicationId) {
     publication = await publicationOwned(body.publicationId, identity.licenseHash);
-    if (publication.model_key_hash !== modelKeyHash) throw new HttpError(409, "Ce partage appartient à une autre maquette");
+    if (intent === "replace") checkRevision(publication, body.expectedRevision);
+    else if (publication.model_key_hash !== modelKeyHash) throw new HttpError(409, "Ce partage appartient à une autre maquette");
   } else {
     // A different Revit session may no longer have the local publication ID.
-    const { data: retained, error: retainedError } = await admin.from("mep_publications").select("*")
+    const { data: retained, error: retainedError } = intent === "create" ? {data:null, error:null} : await admin.from("mep_publications").select("*")
       .eq("owner_license_hash", identity.licenseHash).eq("model_key_hash", modelKeyHash)
       .is("revoked_at", null).lte("expires_at", new Date().toISOString())
       .gt("data_expires_at", new Date().toISOString())
@@ -369,11 +424,16 @@ async function startPublication(req: Request, body: any) {
   if (reservation.revision === undefined) {
     const format = (bytes: number) => new Intl.NumberFormat("fr-FR").format(Math.floor(bytes / 1000) / 1000);
     const available = Number(reservation.availableBytes);
-    throw new HttpError(409, `Quota de 1 Go atteint. Espace disponible pour cette maquette : ${format(available)} Mo. Supprimez une maquette publiée ou attendez son expiration.`);
+    throw new HttpError(409, `Quota de stockage atteint. Espace disponible pour cette maquette : ${format(available)} Mo. Supprimez une maquette publiée ou attendez son expiration.`);
   }
   if (!reservation.revision) throw new HttpError(409, "Un envoi ou une suppression est déjà en cours. Réessayez après sa fin.");
   const revision = Number(reservation.revision);
   try {
+  if (intent === "replace") {
+    publication = await publicationOwned(publication.id, identity.licenseHash);
+    checkRevision(publication, body.expectedRevision);
+    requireUpload(publication, revision);
+  }
   if (new Date(publication.expires_at).getTime() <= Date.now()) {
     viewerToken = randomToken(); editorToken = randomToken();
     const { error } = await admin.from("mep_publications").update({
@@ -905,6 +965,8 @@ serve(async (req) => {
       case "tile": result = await tileUrl(body); break;
       case "publication-list": result = await publicationList(req); break;
       case "publication-quota": result = await publicationQuota(req); break;
+      case "publication-index": return await publicationIndex(req, body);
+      case "publish-choice":
       case "publish-start": result = await startPublication(req, body); break;
       case "publish-complete": result = await completePublication(req, body); break;
       case "resolve": result = await resolveShare(body); break;

@@ -33,7 +33,7 @@ console.log('PASS: geometry expiry keeps state, five-month purge protects active
 
 // Exercise the actual publication entrypoint with a retained share and no
 // local publication ID, as when Revit is reopened on another workstation.
-const startSource = source.slice(source.indexOf('async function startPublication('), source.indexOf('async function completePublication('));
+const startSource = source.slice(source.indexOf('function publicationIntent('), source.indexOf('\n}', source.indexOf('function publicationIntent(')) + 2) + '\n' + source.slice(source.indexOf('async function startPublication('), source.indexOf('async function completePublication('));
 const startJs = ts.transpileModule(startSource + '\nexport { startPublication };', { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const state = { markups: { r: { kind: 'reservation' } }, reservationLots: { MEP: { name: 'Plomberie' } }, valves: { v: false } };
 const retained = { id: 'retained', active_revision: 4, expires_at: '2026-01-01T00:00:00Z', scenario_state: state };
@@ -51,8 +51,8 @@ const admin = { rpc: async (name, args) => {
     return (...args) => { call.filters.push([key, ...args]); return query; };
   } }); return query;
 } };
-globalThis.retentionStartTest = { admin, reserveUpload: async () => 5, releaseUpload: async () => {}, licenseIdentity: async () => ({ licenseHash: 'owner', licenseKey: 'license', userName: 'Test' }), validateAssets: () => [{ name: 'index.zip', bytes: 1, sha256: 'a'.repeat(64) }], cleanupExpiredPublications: async () => {}, sha256: async () => 'hash', randomToken: () => 'token', cleanName: x => x || 'MEP', r2WorkerUrl: 'https://example.test', maxPackageBytes: 100, maxR2PackageBytes: 2 * 1024 ** 3, maxViewerStorageBytes: 1000, licenseStorageBytes: 1_000_000_000, retentionDeadline: () => new Date(Date.now() + 90 * 86400000).toISOString(), HttpError: class extends Error { constructor(status, message) { super(message); this.status = status; } } };
-const startModule = await import('data:text/javascript;base64,' + Buffer.from('const { admin, reserveUpload, releaseUpload, licenseIdentity, validateAssets, cleanupExpiredPublications, sha256, randomToken, cleanName, r2WorkerUrl, maxPackageBytes, maxR2PackageBytes, maxViewerStorageBytes, licenseStorageBytes, retentionDeadline, HttpError } = globalThis.retentionStartTest;\n' + startJs).toString('base64'));
+globalThis.retentionStartTest = { admin, reserveUpload: async () => 5, releaseUpload: async () => {}, licenseIdentity: async () => ({ licenseHash: 'owner', licenseKey: 'license', userName: 'Test' }), validateAssets: () => [{ name: 'index.zip', bytes: 1, sha256: 'a'.repeat(64) }], cleanupExpiredPublications: async () => {}, sha256: async () => 'hash', randomToken: () => 'token', cleanName: x => x || 'MEP', r2WorkerUrl: 'https://example.test', maxPackageBytes: 100, maxR2PackageBytes: 2 * 1024 ** 3, maxViewerStorageBytes: 1000, retentionDeadline: () => new Date(Date.now() + 90 * 86400000).toISOString(), HttpError: class extends Error { constructor(status, message) { super(message); this.status = status; } } };
+const startModule = await import('data:text/javascript;base64,' + Buffer.from('const { admin, reserveUpload, releaseUpload, licenseIdentity, validateAssets, cleanupExpiredPublications, sha256, randomToken, cleanName, r2WorkerUrl, maxPackageBytes, maxR2PackageBytes, maxViewerStorageBytes, retentionDeadline, HttpError } = globalThis.retentionStartTest;\n' + startJs).toString('base64'));
 const start = { packageBytes: 300_000_000, packageSha256: 'a'.repeat(64), storageBackend: 'r2', modelKey: 'same-model' };
 const started = await startModule.startPublication({}, start);
 assert.equal(started.publicationId, 'retained'); assert.equal(started.revision, 5);
@@ -76,9 +76,9 @@ const quotaJs = ts.transpileModule(quotaSource + '\nexport { publicationQuota };
 let sharedUsage = 0;
 globalThis.mepQuotaTest = {
   admin: { rpc(name, args) {
-    assert.equal(name, 'mep_license_storage_usage');
+    assert.equal(name, 'mep_storage_summary');
     assert.deepEqual(args, { p_owner: 'same-license' });
-    return { single: async () => ({ data: { used: sharedUsage } }) };
+    return { single: async () => ({ data: { used_bytes: sharedUsage, limit_bytes: 1_000_000_000 } }) };
   } },
   licenseIdentity: async req => {
     if (!req.licensed) throw new Error('Licence requise');
@@ -86,12 +86,12 @@ globalThis.mepQuotaTest = {
   },
 };
 const quotaModule = await import('data:text/javascript;base64,' + Buffer.from(
-  'const { admin, licenseIdentity } = globalThis.mepQuotaTest; const licenseStorageBytes = 1_000_000_000;\n' + quotaJs,
+  'const { admin, licenseIdentity } = globalThis.mepQuotaTest;\n' + quotaJs,
 ).toString('base64'));
-assert.deepEqual(await quotaModule.publicationQuota({ licensed: true }), { remainingBytes: 1_000_000_000 });
+assert.deepEqual(await quotaModule.publicationQuota({ licensed: true }), { limitBytes: 1_000_000_000, usedBytes: sharedUsage, remainingBytes: 1_000_000_000 });
 sharedUsage = 600_000_000;
 for (const app of ['Navisworks', 'Revit']) {
-  assert.deepEqual(await quotaModule.publicationQuota({ licensed: true, app }), { remainingBytes: 400_000_000 });
+  assert.deepEqual(await quotaModule.publicationQuota({ licensed: true, app }), { limitBytes: 1_000_000_000, usedBytes: sharedUsage, remainingBytes: 400_000_000 });
 }
 await assert.rejects(quotaModule.publicationQuota({ licensed: false }), /Licence requise/);
 console.log('PASS: Revit and Navisworks see the same authenticated license balance');
