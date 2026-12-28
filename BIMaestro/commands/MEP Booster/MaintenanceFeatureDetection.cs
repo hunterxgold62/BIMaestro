@@ -18,7 +18,7 @@ namespace BIMaestro.MepBooster
         private static readonly ConditionalWeakTable<Document, Dictionary<string, Snapshot>> Cache = new ConditionalWeakTable<Document, Dictionary<string, Snapshot>>();
         internal static void ClearCache(Document document) { if (document != null) Cache.Remove(document); }
 
-        internal static MaintenanceFeatureSuggestion Detect(Document document, FamilyInstance source, MaintenanceAccessOperation operation)
+        internal static MaintenanceFeatureSuggestion Detect(Document document, FamilyInstance source, MaintenanceAccessOperation operation, bool projectOnly = false)
         {
             if (document == null || source == null) throw new ArgumentException("L’équipement doit appartenir au document actif.");
             // Revit can return different managed wrappers for the same native
@@ -46,7 +46,8 @@ namespace BIMaestro.MepBooster
             // A project instance often flattens non-shared nested components.
             // Read their names/parameters in a separate, unsaved family document.
             // Only detached scalar/vector observations survive the rollback.
-            Snapshot probe = ProbeFamily(document, source);
+            // En publication, ne pas ouvrir ni régénérer des documents de familles en série.
+            Snapshot probe = projectOnly ? new Snapshot() : ProbeFamily(document, source);
             Transform world = source.GetTransform();
             var transformedParts=new Dictionary<XYZ[],XYZ[]>();
             XYZ[] Part(XYZ[] points)

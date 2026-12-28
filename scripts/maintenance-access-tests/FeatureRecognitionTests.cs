@@ -156,6 +156,20 @@ internal static class FeatureRecognitionTests
             var worldGeometry=fixture1014886.Select(o=>Circle(orientation.OfPoint(o.Center),orientation.OfVector(o.Axis),o.Radius,o.Component,o.ComponentExplicit,o.AxialLength,o.Cylinder)).ToArray();
             var worldConnectors=exactConnectors.Select(c=>new MaintenanceFeatureConnector {Center=orientation.OfPoint(c.Center),Axis=orientation.OfVector(c.Axis),Radius=c.Radius}).ToArray();
             var actual=MaintenanceFeatureRecognition.Recognize(MaintenanceAccessOperation.Filter,worldGeometry,Array.Empty<MaintenanceFeatureDimension>(),worldConnectors);
+            var purge = new MaintenanceFeatureConnector { Center = worldConnectors[0].Center + XYZ.BasisZ * Mm(420),
+                Axis = XYZ.BasisZ, Radius = Mm(12) };
+            foreach (var order in new[] { worldConnectors, worldConnectors.Reverse().ToArray() })
+            foreach (var position in new[] { 0, 1, 2 })
+            {
+                var ports = order.ToList();
+                ports.Insert(position, purge);
+                var withPurge = MaintenanceFeatureRecognition.Recognize(MaintenanceAccessOperation.Filter,
+                    worldGeometry, Array.Empty<MaintenanceFeatureDimension>(), ports);
+                Check(withPurge.EstimatedRemovalSize != null && actual.EstimatedRemovalSize != null
+                    && Math.Abs(withPurge.EstimatedRemovalTravel - actual.EstimatedRemovalTravel) < Mm(.01)
+                    && (withPurge.EstimatedRemovalSize - actual.EstimatedRemovalSize).GetLength() < Mm(.01),
+                    "A drain must not change filter reach when Revit reorders its connectors");
+            }
             Check(actual.HasCommandPoint&&!actual.Ambiguous&&(actual.CommandPoint-orientation.OfPoint(actualCover)).GetLength()<Mm(.1),
                 "Antibes1014886 external cover is proposed despite inward construction circles at the junction");
             Check(actual.Confidence==MaintenanceFeatureConfidence.Medium&&!actual.Manufacturer&&!actual.HasRemoval&&!actual.HasRemovalTravel,

@@ -16,13 +16,13 @@ namespace BIMaestro.MepBooster
         /// Identification de l'organe (détection, puis correction mémorisée) sans recherche de poste.
         /// Retourne la détection brute ; <c>state.CorrectionApplied</c> dit si la mémoire l'a remplacée.
         /// </summary>
-        internal static MaintenanceFeatureSuggestion Recognise(Document doc, FamilyInstance source, MaintenanceWorkbenchState state, Action<string> progress = null)
+        internal static MaintenanceFeatureSuggestion Recognise(Document doc, FamilyInstance source, MaintenanceWorkbenchState state, Action<string> progress = null, bool projectOnly = false)
         {
             ClearGestureState(state);state.Confirmed=false;
             state.CorrectionApplied=false;state.CorrectionNote="";state.RotationAssumed=false;
             var requestedOperation=state.Operation;
             progress?.Invoke("Identification de la commande dans la famille…");
-            var feature = MaintenanceFeatureDetection.Detect(doc, source, state.Operation);
+            var feature = MaintenanceFeatureDetection.Detect(doc, source, state.Operation, projectOnly);
             state.Candidates.Clear();state.Candidates.AddRange(feature.Candidates.Take(8));
             foreach(string key in new[] {"Radius","Thickness","Angle","InitialAngle","ChainDrop","ChainSpacing","RX","RY","RZ","Travel","OffsetX","OffsetY","OffsetZ"}) state.Fields.Remove(key);
             state.FeatureWarnings.Clear(); state.FeatureWarnings.AddRange(feature.Warnings);

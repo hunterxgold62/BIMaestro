@@ -57,13 +57,39 @@ internal static class Program
         _folder=Path.GetFullPath(Path.Combine("tmp","maintenance-correction-tests",Guid.NewGuid().ToString("N")));Directory.CreateDirectory(_folder);
         try
         {
-            Transformations();QuantisationAndBakedFlips();Invalidations();InterventionScopes();Persistence();CultureInfo.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");RoundTrips();SheetFormat();
+            ExportIdentity();Transformations();QuantisationAndBakedFlips();Invalidations();InterventionScopes();Persistence();CultureInfo.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");RoundTrips();SheetFormat();
             Console.WriteLine("Maintenance correction memory: "+_checks+" checks passed. Artifacts: "+_folder);return 0;
         }
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
         finally{Environment.SetEnvironmentVariable("BIMAESTRO_MAINTENANCE_CORRECTIONS_PATH",before);CultureInfo.CurrentCulture=culture;}
     }
     // Fiche maintenance publiée sur le site : format, rejets, liens et repère web.
+    private static void ExportIdentity()
+    {
+        var doc = new Document();
+        var original = Entity(doc);
+        string Local(FamilyInstance item, string geometry)
+        {
+            Check(MaintenanceCorrectionMemory.TryIdentify(doc, item, out var key, out var frame, (s, t) => geometry),
+                "Valid project instance rejected");
+            Near(frame.Origin, item.Frame.Origin, "Wrong placement frame");
+            return key;
+        }
+        var reference = Local(original, "symbol-A");
+        Check(reference == Local(Entity(doc, Rigid(.8, .2)), "symbol-A"), "Placement should not prevent reuse");
+        Check(reference != Local(original, "symbol-B"), "Different symbol geometry merged");
+        Check(reference != Local(Entity(doc, size: 2), "symbol-A"), "Different dimensions merged");
+        var other = Entity(doc);
+        other.MEPModel.ConnectorManager.Connectors[0].Radius *= 2;
+        Check(reference != Local(other, "symbol-A"), "Different connector diameters merged");
+        var mirrored = Entity(doc);
+        mirrored.Mirrored = true;
+        Check(!MaintenanceCorrectionMemory.TryIdentify(doc, mirrored, out _, out _, (s, t) => "symbol-A"),
+            "Ambiguous mirror must not inherit a sheet");
+        Check(MaintenanceCorrectionMemory.TryIdentify(doc, original, out var persistent, out _)
+            && persistent != reference, "Transient identity used as correction fingerprint");
+    }
+
     private static void SheetFormat()
     {
         var sheet=new MaintenanceSheet{Gesture="wheel",Organ=new[]{10.0,20.0,3.0},Axis=new[]{0.0,0.0,1.0},Size=.65,Turns=4.5,

@@ -180,19 +180,22 @@ namespace BIMaestro.MepBooster
         /// Signature géométrique (géométrie, raccordements, paramètres, type) et repère physique
         /// d'un exemplaire. Deux exemplaires de même signature ont la même géométrie dans leur repère.
         /// </summary>
-        internal static bool TryIdentify(Document doc, FamilyInstance source, out string signature, out Transform frame)
+        internal static bool TryIdentify(Document doc, FamilyInstance source, out string signature, out Transform frame,
+            Func<FamilyInstance, Transform, string> exportGeometry = null)
         {
             signature = null; frame = null;
-            try { var identity = Capture(doc, source); signature = identity.Signature; frame = identity.Source; return true; }
+            try { var identity = Capture(doc, source, exportGeometry); signature = identity.Signature; frame = identity.Source; return true; }
             catch (Exception error) when (Recoverable(error)) { return false; }
         }
 
-        private static Identity Capture(Document doc, FamilyInstance source)
+        private static Identity Capture(Document doc, FamilyInstance source, Func<FamilyInstance, Transform, string> exportGeometry = null)
         {
             source = Resolve(doc, source);
             var sourceFrame = SourceFrame(source); ValidateFrame(sourceFrame);
             var geometry = new Fingerprint(sourceFrame.Inverse);
-            geometry.Element(doc, source);
+            // Les corrections persistées conservent leur empreinte géométrique complète.
+            string localKey = exportGeometry?.Invoke(source, sourceFrame);
+            if (localKey == null) geometry.Element(doc, source);
             var parameters = new List<string>();
             ReadParameters(source, "instance", parameters); ReadParameters(source.Symbol, "type", parameters);
             string type = Name(source.Symbol.Name);
@@ -213,7 +216,7 @@ namespace BIMaestro.MepBooster
                     if (connectors.Count > 128) throw new InvalidDataException("Trop de raccordements pour une correspondance fiable.");
                 }
             var identity = new Identity { Source = sourceFrame, Type = type, Family = family,
-                Geometry = geometry.Complete(), Parameters = MaintenanceCorrectionData.Digest(string.Join("\n", parameters.OrderBy(v => v, StringComparer.Ordinal))),
+                Geometry = localKey == null ? geometry.Complete() : MaintenanceCorrectionData.Digest(localKey), Parameters = MaintenanceCorrectionData.Digest(string.Join("\n", parameters.OrderBy(v => v, StringComparer.Ordinal))),
                 Connectors = MaintenanceCorrectionData.Digest(string.Join("\n", connectors.OrderBy(v => v, StringComparer.Ordinal))) };
             identity.Signature = MaintenanceCorrectionData.Signature(identity.Geometry, identity.Parameters, identity.Connectors, identity.Type);
             return identity;

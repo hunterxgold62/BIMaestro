@@ -323,7 +323,8 @@ namespace BIMaestro.MepBooster
             var observations = all.Where(o => o.Center != null && o.Axis != null && o.Radius >= Mm(25) && o.Radius <= Mm(3000)
                 && o.Axis.GetLength() > .99 && o.Coverage >= Math.PI * .9).ToArray();
             var parameters = parameterInput.Where(p => p.Value > 0 && !double.IsNaN(p.Value) && !double.IsInfinity(p.Value)).ToArray();
-            var connectors = connectorInput.Where(c => c.Center != null && c.Axis != null).ToArray();
+            var allPorts = connectorInput.Where(c => c.Center != null && c.Axis != null).ToArray();
+            var connectors = operation == MaintenanceAccessOperation.Filter ? FilterRun(allPorts) : allPorts;
             var groups = new List<List<MaintenanceFeatureObservation>>();
             foreach (var o in observations.OrderByDescending(o => o.Radius))
             {
@@ -362,7 +363,7 @@ namespace BIMaestro.MepBooster
                     candidate.Score += 7;
                     candidate.Evidence.Add("Dimension concordante : " + string.Join(", ", matching.Select(p => p.Name + " (" + p.Origin + ")").Distinct()));
                 }
-                foreach (var connector in connectors)
+                foreach (var connector in allPorts)
                 {
                     double parallel = Math.Abs(axis.DotProduct(connector.Axis.Normalize()));
                     XYZ delta = center - connector.Center;
@@ -636,6 +637,28 @@ namespace BIMaestro.MepBooster
             return false;
         }
         private static double Radial(XYZ delta, XYZ axis) => (delta - axis * delta.DotProduct(axis)).GetLength();
+        // ConnectorSet n'est pas ordonné. Une purge ou un piquage ne doit pas
+        // déplacer l'axe de la conduite quand Revit change l'ordre d'énumération.
+        private static MaintenanceFeatureConnector[] FilterRun(MaintenanceFeatureConnector[] ports)
+        {
+            if (ports.Length <= 2) return ports;
+            var ordered = ports.Where(c => c.Axis.GetLength() > .99)
+                .OrderByDescending(c => c.Radius).ThenBy(c => c.Center.X)
+                .ThenBy(c => c.Center.Y).ThenBy(c => c.Center.Z).ToArray();
+            var pairs = from i in Enumerable.Range(0, ordered.Length)
+                        from j in Enumerable.Range(i + 1, ordered.Length - i - 1)
+                        let a = ordered[i]
+                        let b = ordered[j]
+                        let line = b.Center - a.Center
+                        where line.GetLength() > Mm(20)
+                        let alignment = Math.Min(Math.Abs(a.Axis.Normalize().DotProduct(line.Normalize())),
+                                                 Math.Abs(b.Axis.Normalize().DotProduct(line.Normalize())))
+                        orderby Math.Min(a.Radius, b.Radius) descending, alignment > .98 descending,
+                                Math.Round(alignment, 6) descending, line.GetLength() descending
+                        select new[] { a, b };
+            return pairs.FirstOrDefault() ?? Array.Empty<MaintenanceFeatureConnector>();
+        }
+
         private static XYZ BranchOrigin(XYZ center, XYZ axis, MaintenanceFeatureConnector[] connectors)
         {
             XYZ middle = connectors.Select(c => c.Center).Aggregate(XYZ.Zero, (a, b) => a + b) / connectors.Length;
