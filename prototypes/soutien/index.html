@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Soutenir BIMaestro, le plugin gratuit pour Revit</title>
+  <meta name="description" content="Un soutien pour aider Paul Lemert à développer et tester BIMaestro sur Revit.">
+  <link rel="icon" href="logo.png">
+  <style>:focus-visible{outline:3px solid #082e38;outline-offset:4px}</style>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="page.js"></script>
+</head>
+<body id="haut">
+<a href="#projet" class="skip">Aller au contenu</a>
+<header class="wrap">
+  <a translate="no" class="brand" href="#haut"><img src="logo.png" width="48" height="37" alt="">BIMaestro</a>
+  <nav aria-label="Navigation principale">
+    <a href="#merci">Les soutiens</a>
+    <a href="#faq"><span>Questions fréquentes</span><span class="short">FAQ</span></a>
+  </nav>
+  <a class="jump" href="#soutenir"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21 3.8 13C-3 6 6-1 12 6c6-7 15 0 8.2 7Z"/></svg>Soutenir</a>
+</header>
+<main id="projet">
+  <section class="intro wrap" aria-labelledby="titre">
+    <div class="letter">
+      <h1 id="titre">Soutenir<br>BIMaestro</h1>
+      <p>Moi, c’est Paul. Je développe BIMaestro sur mon temps libre pour simplifier les gestes qu’on répète tous les jours dans Revit.</p>
+      <p>La rosace, par exemple, me permet de placer une pompe sans quitter ma vue 3D. Mes familles préférées sont juste sous la souris.</p>
+      <div class="signature">Paul Lemert</div>
+    </div>
+    <figure>
+      <button id="enlarge" aria-label="Voir la démonstration de la rosace dans Revit, 8 secondes" aria-haspopup="dialog">
+        <img src="rosace.webp" width="776" height="570" fetchpriority="high" alt="La rosace de BIMaestro avec la pompe sélectionnée dans Revit.">
+        <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3 21 12 5 21Z"/></svg>Voir la démo</span>
+      </button>
+      <figcaption>La rosace de familles dans Revit <span>8 s</span></figcaption>
+    </figure>
+  </section>
+  <section class="wrap" id="soutenir" aria-label="Offrir un café">
+    <div><h2>BIMaestro reste gratuit.</h2>
+      <p>Si un de mes outils vous fait gagner du temps, vous pouvez m’offrir un café.</p></div>
+    <div class="action">
+      <a class="pay" href="https://ko-fi.com/bimaestro" target="_blank" rel="noopener noreferrer" aria-describedby="summary">
+        <svg viewBox="0 0 28 24" aria-hidden="true"><path fill="white" d="M1 4h21a6 6 0 0 1 0 12h-2c-.6 3.3-2.5 5-6 5H7q-6 0-6-6zm19 3v6h2a3 3 0 0 0 0-6Z" fill-rule="evenodd"/><path fill="currentColor" d="M10.5 17 5 11.6C2 8 7.7 5 10.5 8.8 14 5 19 8 16 11.6Z"/></svg>
+        M’offrir un café
+      </a>
+      <p id="summary">Paiement sur Ko-fi dans un nouvel onglet</p>
+    </div>
+  </section>
+  <section class="thanks" id="merci">
+    <div class="wrap lower">
+      <div><h2>Merci pour<br>vos cafés.</h2><p>Merci aussi à celles et ceux qui m’envoient une capture, un bug à reproduire ou une idée pour la prochaine version.</p></div>
+      <div class="credits">
+        <p id="status" role="status">Chargement des soutiens…</p>
+        <ul id="names" aria-label="Pseudos des soutiens"></ul>
+        <button id="more" type="button" hidden>Voir tous les soutiens</button>
+        <details id="consent"><summary>Comment faire apparaître mon pseudo ?</summary>
+          <p>Saisissez votre pseudo puis copiez la phrase qui apparaît. Collez-la telle quelle dans le champ « Message » de Ko-fi, en public et sans autre texte.</p>
+          <label for="alias">Pseudo public</label>
+          <input id="alias" name="pseudo" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Ex. Max_BIM…" aria-describedby="rules">
+          <small id="rules">De 2 à 24 caractères. Lettres, chiffres, espaces, tirets et tirets bas. Commencez par une lettre ou un chiffre.</small>
+          <output id="phrase" for="alias"></output>
+          <button type="button" id="copy">Copier la phrase</button>
+          <a id="resume" href="https://ko-fi.com/bimaestro" target="_blank" rel="noopener noreferrer">Ouvrir Ko-fi dans un nouvel onglet</a><span role="status" id="feedback"></span>
+          <p>La phrase sera visible sur Ko-fi. Ici, seul le pseudo sera affiché, sans montant ni adresse e-mail. Pour le retirer, écrivez à Paul Lemert via Ko-fi en précisant le pseudo concerné. Sans cette phrase ou avec un message privé, rien ne sera ajouté ici.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+  <section class="wrap lower" id="faq">
+    <h2>Questions<br>fréquentes</h2>
+    <div>
+      <details><summary>BIMaestro reste-t-il gratuit ?</summary><p>Oui. Tous les utilisateurs ont accès aux mêmes outils, avec ou sans contribution.</p></details>
+      <details><summary>Comment offrir un café ?</summary><p>Cliquez sur « M’offrir un café ». Ko-fi s’ouvre dans un nouvel onglet et peut s’afficher en anglais. Choisissez votre montant et « One-time » pour un soutien ponctuel. Votre moyen de paiement peut ouvrir une autre fenêtre pour la validation.</p></details>
+      <details><summary>Comment fonctionne le soutien mensuel ?</summary><p>Si « Monthly » est proposé sur Ko-fi, le paiement se renouvelle tous les mois jusqu’à résiliation. Vous pouvez l’arrêter dans vos abonnements Ko-fi. Si cette option est absente, cette page ne crée aucun abonnement.</p></details>
+      <details><summary>Est-ce que je reçois un justificatif ?</summary><p>Ko-fi envoie une confirmation par e-mail pour les paiements ponctuels et le premier versement d’une adhésion. Pour les paiements suivants, conservez vos relevés. Ce soutien personnel n’ouvre pas droit à une réduction d’impôt. Aucun reçu fiscal n’est délivré.</p></details>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><span>BIMaestro par Paul Lemert</span><a href="#haut">Haut de page</a></footer>
+<dialog id="zoom" aria-label="Démonstration de la rosace">
+  <video controls playsinline preload="none" poster="rosace.webp" src="rosace.mp4" aria-label="Dans la vue 3D de Revit, Paul choisit des familles dans la rosace et les place dans la maquette."></video>
+  <form method="dialog"><button>Fermer</button></form>
+</dialog>
+</body></html>

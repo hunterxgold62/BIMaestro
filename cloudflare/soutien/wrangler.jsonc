@@ -1,0 +1,13 @@
+{
+  "name": "bimaestro-soutien",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-10-01",
+  "assets": {
+    "directory": "../../prototypes/soutien",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "bimaestro-soutien", "database_id": "REMPLACER_PAR_ID_D1" }
+  ]
+}
