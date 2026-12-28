@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using BIMaestro.Localization;
-using System.Windows;
+#if REVIT2025_OR_GREATER || REVIT2024
+using BIMaestro.VideoGames;
+#endif
 using Licensing;
 
 namespace Visualisation
@@ -17,268 +19,222 @@ namespace Visualisation
 
         protected override Result OnExecute(ExternalCommandData data, ref string message, ElementSet elements)
         {
-            var commandData = data;
-            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            UIDocument uidoc = data.Application.ActiveUIDocument;
             Document doc = uidoc.Document;
-
-            // 1) Vérifier la sélection initiale (sert à déterminer les catégories de travail)
             var selIds = uidoc.Selection.GetElementIds();
-            if (!selIds.Any())
+            if (selIds.Count == 0)
             {
                 TaskDialog.Show(UiLanguage.Get("HighlightWallsCommand.Selection"), UiLanguage.Get("HighlightWallsCommand.SelectAtLeastOneElement"));
                 return Result.Cancelled;
             }
 
-            // 2) La sélection contient-elle au moins une étiquette ?
+            var categories = new HashSet<ElementId>();
             bool selectionContainsTag = false;
-            foreach (var eid in selIds)
+            var scopes = new HashSet<string>(StringComparer.Ordinal);
+            var selectedFamilies = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
+            foreach (var id in selIds)
             {
-                var e = doc.GetElement(eid);
-                if (e is IndependentTag)
+                var element = doc.GetElement(id);
+                var imported = ImportedFamily(doc, element);
+                if (imported.HasValue)
                 {
-                    selectionContainsTag = true;
-                    break;
+                    scopes.Add(imported.Value.Scope);
+                    selectedFamilies.Add(imported.Value.Family);
+                    continue;
+                }
+                if (element is IndependentTag) selectionContainsTag = true;
+                if (element?.Category != null) categories.Add(element.Category.Id);
+            }
+
+            // Une seule description par occurrence pour l'arbre, le filtrage et le bilan.
+            var candidates = new List<(ElementId Id, string Family, string FullName, bool InView)>();
+            void Collect(ElementFilter filter, Func<Element, (string Family, string Type)?> describe)
+            {
+                using var view = new FilteredElementCollector(doc, uidoc.ActiveView.Id);
+                using var model = new FilteredElementCollector(doc);
+                var visible = new HashSet<ElementId>(view.WhereElementIsNotElementType().WherePasses(filter).ToElementIds());
+                foreach (var element in model.WhereElementIsNotElementType().WherePasses(filter))
+                {
+                    var description = describe(element);
+                    if (!description.HasValue) continue;
+                    var (family, type) = description.Value;
+                    var id = element.Id;
+                    candidates.Add((id, family, FullName(family, type), visible.Contains(id)));
                 }
             }
 
-            // 3) Préparer un dictionnaire : CategoryId => Liste d'ElementId
-            var catDict = new Dictionary<ElementId, List<ElementId>>();
-
-            // ----- Fonction locale : collecter toutes les occurrences d'une catégorie
-            IList<ElementId> CollectAllOfCategory(ElementId catId, bool entireModel)
+            if (categories.Count > 0)
             {
-                var bic = (BuiltInCategory)catId.GetIdValue();
-
-                FilteredElementCollector collector = entireModel
-                    ? new FilteredElementCollector(doc)
-                    : new FilteredElementCollector(doc, uidoc.ActiveView.Id);
-
-                collector = collector.WhereElementIsNotElementType();
-
-                // OfCategory(bic) existe 2023+ ; ElementCategoryFilter(bic) en secours
-                try
+                using var filter = new ElementMulticategoryFilter(categories.ToList());
+                Collect(filter, element =>
                 {
-                    collector = collector.OfCategory(bic);
-                }
-                catch
+                    // Ne pas compter à la fois un groupe d'arbres et ses membres.
+                    if (scopes.Count > 0 && ImportedFamily(doc, element).HasValue) return null;
+                    return NativeFamily(doc, element);
+                });
+            }
+
+            var uncheckedFamilies = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
+            if (scopes.Count > 0)
+            {
+                using var filter = new ElementClassFilter(typeof(DirectShape));
+                Collect(filter, element =>
                 {
-                    collector = collector.WherePasses(new ElementCategoryFilter(bic));
-                }
-
-                return collector.ToElementIds().ToList();
+                    var imported = ImportedFamily(doc, element);
+                    if (!imported.HasValue) return null;
+                    var (scope, family, type) = imported.Value;
+                    if (!scopes.Contains(scope)) return null;
+                    // Montrer les autres calques de la même scène sans les cocher d'office.
+                    if (!selectedFamilies.Contains(family)) uncheckedFamilies.Add(family);
+                    return (family, type);
+                });
             }
 
-            // 4) Construire la liste "catégories à couvrir" d'après la sélection
-            var selectedCategories = new HashSet<ElementId>(new ElementIdComparer());
-            foreach (var eid in selIds)
+            if (candidates.Count == 0)
             {
-                var e = doc.GetElement(eid);
-                if (e?.Category != null)
-                    selectedCategories.Add(e.Category.Id);
-            }
-
-            // 5) Ouvrir la fenêtre pour choix familles/types + portée (vue / maquette)
-            //    D’abord, on précollecte (par défaut vue active) pour construire l’arbre familles/types.
-            var viewFamilies = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
-            var modelFamilies = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
-            var viewCache = new Dictionary<ElementId, IList<ElementId>>(new ElementIdComparer());
-            var modelCache = new Dictionary<ElementId, IList<ElementId>>(new ElementIdComparer());
-
-            void AppendFamilies(HashSet<string> target, IEnumerable<ElementId> ids)
-            {
-                if (ids == null) return;
-
-                foreach (var elementId in ids)
-                {
-                    var elem = doc.GetElement(elementId);
-                    if (elem == null) continue;
-
-                    if (!(doc.GetElement(elem.GetTypeId()) is ElementType et)) continue;
-
-                    string famName = et.FamilyName?.Trim();
-                    if (string.IsNullOrEmpty(famName)) continue;
-
-                    string typeName = et.Name?.Trim() ?? string.Empty;
-                    string display = string.IsNullOrEmpty(typeName)
-                        ? famName
-                        : $"{famName} : {typeName}";
-
-                    target.Add(display);
-                }
-            }
-
-            foreach (var catId in selectedCategories)
-            {
-                var viewElements = CollectAllOfCategory(catId, entireModel: false);
-                viewCache[catId] = viewElements;
-                AppendFamilies(viewFamilies, viewElements);
-
-                var modelElements = CollectAllOfCategory(catId, entireModel: true);
-                modelCache[catId] = modelElements;
-                AppendFamilies(modelFamilies, modelElements);
-            }
-
-            var viewFamilyList = viewFamilies.ToList();
-            viewFamilyList.Sort(StringComparer.CurrentCultureIgnoreCase);
-
-            var modelFamilyList = modelFamilies.ToList();
-            modelFamilyList.Sort(StringComparer.CurrentCultureIgnoreCase);
-
-            var win = new FamilySelectionWindow(viewFamilyList, modelFamilyList);
-            bool? dialogResult = win.ShowDialog();
-            if (dialogResult != true)
+                TaskDialog.Show(UiLanguage.Get("HighlightWallsCommand.Selection"),
+                    UiLanguage.T("Aucun élément compatible avec cette sélection.", "No matching elements for this selection."));
                 return Result.Cancelled;
+            }
+
+            var win = new FamilySelectionWindow(
+                candidates.Where(c => c.InView).Select(c => c.FullName),
+                candidates.Select(c => c.FullName), uncheckedFamilies);
+            if (win.ShowDialog() != true) return Result.Cancelled;
 
             bool entireModel = win.ScopeEntireModel;
+            var comparer = StringComparer.CurrentCultureIgnoreCase;
+            var parents = new HashSet<string>(win.SelectedParentFamilies, comparer);
+            var subs = new HashSet<string>(win.SelectedSubFamilies, comparer);
+            var excluded = new HashSet<string>(win.ExcludedSubFamilies, comparer);
+            var finalSel = new HashSet<ElementId>();
+            var famCount = new Dictionary<string, int>(comparer);
 
-            // 6) Construire catDict selon la portée choisie
-            foreach (var catId in selectedCategories)
+            void IncludeIfSelected(ElementId id, string family, string fullName)
             {
-                if (!catDict.ContainsKey(catId))
-                {
-                    IList<ElementId> sourceIds;
-
-                    if (entireModel)
-                    {
-                        if (!modelCache.TryGetValue(catId, out sourceIds))
-                            sourceIds = CollectAllOfCategory(catId, entireModel: true);
-                    }
-                    else
-                    {
-                        if (!viewCache.TryGetValue(catId, out sourceIds))
-                            sourceIds = CollectAllOfCategory(catId, entireModel: false);
-                    }
-
-                    catDict[catId] = (sourceIds ?? new List<ElementId>()).ToList();
-                }
+                bool selected = parents.Contains(family) ? !excluded.Contains(fullName) : subs.Contains(fullName);
+                if (!selected || !finalSel.Add(id)) return;
+                famCount.TryGetValue(family, out int count);
+                famCount[family] = count + 1;
             }
 
-            // 7) Si la sélection contient AU MOINS une étiquette, récupérer toutes les étiquettes (selon portée)
+            foreach (var candidate in candidates)
+            {
+                if (entireModel || candidate.InView)
+                    IncludeIfSelected(candidate.Id, candidate.Family, candidate.FullName);
+            }
+
+            // Conserver la recherche des étiquettes de même famille dans les autres catégories.
             if (selectionContainsTag)
             {
-                IEnumerable<Element> allTags = (entireModel
-                        ? new FilteredElementCollector(doc)
-                        : new FilteredElementCollector(doc, uidoc.ActiveView.Id))
-                    .OfClass(typeof(IndependentTag))
-                    .WhereElementIsNotElementType()
-                    .ToElements();
-
-                // Grouper par catégorie (ex: OST_StructuralFramingTags, etc.)
-                var groupedByCategory = allTags
-                    .GroupBy(tag => tag.Category.Id)
-                    .ToDictionary(g => g.Key, g => g.Select(elem => elem.Id).ToList(), new ElementIdComparer());
-
-                foreach (var kvp in groupedByCategory)
+                using var tags = entireModel
+                    ? new FilteredElementCollector(doc)
+                    : new FilteredElementCollector(doc, uidoc.ActiveView.Id);
+                foreach (var tag in tags.OfClass(typeof(IndependentTag)).WhereElementIsNotElementType())
                 {
-                    if (!catDict.ContainsKey(kvp.Key))
-                        catDict[kvp.Key] = new List<ElementId>();
-
-                    catDict[kvp.Key].AddRange(kvp.Value);
+                    if (tag.Category == null || categories.Contains(tag.Category.Id)) continue;
+                    var description = NativeFamily(doc, tag);
+                    if (!description.HasValue) continue;
+                    var (family, type) = description.Value;
+                    IncludeIfSelected(tag.Id, family, FullName(family, type));
                 }
             }
 
-            // 8) Construire la liste "Famille : Type" ré-issue de catDict (sur la portée finale)
-            var allFamilies = new HashSet<string>();
-            foreach (var kvp in catDict)
-            {
-                foreach (var id in kvp.Value)
-                {
-                    var elem = doc.GetElement(id);
-                    if (elem == null) continue;
-
-                    ElementType et = doc.GetElement(elem.GetTypeId()) as ElementType;
-                    if (et == null) continue;
-
-                    string famName = et.FamilyName?.Trim() ?? "";
-                    string typeName = et.Name?.Trim() ?? "";
-
-                    if (!string.IsNullOrEmpty(famName))
-                        allFamilies.Add(string.IsNullOrEmpty(typeName) ? famName : (famName + " : " + typeName));
-                }
-            }
-
-            // 9) Récupérer les sélections de l'utilisateur depuis la fenêtre
-            var parents = win.SelectedParentFamilies;   // Parent coché
-            var subs = win.SelectedSubFamilies;         // Sous-familles cochées (parent décoché)
-            var excluded = win.ExcludedSubFamilies;     // Sous-familles décochées (parent coché)
-
-            // 10) Filtrer la sélection finale
-            var finalSel = new List<ElementId>();
-
-            foreach (var kvp in catDict)
-            {
-                foreach (var eId in kvp.Value)
-                {
-                    var el = doc.GetElement(eId);
-                    if (el == null) continue;
-
-                    var et = doc.GetElement(el.GetTypeId()) as ElementType;
-                    if (et == null) continue;
-
-                    string famName = et.FamilyName?.Trim() ?? "";
-                    string typeName = et.Name?.Trim() ?? "";
-                    string fullName = string.IsNullOrEmpty(typeName) ? famName : (famName + " : " + typeName);
-
-                    bool parentIsSelected = parents.Contains(famName);
-                    bool isExcluded = excluded.Contains(fullName);
-                    bool isSubSelected = subs.Contains(fullName);
-
-                    if (parentIsSelected)
-                    {
-                        if (!isExcluded)
-                            finalSel.Add(eId);
-                    }
-                    else
-                    {
-                        if (isSubSelected)
-                            finalSel.Add(eId);
-                    }
-                }
-            }
-
-            // 11) Supprimer les doublons & appliquer la sélection
-            finalSel = finalSel.Distinct(new ElementIdEqualityComparer()).ToList();
             uidoc.Selection.SetElementIds(finalSel);
-
-            // 12) Feedback utilisateur
-            int totalElements = finalSel.Count;
             string msg = UiLanguage.Get("HighlightWallsCommand.Scope") +
                          (entireModel ? UiLanguage.Get("HighlightWallsCommand.EntireModel") : UiLanguage.Get("HighlightWallsCommand.ActiveView")) + "\n" +
-                         UiLanguage.Get("HighlightWallsCommand.TotalNumberOfSelectedElements") + totalElements + "\n\n";
-
-            var famCount = new Dictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
-            foreach (var id in finalSel)
-            {
-                var e = doc.GetElement(id);
-                if (e == null) continue;
-
-                var et = doc.GetElement(e.GetTypeId()) as ElementType;
-                if (et == null) continue;
-
-                string fName = et.FamilyName ?? "(Famille inconnue)";
-                if (!famCount.ContainsKey(fName)) famCount[fName] = 0;
-                famCount[fName]++;
-            }
-
+                         UiLanguage.Get("HighlightWallsCommand.TotalNumberOfSelectedElements") + finalSel.Count + "\n\n";
             msg += UiLanguage.Get("HighlightWallsCommand.NumberOfElementsByFamily");
-            foreach (var kv in famCount.OrderBy(k => k.Key, StringComparer.CurrentCultureIgnoreCase))
+            foreach (var kv in famCount.OrderBy(k => k.Key, comparer))
                 msg += $"- {kv.Value} × {kv.Key}\n";
 
             TaskDialog.Show(UiLanguage.Get("HighlightWallsCommand.MyPluginSelection"), msg);
-
             return Result.Succeeded;
         }
 
-        // Comparateurs utilitaires pour ElementId
-        private class ElementIdComparer : IEqualityComparer<ElementId>
+        // La portée détermine ce qui est proposé. La famille détermine les cases
+        // précochées. Les identifiants de lot ou d'occurrence ne sont pas des types.
+        private static (string Scope, string Family, string Type)? ImportedFamily(Document doc, Element element)
         {
-            public bool Equals(ElementId x, ElementId y) => x?.GetIdValue() == y?.GetIdValue();
-            public int GetHashCode(ElementId obj) => obj?.GetIdValue().GetHashCode() ?? 0;
+#if REVIT2025_OR_GREATER || REVIT2024
+            // Revit peut renvoyer le groupe entier au premier clic sur un arbre.
+            if (element is Group group && GameSiteImport.TreeGroupPublication(group) is Guid grove)
+                return SiteFamily(grove, "tree", "");
+#endif
+            if (!(element is DirectShape shape)) return null;
+            string app = shape.ApplicationId ?? "";
+            string data = shape.ApplicationDataId ?? "";
+            if (app == "BIMaestro.WebSite" || app == "BIMaestro.WebReservations")
+            {
+                int separator = data.IndexOf('|');
+                if (separator > 0 && Guid.TryParse(data.Substring(0, separator), out var publication))
+                {
+                    string id = data.Substring(separator + 1);
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        if (app == "BIMaestro.WebReservations")
+                            return SiteFamily(publication, "reservations", "");
+
+                        string layer = id.StartsWith("tree|", StringComparison.Ordinal) ? "tree" :
+                            id.StartsWith("ground|", StringComparison.Ordinal) ? "ground" :
+                            id.StartsWith("civil|", StringComparison.Ordinal) ? "civil" : "building";
+                        return SiteFamily(publication, layer, WithoutPrefix(shape.Name, "BIMaestro · "));
+                    }
+                }
+            }
+
+            // Une seule scène de chaque sorte par projet. Le nom du calque est
+            // commun à tous les lots, y compris les traits et les maillages découpés.
+            if (app == "BIMaestro.Atelier" && data.StartsWith("atelier|", StringComparison.Ordinal))
+                return (app, ShapeLabel(shape, "BIMaestro · Atelier"), "");
+            if (app == "BIMaestro.Giration" && data.StartsWith("giration|", StringComparison.Ordinal))
+                return (app, ShapeLabel(shape, "BIMaestro · Giration"), "");
+
+            // Conserver les familles typées. Pour les autres formes, séparer
+            // les applications et les catégories, même si les noms se ressemblent.
+            if (NativeFamily(doc, shape).HasValue || shape.Category == null) return null;
+            string category = shape.Category.Name;
+            string origin = string.IsNullOrWhiteSpace(app) ? "DirectShape" : app;
+            return ($"shape|{shape.Category.Id}|{app}", ShapeLabel(shape, $"{category} · {origin}"), "");
         }
-        private class ElementIdEqualityComparer : IEqualityComparer<ElementId>
+
+        private static (string Scope, string Family, string Type) SiteFamily(Guid publication, string layer, string type)
         {
-            public bool Equals(ElementId x, ElementId y) => x?.GetIdValue() == y?.GetIdValue();
-            public int GetHashCode(ElementId obj) => obj?.GetIdValue().GetHashCode() ?? 0;
+            string label = layer switch
+            {
+                "tree" => UiLanguage.T("Arbres", "Trees"),
+                "ground" => UiLanguage.T("Sols", "Ground"),
+                "civil" => UiLanguage.T("Ouvrages", "Structures"),
+                "reservations" => UiLanguage.T("Réservations", "Openings"),
+                _ => UiLanguage.T("Bâtiments", "Buildings")
+            };
+            string origin = layer == "reservations" ? "BIMaestro" : "Site BIMaestro";
+            return ($"{layer}|{publication:D}", $"{origin} · {label} · {publication.ToString("N").Substring(0, 8)}", type);
         }
+
+        private static string ShapeLabel(DirectShape shape, string prefix)
+        {
+            string name = WithoutPrefix(shape.Name, prefix + " · ");
+            if (name.Length == 0) name = UiLanguage.T("Sans nom", "Unnamed");
+            // Le deux-points est le séparateur famille/type de la fenêtre.
+            return $"{prefix} · {name}".Replace(':', '∶');
+        }
+
+        private static string WithoutPrefix(string name, string prefix)
+        {
+            name = name?.Trim() ?? "";
+            return name.StartsWith(prefix, StringComparison.Ordinal) ? name.Substring(prefix.Length).Trim() : name;
+        }
+
+        private static (string Family, string Type)? NativeFamily(Document doc, Element element)
+        {
+            if (!(doc.GetElement(element.GetTypeId()) is ElementType type)) return null;
+            string family = type.FamilyName?.Trim();
+            if (string.IsNullOrEmpty(family)) return null;
+            return (family, type.Name?.Trim() ?? "");
+        }
+
+        private static string FullName(string family, string type) =>
+            string.IsNullOrEmpty(type) ? family : $"{family} : {type}";
     }
 }

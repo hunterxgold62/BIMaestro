@@ -91,10 +91,17 @@ public partial class AppUI : IExternalApplication
                             ("WebStorageCommand", UiLanguage.T("Mes maquettes WEB", "My web models"),
                                 "BIMaestro.VideoGames.WebStorageCommand", "WebStorage.png",
                                 UiLanguage.T("Gérer le stockage partagé entre Revit et Navisworks.", "Manage shared Revit and Navisworks storage.")),
+#if REVIT2025_OR_GREATER
+                            ("ImportMepWebCommand", UiLanguage.T("Importer depuis BIMaestro", "Import from BIMaestro"),
+                                "BIMaestro.VideoGames.ImportMepWebCommand", "ImportWeb.png",
+                                UiLanguage.T("Choisissez le fichier JSON exporté. BIMaestro reconnaît le terrain, le calage, les réservations, la présentation ou la giration.",
+                                    "Choose an exported JSON file. BIMaestro recognizes terrain, positioning, openings, presentations and vehicle paths.")),
+#else
                             ("ImportMepWebCommand", UiLanguage.T("Importer du WEB", "Import from the web"),
                                 "BIMaestro.VideoGames.ImportMepWebCommand", "ImportWeb.png",
                                 UiLanguage.T("Importer un fichier BIMaestro de site ou de réservations.",
                                     "Import a BIMaestro site or openings file.")),
+#endif
 #if REVIT2025_OR_GREATER || REVIT2024
                             ("ManageSiteCommand", UiLanguage.T("Gérer le quartier", "Manage surroundings"),
                                 "BIMaestro.VideoGames.ManageSiteCommand", "ImportWeb.png",

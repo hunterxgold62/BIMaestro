@@ -5,6 +5,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.Attributes;
+using BIMaestro.Localization;
 using W = System.Windows;
 using C = System.Windows.Controls;
 using M = System.Windows.Media;
@@ -38,6 +39,18 @@ namespace BIMaestro.VideoGames
             }
             public override string ToString() => Title;
         }
+
+        // Une sélection en lecture seule ne doit pas créer de schéma dans le projet.
+        internal static Guid? TreeGroupPublication(Group group)
+        {
+            var schema = Autodesk.Revit.DB.ExtensibleStorage.Schema.Lookup(Tag);
+            if (schema == null) return null;
+            string key = Read(group, schema, "Key");
+            if (!key.StartsWith(GroveTag, StringComparison.Ordinal) ||
+                !Guid.TryParse(key.Substring(GroveTag.Length), out var publication)) return null;
+            return publication;
+        }
+
         // Scope actions to publication IDs and native BIMaestro ownership, never to a category.
         internal static List<District> Districts(Document doc)
         {
@@ -66,7 +79,20 @@ namespace BIMaestro.VideoGames
                    doc.GetElement(shape.GroupId) is Group grove && Read(grove,schema,"Key")==GroveTag+parts[0]){
                     Add(parts[0],"Arbres",shape);continue;
                 }
-                Add(parts[0],parts[1]=="ground" && parts.Length>2 ? (parts[2]=="Chaussée IGN"?"Voirie":parts[2]=="Parking IGN"?"Parkings":parts[2]=="Eau et littoral"?"Eau":"Aménagements") : parts[1]!="tree"?"Bâtiments":shape.Name.Contains("isolé")?"Arbres isolés":"Boisements",shape);
+                string layer = parts[1] switch
+                {
+                    "tree" => shape.Name.Contains("isolé") ? "Arbres isolés" : "Boisements",
+                    "civil" => "Ouvrages",
+                    "ground" when parts.Length > 2 => parts[2] switch
+                    {
+                        "Chaussée IGN" => "Voirie",
+                        "Parking IGN" => "Parkings",
+                        "Eau et littoral" => "Eau",
+                        _ => "Aménagements"
+                    },
+                    _ => "Bâtiments"
+                };
+                Add(parts[0], layer, shape);
             }
             return map.Values.ToList();
         }
@@ -121,7 +147,17 @@ namespace BIMaestro.VideoGames
             var ui=app.ActiveUIDocument;
             var doc=ui.Document;
             var list=Districts(doc);
-            if(list.Count==0){TaskDialog.Show("BIMaestro · Quartier","Aucun contexte BIMaestro dans ce projet. Utilise « Importer du WEB » pour en ajouter un.");return Result.Cancelled;}
+            if (list.Count == 0)
+            {
+#if REVIT2025_OR_GREATER
+                TaskDialog.Show("BIMaestro · Quartier", UiLanguage.T(
+                    "Aucun quartier dans ce projet. Ouvre « Importer depuis BIMaestro » et choisis le JSON du terrain.",
+                    "No surroundings in this project. Open “Import from BIMaestro” and select the terrain JSON."));
+#else
+                TaskDialog.Show("BIMaestro · Quartier","Aucun contexte BIMaestro dans ce projet. Utilise « Importer du WEB » pour en ajouter un.");
+#endif
+                return Result.Cancelled;
+            }
             var win=new DistrictWindow(list,doc.ActiveView.Name,doc.ActiveView.IsTemporaryHideIsolateActive());
             new W.Interop.WindowInteropHelper(win){Owner=app.MainWindowHandle};
             if(win.ShowDialog()!=true)return Result.Cancelled;
@@ -172,7 +208,7 @@ namespace BIMaestro.VideoGames
             void Fill(){
                 boxes.Clear();rows.Children.Clear();
                 var district=(GameSiteImport.District)selector.SelectedItem;
-                foreach(var name in new[]{"Terrain","Aménagements","Voirie","Parkings","Eau","Bâtiments","Arbres","Boisements","Arbres isolés"}){
+                foreach(var name in new[]{"Terrain","Aménagements","Voirie","Parkings","Eau","Ouvrages","Bâtiments","Arbres","Boisements","Arbres isolés"}){
                     if(!district.Layers.TryGetValue(name,out var group))continue;
                     var row=new C.DockPanel{Height=30};
                     var badge=Text((name=="Arbres"?"1 groupe · ":"")+group.Count.ToString("N0"),12,"#19745D",true);

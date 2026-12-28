@@ -24,12 +24,18 @@ namespace BIMaestro.VideoGames
         public Result PickAndImport(UIApplication app)
         {
             if (!ChooseFile()) return Result.Cancelled;
-            Execute(app);
-            return Result.Succeeded;
+            return Import(app);
         }
         private bool ChooseFile()
         {
-#if REVIT2025_OR_GREATER || REVIT2024
+#if REVIT2025_OR_GREATER
+            var dialog = new OpenFileDialog
+            {
+                Title = UiLanguage.T("Importer depuis BIMaestro", "Import from BIMaestro"),
+                Filter = UiLanguage.T("Tous les exports Revit BIMaestro (*.json)|*.json", "All BIMaestro Revit exports (*.json)|*.json"),
+                Multiselect = false
+            };
+#elif REVIT2024
             var dialog = new OpenFileDialog { Title = "Importer le site, le calage ou les réservations", Filter = "BIMaestro (sites, calages et réservations)|*.bimaestro-site*.json;*.bimaestro-geo*.json;*.bimaestro-reservations*.json|Fichier JSON (*.json)|*.json" };
 #else
             var dialog = new OpenFileDialog { Title = "Importer les volumes de réservation web", Filter = "Réservations BIMaestro (copies incluses)|*.bimaestro-reservations*.json" };
@@ -38,29 +44,38 @@ namespace BIMaestro.VideoGames
             _path = dialog.FileName;
             return true;
         }
-        public string GetName() => "Importer le site ou les réservations web BIMaestro";
+        public string GetName() => UiLanguage.T("Importer depuis BIMaestro", "Import from BIMaestro");
         public void Dispose() { if (!_event.IsPending) _event.Dispose(); }
-        public void Execute(UIApplication application)
+        public void Execute(UIApplication application) => Import(application);
+        private Result Import(UIApplication application)
         {
             try
             {
-                if (_path == null) return;
+                if (_path == null) return Result.Cancelled;
+                var path = _path;
+                _path = null;
                 var document = application.ActiveUIDocument?.Document;
                 if (document == null || document.IsFamilyDocument || document.IsReadOnly) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.OpenTheOriginalRevitProjectInAnEditable"));
-                if (new FileInfo(_path).Length > 10 * 1024 * 1024) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.FileTooLarge"));
-                var data = JObject.Parse(File.ReadAllText(_path)); _path = null;
+#if REVIT2025_OR_GREATER
+                var data = WebImportFile.Read(path);
+                if ((string?)data["kind"] is "bimaestro-atelier" or "bimaestro-giration")
+                    return global::BIMaestro.Atelier.AtelierCommand.ConfirmAndImport(application.ActiveUIDocument, data);
+#else
+                if (new FileInfo(path).Length > 10 * 1024 * 1024) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.FileTooLarge"));
+                var data = JObject.Parse(File.ReadAllText(path));
+#endif
 #if REVIT2025_OR_GREATER || REVIT2024
                 if ((string?)data["kind"] == "bimaestro-registration")
                 {
                     try { GameSiteImport.ImportLegacyRegistration(document, data); }
-                    catch (Exception error) { TaskDialog.Show("BIMaestro · Calage IGN", error.Message); }
-                    return;
+                    catch (Exception error) { TaskDialog.Show("BIMaestro · Calage IGN", error.Message); return Result.Cancelled; }
+                    return Result.Succeeded;
                 }
                 if ((string?)data["kind"] == "bimaestro-site")
                 {
                     try { GameSiteImport.Run(document, data); }
-                    catch (Exception error) { TaskDialog.Show("BIMaestro · Import du site", error.Message); }
-                    return;
+                    catch (Exception error) { TaskDialog.Show("BIMaestro · Import du site", error.Message); return Result.Cancelled; }
+                    return Result.Succeeded;
                 }
 #endif
                 if ((int?)data["schemaVersion"] != 1 || (string?)data["kind"] != "bimaestro-reservations" || (string?)data["units"] != "revit-internal-feet")
@@ -122,8 +137,13 @@ namespace BIMaestro.VideoGames
                     if (transaction.Commit() != TransactionStatus.Committed) throw new InvalidOperationException(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.RevitDidNotCommitTheImport"));
                 }
                 TaskDialog.Show(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.WebOpenings"), global::BIMaestro.Localization.UiLanguage.Format("GameReservationImport.0VolumeSCreated1UpdatedTheVolumes", (object)(created), (object)(updated)));
+                return Result.Succeeded;
             }
-            catch (Exception exception) { TaskDialog.Show(global::BIMaestro.Localization.UiLanguage.Get("GameReservationImport.ImportOpenings"), exception.Message); }
+            catch (Exception exception)
+            {
+                TaskDialog.Show(UiLanguage.T("Importer depuis BIMaestro", "Import from BIMaestro"), exception.Message);
+                return Result.Cancelled;
+            }
         }
         private static XYZ Vector(JToken? token)
         {

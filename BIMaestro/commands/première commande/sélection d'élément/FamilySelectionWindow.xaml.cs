@@ -37,9 +37,11 @@ namespace Visualisation
 
         private readonly List<string> _viewFamilies;
         private readonly List<string> _entireModelFamilies;
+        private readonly ISet<string> _uncheckedFamilies;
         private List<FamilyItem> AllFamilyItems { get; set; }
 
-        public FamilySelectionWindow(IEnumerable<string> viewFamilies, IEnumerable<string> entireModelFamilies)
+        public FamilySelectionWindow(IEnumerable<string> viewFamilies, IEnumerable<string> entireModelFamilies,
+            ISet<string> uncheckedFamilies = null)
         {
             InitializeComponent();
 
@@ -47,6 +49,7 @@ namespace Visualisation
             SelectedSubFamilies = new List<string>();
             ExcludedSubFamilies = new List<string>();
 
+            _uncheckedFamilies = uncheckedFamilies;
             _viewFamilies = NormalizeFamilies(viewFamilies);
             _entireModelFamilies = NormalizeFamilies(entireModelFamilies);
 
@@ -172,6 +175,9 @@ namespace Visualisation
         private void BuildTree(IEnumerable<string> families)
         {
             AllFamilyItems = CreateFamilyItems(families);
+            if (_uncheckedFamilies != null)
+                foreach (var family in AllFamilyItems)
+                    if (_uncheckedFamilies.Contains(family.Name)) family.IsSelected = false;
 
             FamiliesTreeView.ItemsSource = null;
             FamiliesTreeView.ItemsSource = AllFamilyItems;

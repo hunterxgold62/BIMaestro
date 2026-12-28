@@ -33,7 +33,11 @@ public partial class AppUI
             case "StepToRevit": return "Transformez un fichier CAO fabricant (STEP ou SAT) en famille Revit à trois niveaux de détail, puis cliquez ses raccordements dans l’aperçu 3D.";
             case "PublishMepWebCommand": return "Préparez la vue 3D active pour le site BIMaestro, puis partagez-la avec un lien de consultation ou d’édition.";
             case "WebStorageCommand": return "Consultez l’espace occupé par vos maquettes WEB Revit et Navisworks, leur date d’expiration, et nettoyez leurs annotations.";
+#if REVIT2025_OR_GREATER
+            case "ImportMepWebCommand": return "Dans le projet source ou sa copie, ouvrez le JSON exporté par BIMaestro. Le terrain reste modifiable. L’Atelier et la giration s’ouvrent dans leurs vues 3D dédiées.";
+#else
             case "ImportMepWebCommand": return "Importez dans le projet Revit d’origine un fichier BIMaestro de site ou de réservations venu du site web.";
+#endif
             case "CodexChat": return "Créez ou modifiez des familles Revit avec Codex ou Claude Code, selon les autorisations du panneau. Bêta.";
             case "CommunityFamilies": return "Parcourez les familles partagées par catégorie et publiez vos propres familles depuis la bibliothèque commune.";
             case "GPTBotWindowButton": return "Discutez avec un assistant IA connecté au contexte Revit et aux éléments sélectionnés, selon le profil choisi.";
