@@ -168,22 +168,23 @@ try {
     assert.ok(distance(before.position, (await state()).position) < 1e-6, 'Cut adjustment must not zoom the camera');
     const slider = panel.getByRole('slider'), output = panel.locator('output');
     await tap(9); await controllerFocus(slider);
-    const sliderOffset = await output.innerText();
-    await tap(15);
-    // Wait for React to reflect the D-pad step in the displayed offset.
-    try {
-      await page.waitForFunction(previous => {
-        const value = document.querySelector('.section-controls output')?.innerText;
-        return value && value !== previous;
-      }, sliderOffset, { timeout: 3000 });
-    } catch (error) {
-      console.error('Cut slider after D-pad right', await slider.evaluate(el => ({
-        html: el.outerHTML, value: el.value, focused: el === document.activeElement,
-        active: document.activeElement?.outerHTML.slice(0, 170), device: document.querySelector('main')?.dataset.inputDevice,
-      })));
-      throw error;
-    }
-    assert.ok(parseFloat(await output.innerText()) > parseFloat(sliderOffset), 'D-pad right must increase the cut offset');
+    // The trigger moves continuously. The HTML range snaps to steps measured
+    // from -extent, which can differ from the displayed two-decimal offset.
+    const stepRight = async () => {
+      const previous = Number(await slider.inputValue());
+      const target = previous + .01;
+      await quickTap(15);
+      await page.waitForFunction(expected => {
+        const input = document.querySelector('.section-controls input[type=range]');
+        return input && Math.abs(Number(input.getAttribute('aria-valuenow')) - expected) < 1e-7;
+      }, target, { timeout: 3000 });
+      assert.ok(Math.abs(Number(await slider.inputValue()) - target) < 1e-7, 'D-pad right must move the cut by one slider step');
+      assert.equal(await output.innerText(), target.toFixed(2) + ' m');
+    };
+    await stepRight();
+    const alignedOffset = parseFloat(await output.innerText());
+    await stepRight();
+    assert.equal(await output.innerText(), (alignedOffset + .01).toFixed(2) + ' m', 'D-pad right must visibly increase the offset by 1 cm');
     await tap(1);
     await panel.getByRole('button', { name: 'Supprimer la coupe', exact: true }).click(); await input();
     assert.equal(await panel.locator('output').count(), 0, 'Removing the only cut must clear the offset');
