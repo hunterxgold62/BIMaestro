@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 
@@ -51,6 +52,20 @@ namespace Famille
             public DateTime? FirstSeenUtc { get; set; }
             /// <summary>Dernier changement réel du contenu vu sur ce poste.</summary>
             public DateTime? ChangedUtc { get; set; }
+        }
+
+        // Ne pas relire les RFA pour le diagnostic. Une empreinte issue d'une
+        // autre version du fichier ou d'une autre racine ne suffit pas.
+        internal static string KnownHash(string root, string path, long? size, DateTime? lastWrite)
+        {
+            if (root == null || path == null || !size.HasValue || !lastWrite.HasValue) return null;
+            lock (Sync)
+            {
+                if (Roots.TryGetValue(root, out var index) && index.Files.TryGetValue(path, out var entry) &&
+                    entry.Size == size.Value && entry.WriteTicksUtc == lastWrite.Value.Ticks)
+                    return entry.Hash;
+            }
+            return null;
         }
 
         public static bool IsNew(string path)
@@ -103,22 +118,36 @@ namespace Famille
         /// si un badge NEW ou MAJ a pu changer. Un seul relevé par bibliothèque à la fois.
         /// </summary>
         public static Task<bool> ScanAsync(string rootPath, IReadOnlyList<string> paths)
+            => ScanAsync(rootPath, paths, true, CancellationToken.None);
+
+        internal static Task<bool> ScanAsync(string rootPath, IReadOnlyList<string> paths,
+            bool allFoldersRead, CancellationToken token)
         {
             if (string.IsNullOrWhiteSpace(rootPath) || paths == null)
                 return Task.FromResult(false);
 
             lock (Sync)
             {
-                if (RunningScans.TryGetValue(rootPath, out var running) && !running.IsCompleted)
-                    return running;
-
-                var task = Task.Run(() => Scan(rootPath, paths));
+                RunningScans.TryGetValue(rootPath, out var previous);
+                var task = Task.Run(async () =>
+                {
+                    // F5 peut avoir remplacé l'index pendant la lecture. Attendre la
+                    // fin du relevé précédent, puis utiliser les nouveaux chemins.
+                    if (previous != null && !previous.IsCompleted)
+                    {
+                        try { await previous.ConfigureAwait(false); }
+                        catch (OperationCanceledException) { }
+                    }
+                    token.ThrowIfCancellationRequested();
+                    return Scan(rootPath, paths, allFoldersRead, token);
+                });
                 RunningScans[rootPath] = task;
                 return task;
             }
         }
 
-        private static bool Scan(string rootPath, IReadOnlyList<string> paths)
+        private static bool Scan(string rootPath, IReadOnlyList<string> paths,
+            bool allFoldersRead, CancellationToken token)
         {
             RootIndex index;
             bool baseline;
@@ -135,7 +164,7 @@ namespace Famille
             // Empreintes des fichiers disparus : une famille déplacée ou renommée
             // garde son historique au lieu de redevenir NEW.
             var vanishedByHash = previous
-                .Where(kv => !present.Contains(kv.Key) && !string.IsNullOrEmpty(kv.Value.Hash))
+                .Where(kv => allFoldersRead && !present.Contains(kv.Key) && !string.IsNullOrEmpty(kv.Value.Hash))
                 .GroupBy(kv => kv.Value.Hash, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.Ordinal);
 
@@ -145,6 +174,7 @@ namespace Famille
 
             foreach (var path in paths)
             {
+                token.ThrowIfCancellationRequested();
                 if (!TryStamp(path, out var size, out var ticks))
                     continue;
 
@@ -205,19 +235,23 @@ namespace Famille
                 }
             }
 
+            token.ThrowIfCancellationRequested();
+            bool removed = false;
             lock (Sync)
             {
-                foreach (var gone in index.Files.Keys.Where(p => !present.Contains(p)).ToList())
+                // Une branche inaccessible sur le partage n'est pas une suppression.
+                foreach (var gone in index.Files.Keys.Where(p => allFoldersRead && !present.Contains(p)).ToList())
                 {
                     var entry = index.Files[gone];
                     badgesChanged |= IsWithin(entry.FirstSeenUtc, NewAge) || IsWithin(entry.ChangedUtc, UpdatedAge);
                     index.Files.Remove(gone);
+                    removed = true;
                 }
 
-                index.BaselineComplete = true;
+                if (allFoldersRead || paths.Count != 0) index.BaselineComplete = true;
             }
 
-            Save(index);
+            if (baseline || removed || sinceSave != 0) Save(index);
             return badgesChanged;
         }
 
@@ -324,6 +358,10 @@ namespace Famille
 
                 loaded.Files = new Dictionary<string, Entry>(
                     loaded.Files ?? new Dictionary<string, Entry>(), StringComparer.OrdinalIgnoreCase);
+                // Les anciens index pouvaient contenir des sauvegardes. Une copie
+                // identique ne doit pas transmettre ses dates à une vraie famille.
+                foreach (var path in loaded.Files.Keys.Where(p => !FamilyLibraryFiles.IsCandidate(p)).ToList())
+                    loaded.Files.Remove(path);
                 return loaded;
             }
             catch

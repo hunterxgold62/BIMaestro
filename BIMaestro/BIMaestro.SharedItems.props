@@ -24,6 +24,10 @@
       <Link>Demo\Maquette\Familles\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- The offscreen Revit session needs an active document even in a DLL-only install. -->
+    <EmbeddedResource Include="..\Demo\NavigateurFamilles\Familles\Mobilier\Chaises et Fauteuils\Chaise breuer.rfa">
+      <LogicalName>BIMaestro.Previews.Context.rfa</LogicalName>
+    </EmbeddedResource>
     <Content Include="..\Demo\NavigateurFamilles\Familles\**\*.rfa">
       <Link>Demo\NavigateurFamilles\Familles\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -584,6 +588,23 @@
       <DependentUpon>SelectViewsWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="commands\Dossier famille\Collections.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewImageProcessor.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewResampler.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewFraming.cs" />
+    <Compile Include="commands\Dossier famille\image native de revit\BrowserThumbnails.cs" />
+    <Compile Include="commands\Dossier famille\FamilyLibraryFiles.cs" />
+    <Compile Include="commands\Dossier famille\FamilyTypePreferences.cs" />
+    <Compile Include="commands\Dossier famille\FamilyConflictCheck.cs" />
+    <Compile Include="commands\Dossier famille\FamilyLibraryDiagnostics.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewRefresh.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\AutoPreviewSession.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewWorkerClient.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewWorkerApplication.cs" />
+    <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.AutoPreviews.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\AutoPreviewQueue.cs" />
+    <Compile Include="commands\Dossier famille\FamilyTypeCatalog.cs" />
+    <Compile Include="commands\Dossier famille\BrowserFamilyLoader.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewBackground.cs" />
     <Compile Include="commands\Dossier famille\FamilyBrowserCommand.cs" />
     <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.xaml.cs">
       <DependentUpon>FamilyBrowserPlugin.xaml</DependentUpon>
@@ -596,6 +617,12 @@
     <Compile Include="commands\Dossier famille\FamilySearchMetadata.cs" />
     <Compile Include="commands\Dossier famille\FamilySearchReviewWindow.xaml.cs">
       <DependentUpon>FamilySearchReviewWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="commands\Dossier famille\FamilyTypePicker.xaml.cs">
+      <DependentUpon>FamilyTypePicker.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="commands\Dossier famille\FamilyDiagnosticsWindow.xaml.cs">
+      <DependentUpon>FamilyDiagnosticsWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="commands\Dossier famille\FamilyMetadataProvider.cs" />
     <Compile Include="commands\Dossier famille\FamilyLoadOption.cs" />
@@ -902,6 +929,14 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="commands\Dossier famille\FamilySearchReviewWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="commands\Dossier famille\FamilyTypePicker.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="commands\Dossier famille\FamilyDiagnosticsWindow.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

@@ -26,6 +26,8 @@ namespace Famille
             public string NormalizedDescription { get; set; }
             public string NormalizedKeywords { get; set; }
             public string SearchText { get; set; }
+            public string NormalizedTypes { get; set; } = string.Empty;
+            public int CatalogTypeCount { get; set; }
             public string[] SearchTokens { get; set; } = Array.Empty<string>();
             public string RevitSavedVersion { get; set; }
             public long? FileSizeBytes { get; set; }
@@ -33,6 +35,9 @@ namespace Famille
             public DateTime? LastModifiedUtc { get; set; }
             public bool HasDocumentation { get; set; }
             public bool HasCatalogImage { get; set; }
+            internal bool ImageChecked { get; set; }
+            internal bool PreviewPublished { get; set; }
+            internal string FileCategory { get; set; }
         }
 
         private readonly string _familiesRoot;
@@ -40,9 +45,15 @@ namespace Famille
 
         private readonly object _lock = new();
         private List<Entry> _items = new();
-        private CancellationTokenSource _cts = new();
+        private readonly Dictionary<string, Entry> _byPath = new(StringComparer.OrdinalIgnoreCase);
+        private readonly CancellationTokenSource _cts = new();
+        private volatile FamilyFolderIndex _folders;
 
-        public bool IsReady { get; private set; }
+        internal string FamiliesRoot => _familiesRoot;
+        internal FamilyFolderIndex Folders => _folders;
+        internal CancellationToken Cancellation => _cts.Token;
+        internal bool AllFoldersRead { get; private set; }
+        public bool IsReady => _folders != null;
         public string StatusText { get; private set; } = "Index non démarré.";
         public event Action IndexUpdated;
 
@@ -61,29 +72,34 @@ namespace Famille
         {
             try
             {
-                IsReady = false;
+                _folders = null;
                 UpdateStatus(UiLanguage.Get("FamilyIndexService.SearchingForFamilies"));
 
                 var list = new List<Entry>(capacity: 8192);
-                int n = 0;
-
-
-                foreach (var f in Directory.EnumerateFiles(_familiesRoot, "*.rfa", SearchOption.AllDirectories))
+                var folders = new FamilyFolderIndex(_familiesRoot);
+                var published = System.Diagnostics.Stopwatch.StartNew();
+                AllFoldersRead = true;
+                foreach (var file in FamilyLibraryFiles.Scan(_familiesRoot, SearchOption.AllDirectories,
+                    ct, _ => AllFoldersRead = false, includeSidecars: true))
                 {
                     if (ct.IsCancellationRequested) return;
+                    folders.Add(file.Path);
+                    var item = CreateFastEntry(file.Path, file.HasCatalog, file.HasSearch);
+                    lock (_lock) _byPath[file.Path] = item;
+                    list.Add(item);
 
-                    list.Add(CreateFastEntry(f));
-
-                    n++;
-                    if (n == 1 || n % 25 == 0)
+                    // Éviter de recopier la liste entière tous les 25 fichiers.
+                    if (list.Count == 1 || published.ElapsedMilliseconds >= 350)
                     {
                         lock (_lock) _items = list.ToList();
-                        UpdateStatus(UiLanguage.Format("FamilyIndexService.FamiliesFound0", (object)n));
+                        UpdateStatus(UiLanguage.Format("FamilyIndexService.FamiliesFound0", (object)list.Count));
+                        published.Restart();
                     }
                 }
 
+                if (ct.IsCancellationRequested) return;
                 lock (_lock) _items = list;
-                IsReady = true;
+                _folders = folders;
                 UpdateStatus(UiLanguage.Format("FamilyIndexService.SearchReady0Families", (object)_items.Count));
 
                 EnrichIndexMetadata(list, ct);
@@ -94,7 +110,7 @@ namespace Famille
             }
         }
 
-        private Entry CreateFastEntry(string familyPath)
+        private Entry CreateFastEntry(string familyPath, bool hasCatalog, bool hasSearch)
         {
             string name = Path.GetFileNameWithoutExtension(familyPath);
             string low = name.ToLowerInvariant();
@@ -110,13 +126,33 @@ namespace Famille
                 NormalizedName = StripDiacritics(name).ToLowerInvariant(),
                 NormalizedFolder = StripDiacritics(GetRelativeFolder(familyPath)).ToLowerInvariant()
             };
+            if (hasCatalog)
+            {
+                // Les références du catalogue doivent être trouvables avant la lecture
+                // des métadonnées (souvent beaucoup plus lente sur un partage).
+                try
+                {
+                    var names = FamilyTypeCatalog.ReadNames(familyPath);
+                    entry.CatalogTypeCount = names.Count;
+                    if (names.Count > 0) entry.NormalizedTypes = NormalizeForSearch(string.Join("\n", names));
+                }
+                catch (Exception ex) when (ex is IOException || ex is InvalidDataException ||
+                                           ex is UnauthorizedAccessException || ex is ArgumentException ||
+                                           ex is NotSupportedException)
+                {
+                    // Une erreur de catalogue ne doit jamais interrompre l’indexation des RFA.
+                    entry.CatalogTypeCount = -1;
+                }
+            }
             entry.NormalizedCategory = NormalizeForSearch(entry.Category);
-            ApplySearchMetadata(entry, FamilySearchMetadataService.Load(familyPath));
+            ApplySearchMetadata(entry, hasSearch ? FamilySearchMetadataService.Load(familyPath) : null);
             return entry;
         }
 
         private void EnrichIndexMetadata(List<Entry> list, CancellationToken ct)
         {
+            int revision = _imageRevision;
+            var images = new ImageResolver.IndexSnapshot(ct);
             foreach (var entry in list)
             {
                 if (ct.IsCancellationRequested) return;
@@ -127,7 +163,7 @@ namespace Famille
                 {
                     var meta = FamilyMetadataProvider.RequestFastMetadataAsync(entry.Path).GetAwaiter().GetResult();
                     if (!string.IsNullOrWhiteSpace(meta?.Category))
-                        entry.Category = meta.Category.Trim();
+                        entry.Category = entry.FileCategory = meta.Category.Trim();
 
                     if (!string.IsNullOrWhiteSpace(meta?.RevitSavedVersion))
                         entry.RevitSavedVersion = meta.RevitSavedVersion.Trim();
@@ -144,8 +180,13 @@ namespace Famille
                     entry.LastModifiedUtc = info?.LastWriteTimeUtc;
 
                     entry.HasDocumentation = HasDocumentationFile(entry.Path);
-                    entry.HasCatalogImage = HasCatalogImage(entry.Path);
-                    ApplySearchMetadata(entry, FamilySearchMetadataService.Load(entry.Path));
+                    if (revision != _imageRevision)
+                    {
+                        revision = _imageRevision;
+                        images = new ImageResolver.IndexSnapshot(ct);
+                    }
+                    SetIndexedImage(entry, images.HasImage(_familiesRoot, _imagesRoot, entry.Path));
+                    RebuildSearchText(entry);
                 }
                 catch
                 {
@@ -154,6 +195,47 @@ namespace Famille
 
             lock (_lock) _items = list.ToList();
             UpdateStatus(UiLanguage.Format("FamilyIndexService.IndexComplete0Families", (object)list.Count));
+        }
+
+        private int _imageRevision;
+
+        // A renderer publishes one PNG at a time. Updating an entry does not
+        // invalidate the search results or reset the scroll position.
+        internal void MarkPreviewPublished(string familyPath)
+        {
+            if (string.IsNullOrEmpty(familyPath)) return;
+            lock (_lock)
+            {
+                if (!_byPath.TryGetValue(familyPath, out var entry)) return;
+                entry.HasCatalogImage = true;
+                entry.ImageChecked = true;
+                entry.PreviewPublished = true;
+            }
+        }
+
+        private void SetIndexedImage(Entry entry, bool hasImage)
+        {
+            lock (_lock)
+            {
+                entry.HasCatalogImage = entry.PreviewPublished || hasImage;
+                entry.ImageChecked = true;
+            }
+        }
+
+        internal void RefreshImages()
+        {
+            Interlocked.Increment(ref _imageRevision);
+            var token = _cts.Token;
+            _ = Task.Run(() =>
+            {
+                var images = new ImageResolver.IndexSnapshot(token);
+                foreach (var entry in GetAll())
+                {
+                    token.ThrowIfCancellationRequested();
+                    SetIndexedImage(entry, images.HasImage(_familiesRoot, _imagesRoot, entry.Path));
+                }
+                if (!token.IsCancellationRequested) IndexUpdated?.Invoke();
+            }, token);
         }
 
         public bool RefreshSearchMetadata(string familyPath, bool notify = true)
@@ -223,7 +305,7 @@ namespace Famille
             List<Entry> snapshot;
             lock (_lock) snapshot = _items;
 
-            var q = snapshot.Where(e => e.NormalizedName.Contains(term));
+            var q = snapshot.Where(e => e.NormalizedName.Contains(term) || e.NormalizedTypes.Contains(term));
             if (max > 0) q = q.Take(max);
             return q.ToList();
         }
@@ -278,47 +360,6 @@ namespace Famille
 
         private static bool HasDocumentationFile(string familyPath)
             => !string.IsNullOrWhiteSpace(familyPath) && File.Exists(familyPath + ".docs.json");
-
-        private bool HasCatalogImage(string familyPath)
-        {
-            try
-            {
-                string rel = GetRelativePath(_familiesRoot, familyPath);
-                string fileNameNoExt = Path.GetFileNameWithoutExtension(familyPath);
-
-                string InImgMirror(string ext) => Path.ChangeExtension(Path.Combine(_imagesRoot, rel), ext);
-                string InImgFlat(string ext) => Path.Combine(_imagesRoot, fileNameNoExt + ext);
-                string NextToFamily(string ext) => Path.ChangeExtension(familyPath, ext);
-
-                string[] candidates =
-                {
-                    InImgMirror(".png"), NextToFamily(".png"), InImgFlat(".png"),
-                    InImgMirror(".jpg"), NextToFamily(".jpg"), InImgFlat(".jpg"),
-                };
-
-                return candidates.Any(c => !string.IsNullOrEmpty(c) && File.Exists(c));
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static string GetRelativePath(string relativeTo, string path)
-        {
-            try
-            {
-                var fromUri = new Uri(relativeTo.EndsWith(Path.DirectorySeparatorChar.ToString())
-                    ? relativeTo : relativeTo + Path.DirectorySeparatorChar);
-                var toUri = new Uri(path);
-                return Uri.UnescapeDataString(fromUri.MakeRelativeUri(toUri).ToString())
-                    .Replace('/', Path.DirectorySeparatorChar);
-            }
-            catch
-            {
-                return Path.GetFileName(path);
-            }
-        }
 
         private static string StripDiacritics(string text)
         {

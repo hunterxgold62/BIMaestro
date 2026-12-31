@@ -42,13 +42,16 @@ public class BIMaestroApp : IExternalApplication
     private static readonly TimeSpan RibbonSafetyRefreshInterval =
         TimeSpan.FromSeconds(30);
 
-    private static readonly string LogDirectory =
+    private static string LogDirectory =>
         global::BIMaestro.Storage.UserDataStorage.Root;
 
     public Result OnStartup(UIControlledApplication application)
     {
         try
         {
+            // The private preview journal has its own add-in entry point. Do not initialize
+            // the interactive ribbon and user services a second time in that process.
+            if (Famille.PreviewWorkerFiles.WorkerDirectory != null) return Result.Succeeded;
             UIControlledApp = application;
 #if BIMAESTRO_PERFTEST
             global::BIMaestro.Diagnostics.PerfTestRunner.Initialize(application);
@@ -201,6 +204,7 @@ public class BIMaestroApp : IExternalApplication
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        if (Famille.PreviewWorkerFiles.WorkerDirectory != null) return Result.Succeeded;
         _selectionChangedSubscription?.Dispose();
         _selectionChangedSubscription = null;
         BIMaestro.ModelLoading.ModelOpeningService.Shutdown(application);

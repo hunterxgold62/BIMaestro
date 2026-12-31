@@ -60,7 +60,7 @@ namespace Famille
         {
             if (AiFamiliesList == null) return;
             var items = new List<AiFamilyItem>();
-            foreach (string path in QuickFamilyService.ListFamilies())
+            foreach (string path in QuickFamilyService.ListFamilies().Where(FamilyLibraryFiles.IsCandidate))
             {
                 var basic = CreateFamilyItemFromPath(path);
                 var (prompt, summary) = QuickFamilyService.ReadMetadata(path);

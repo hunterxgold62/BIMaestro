@@ -42,6 +42,7 @@ namespace Famille
                 PreviewRequest r;
                 while ((r = Dequeue()) != null)
                 {
+                    if (r.Tcs.Task.IsCompleted) continue;
                     BitmapSource result = null;
                     try
                     {
@@ -78,7 +79,7 @@ namespace Famille
             {
                 FamilyPath = familyPath,
                 Size = Math.Max(16, size),
-                Tcs = new TaskCompletionSource<BitmapSource>()
+                Tcs = new TaskCompletionSource<BitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously)
             };
             Enqueue(req);
             return req.Tcs.Task;
@@ -90,7 +91,7 @@ namespace Famille
             {
                 LoadedTypeId = typeId,
                 Size = Math.Max(16, size),
-                Tcs = new TaskCompletionSource<BitmapSource>()
+                Tcs = new TaskCompletionSource<BitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously)
             };
             Enqueue(req);
             return req.Tcs.Task;
@@ -100,16 +101,31 @@ namespace Famille
         {
             if (_eventRef == null) { r.Tcs.TrySetResult(null); return; }
             lock (_queue) { _queue.Enqueue(r); }
-            try { _eventRef.Raise(); } catch { r.Tcs.TrySetResult(null); }
+            try
+            {
+                var status = _eventRef.Raise();
+                if (status == ExternalEventRequest.Accepted || status == ExternalEventRequest.Pending) return;
+            }
+            catch { }
+            r.Tcs.TrySetResult(null);
         }
 
         // ---------- Implémentations ----------
+        // Ne fermer que les documents ouverts par le générateur, jamais un RFA en cours d'édition.
+        internal static bool AlreadyOpen(Application application, string path)
+        {
+            foreach (Document open in application.Documents)
+                if (open.IsFamilyDocument && string.Equals(open.PathName, path, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         private static BitmapSource ExtractFromFamilyFile(UIApplication uiapp, string path, int size)
         {
             if (uiapp == null || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
 
             // ⛔ N’ouvre pas si l’ouverture provoquerait une mise à niveau
-            if (WouldUpgrade(uiapp.Application, path))
+            if (AlreadyOpen(uiapp.Application, path) || WouldUpgrade(uiapp.Application, path))
                 return null;
 
             Document famDoc = null;

@@ -1,57 +1,107 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Threading;
 
 namespace Famille
 {
-    /// <summary>
-    /// Résout le chemin d’image "catalogue" (.png/.jpg) le plus probable.
-    /// </summary>
+    /// <summary>Règles communes au navigateur, à la recherche et au menu radial.</summary>
     public static class ImageResolver
     {
-        private static readonly Dictionary<string, string> _cache =
-            new(StringComparer.OrdinalIgnoreCase);
+        private static readonly string[] Extensions = { ".png", ".jpg", ".jpeg" };
 
         public static string Resolve(string familiesRoot, string imagesRoot, string familyPath)
+            => Candidates(familiesRoot, imagesRoot, familyPath).FirstOrDefault();
+
+        // Le prochain fichier n'est testé que si le précédent manque ou ne peut pas être décodé.
+        public static IEnumerable<string> Candidates(string familiesRoot, string imagesRoot, string familyPath)
+            => Paths(familiesRoot, imagesRoot, familyPath).Where(File.Exists);
+
+        private static IEnumerable<string> Paths(string familiesRoot, string imagesRoot, string familyPath)
         {
-            if (string.IsNullOrWhiteSpace(familyPath)) return null;
+            string family = FullPath(familyPath);
+            if (family == null) yield break;
 
-            try
+            string root = FullPath(familiesRoot);
+            string images = FullPath(imagesRoot) ?? root;
+            string mirror = null;
+            string flat = null;
+            if (root != null)
             {
-                familyPath = Path.GetFullPath(familyPath);
-                familiesRoot = string.IsNullOrWhiteSpace(familiesRoot) ? "" : Path.GetFullPath(familiesRoot);
-                imagesRoot = string.IsNullOrWhiteSpace(imagesRoot) ? "" : Path.GetFullPath(imagesRoot);
-            }
-            catch { }
-
-            if (_cache.TryGetValue(familyPath, out var hit)) return hit;
-
-            try
-            {
-                string rel = familiesRoot.Length > 0
-                    ? FamilyBrowserWindow.GetRelativePath(familiesRoot, familyPath)
-                    : Path.GetFileName(familyPath);
-
-                string InImg(string ext) =>
-                    imagesRoot.Length == 0 ? null : Path.ChangeExtension(Path.Combine(imagesRoot, rel), ext);
-
-                string[] candidates =
+                root = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                // Une collection peut référencer une autre bibliothèque. Dans ce cas, seule
+                // l'image voisine est fiable, jamais celle d'un homonyme de la racine active.
+                if (family.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 {
-                    InImg(".png"),
-                    Path.ChangeExtension(familyPath, ".png"),
-                    InImg(".jpg"),
-                    Path.ChangeExtension(familyPath, ".jpg"),
-                };
-
-                foreach (var c in candidates)
-                    if (!string.IsNullOrEmpty(c) && File.Exists(c))
-                        return _cache[familyPath] = Path.GetFullPath(c);
-
-                return _cache[familyPath] = null;
+                    mirror = Path.Combine(images, family.Substring(root.Length));
+                    flat = Path.Combine(images, Path.GetFileName(family));
+                }
             }
-            catch { return null; }
+            else if (images != null)
+            {
+                flat = Path.Combine(images, Path.GetFileName(family));
+            }
+
+            // La précision du chemin prime sur le format : le JPEG du bon sous-dossier
+            // est préférable au PNG générique d'une bibliothèque à plat.
+            foreach (string location in new[] { mirror, family, flat }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (location == null) continue;
+                foreach (string ext in Extensions)
+                    yield return Path.ChangeExtension(location, ext);
+            }
         }
 
-        public static void ClearCaches() => _cache.Clear();
+        private static string FullPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            try { return Path.GetFullPath(path); }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException ||
+                                       ex is IOException || ex is System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
+
+        // Durée de vie limitée à un passage d'indexation. Sur un partage réseau, une lecture
+        // par dossier évite jusqu'à neuf accès par famille. Les tuiles consultent le disque en direct.
+        internal sealed class IndexSnapshot
+        {
+            private readonly Dictionary<string, HashSet<string>> _names = new(StringComparer.OrdinalIgnoreCase);
+            private readonly CancellationToken _token;
+
+            internal IndexSnapshot(CancellationToken token) => _token = token;
+
+            internal bool HasImage(string familiesRoot, string imagesRoot, string familyPath)
+                => Paths(familiesRoot, imagesRoot, familyPath).Any(Exists);
+
+            private bool Exists(string path)
+            {
+                string folder = Path.GetDirectoryName(path);
+                if (!_names.TryGetValue(folder, out var names))
+                {
+                    names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        foreach (var file in Directory.EnumerateFiles(folder))
+                        {
+                            _token.ThrowIfCancellationRequested();
+                            if (Extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                                names.Add(Path.GetFileName(file));
+                        }
+                    }
+                    catch (DirectoryNotFoundException) { }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                                               ex is System.Security.SecurityException)
+                    {
+                        // Certains partages autorisent les lectures directes sans droit de lister.
+                        names = null;
+                    }
+                    _names[folder] = names;
+                }
+                return names?.Contains(Path.GetFileName(path)) ?? File.Exists(path);
+            }
+        }
     }
 }

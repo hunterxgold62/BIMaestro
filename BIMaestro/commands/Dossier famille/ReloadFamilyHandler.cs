@@ -1,176 +1,94 @@
-﻿// ReloadFamilyHandler.cs
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Collections.Generic;
-using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using BIMaestro.Localization;
 
 namespace Famille
 {
-    /// <summary>
-    /// Recharge TOUJOURS la famille depuis le .RFA en écrasant les valeurs des paramètres de TYPE.
-    /// Affiche un message clair, puis propose le placement du premier type.
-    /// </summary>
     public class ReloadFamilyHandler : IExternalEventHandler
     {
         public string FamilyPath { get; set; }
+        internal string PreferredType { get; set; }
         public List<string> FamilyPaths { get; set; } = new List<string>();
-
-        // Cache UX pour indiquer "déjà à jour" vs "nouvelle version"
-        private static readonly Dictionary<string, DateTime> LastWriteTimes =
-            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public void Execute(UIApplication uiapp)
         {
-            try
-            {
-                if (uiapp?.ActiveUIDocument == null) return;
-
-                UIDocument uidoc = uiapp.ActiveUIDocument;
-                Document doc = uidoc.Document;
-
-                var targetPaths = (FamilyPaths ?? new List<string>())
-                    .Where(p => !string.IsNullOrWhiteSpace(p))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                if (targetPaths.Count == 0 && !string.IsNullOrWhiteSpace(FamilyPath))
-                    targetPaths.Add(FamilyPath);
-
-                targetPaths = targetPaths.Where(File.Exists).ToList();
-                if (targetPaths.Count == 0)
-                {
-                    TaskDialog.Show(UiLanguage.Get("ReloadFamilyHandler.BIMaestroReload"),
-                        UiLanguage.Get("ReloadFamilyHandler.InvalidFamilyPathOrFileNotFound"));
-                    return;
-                }
-
-                bool singleMode = targetPaths.Count == 1;
-                int ok = 0;
-                int fail = 0;
-                int reloadedCount = 0;
-                string firstError = null;
-
-                foreach (var path in targetPaths)
-                {
-                    try
-                    {
-                        string famName = Path.GetFileNameWithoutExtension(path);
-                        DateTime currentWriteUtc = File.GetLastWriteTimeUtc(path);
-                        bool fileUnchanged = LastWriteTimes.TryGetValue(path, out DateTime prevUtc)
-                                             && prevUtc == currentWriteUtc;
-
-                        Family reloaded = null;
-                        using (var tx = new Transaction(doc, "Recharger famille (écraser valeurs de type)"))
-                        {
-                            tx.Start();
-                            bool loaded = doc.LoadFamily(path, new FamilyLoadOptionOverwrite(), out reloaded);
-                            if (tx.Commit() != TransactionStatus.Committed)
-                                throw new InvalidOperationException("Family reload transaction was not committed.");
-                            if (loaded) reloadedCount++;
-                        }
-
-                        LastWriteTimes[path] = currentWriteUtc;
-
-                        if (reloaded == null)
-                        {
-                            reloaded = new FilteredElementCollector(doc)
-                                .OfClass(typeof(Family))
-                                .Cast<Family>()
-                                .FirstOrDefault(f => f.Name.Equals(famName, StringComparison.OrdinalIgnoreCase));
-                            if (reloaded == null)
-                                throw new InvalidOperationException(UiLanguage.Format("ReloadFamilyHandler.UnableToFind0AfterReloading", (object)famName));
-                        }
-
-                        SafeRegenerate(doc);
-
-                        if (singleMode)
-                        {
-                            string suffix = fileUnchanged
-                                ? UiLanguage.Get("ReloadFamilyHandler.AlreadyUpToDate")
-                                : UiLanguage.Get("ReloadFamilyHandler.NewVersionDetected");
-                            TaskDialog.Show(UiLanguage.Get("ReloadFamilyHandler.BIMaestroReload"),
-                                UiLanguage.Format("ReloadFamilyHandler.TheFamily0WasReloadedSuccessfully1", (object)famName, (object)suffix));
-
-                            ElementId symId = reloaded.GetFamilySymbolIds().FirstOrDefault();
-                            if (symId != ElementId.InvalidElementId)
-                            {
-                                FamilySymbol symbol = doc.GetElement(symId) as FamilySymbol;
-                                if (symbol != null)
-                                {
-                                    if (!symbol.IsActive)
-                                    {
-                                        using (var tx2 = new Transaction(doc, "Activer type"))
-                                        {
-                                            tx2.Start();
-                                            symbol.Activate();
-                                            tx2.Commit();
-                                        }
-                                    }
-
-                                    uidoc.Selection.SetElementIds(new List<ElementId> { symbol.Id });
-                                    uidoc.PostRequestForElementTypePlacement(symbol);
-                                }
-                            }
-                        }
-
-                        FamilyUsageManager.RegisterUse(path);
-                        FamilyRecentManager.RegisterUse(path);
-                        ok++;
-                    }
-                    catch (Exception ex)
-                    {
-                        fail++;
-                        if (firstError == null)
-                            firstError = ex.Message;
-                    }
-                }
-
-                Licensing.OperationTelemetry.Track("FamilyBrowserCommand", "Navigateur de familles", "reload_families", false,
-                    new Dictionary<string, int> { ["families_reloaded"] = reloadedCount,
-                        ["families_unchanged"] = Math.Max(0, ok - reloadedCount), ["items_failed"] = fail });
-                if (!singleMode)
-                {
-                    string message = UiLanguage.Format("ReloadFamilyHandler.FamiliesReloaded0Failures1", (object)ok, (object)fail);
-                    if (!string.IsNullOrWhiteSpace(firstError))
-                        message += UiLanguage.Format("ReloadFamilyHandler.FirstErrorDetail0", (object)firstError);
-                    TaskDialog.Show(UiLanguage.Get("ReloadFamilyHandler.BIMaestroReload"), message);
-                }
-            }
-            catch (Exception ex)
-            {
-                // Si quelque chose d'autre plante, on l'affiche.
-                TaskDialog.Show(UiLanguage.Get("ReloadFamilyHandler.BIMaestroReloadError"), ex.Message);
-            }
+            var paths = FamilyPaths?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? new List<string>();
+            if (paths.Count == 0 && !string.IsNullOrWhiteSpace(FamilyPath)) paths.Add(FamilyPath);
+            LoadBatch(uiapp, paths, collection: false, PreferredType);
         }
 
-        /// <summary>
-        /// Appelle Document.Regenerate() sans lever d'exception si le document n'est pas modifiable.
-        /// </summary>
-        private static void SafeRegenerate(Document doc)
+        // Les deux commandes remplacent les valeurs de type. Seul un rechargement
+        // individuel lance le placement, jamais le chargement d'une collection.
+        internal static void LoadBatch(UIApplication app, IEnumerable<string> paths, bool collection, string preferredType = null)
         {
-            try
+            var uidoc = app?.ActiveUIDocument;
+            if (uidoc == null) return;
+            string title = collection ? "Collections" : UiLanguage.Get("ReloadFamilyHandler.BIMaestroReload");
+            var targets = (paths ?? Enumerable.Empty<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (targets.Count == 0)
             {
-                if (doc.IsModifiable)
+                TaskDialog.Show(title, UiLanguage.Get("ReloadFamilyHandler.InvalidFamilyPathOrFileNotFound"));
+                return;
+            }
+
+            FamilyConflictCheck check;
+            try { check = FamilyConflictCheck.Prepare(app, targets, overwrite: true); }
+            catch (Exception ex) { TaskDialog.Show(title, ex.Message); return; }
+            if (check == null) return;
+
+            bool single = !collection && targets.Count == 1;
+            int changed = 0, unchanged = 0, failed = 0;
+            string firstError = null;
+            foreach (string path in targets)
+            {
+                try
                 {
-                    doc.Regenerate();
-                }
-                else
-                {
-                    using (var tx = new Transaction(doc, "Regenerate (safe)"))
+                    if (!BrowserFamilyLoader.TryLoad(app, path, overwrite: true, forPlacement: single,
+                            out var symbol, out bool loaded, check, single ? preferredType : null)) break;
+
+                    if (loaded) changed++;
+                    else unchanged++;
+                    if (!collection || loaded) BrowserFamilyLoader.RegisterUse(path, recent: !collection);
+
+                    if (single)
                     {
-                        tx.Start();
-                        doc.Regenerate();
-                        tx.Commit();
+                        string message = loaded
+                            ? UiLanguage.T("Famille rechargée.", "Family reloaded.")
+                            : UiLanguage.T("Revit ne signale aucune modification.", "Revit reports no changes.");
+                        TaskDialog.Show(title, Path.GetFileName(path) + Environment.NewLine + message);
+                        BrowserFamilyLoader.Place(uidoc, symbol, path);
                     }
                 }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    failed++;
+                    firstError ??= path + Environment.NewLine + ex.Message;
+                }
             }
-            catch
+
+            Licensing.OperationTelemetry.Track("FamilyBrowserCommand", "Navigateur de familles",
+                collection ? "load_collection" : "reload_families", false,
+                new Dictionary<string, int> { [collection ? "families_loaded" : "families_reloaded"] = changed,
+                    ["families_unchanged"] = unchanged, ["items_failed"] = failed });
+            if (single)
             {
-                // Non bloquant : on ignore si Revit refuse la régénération ici.
+                if (firstError != null)
+                    TaskDialog.Show(UiLanguage.Get("ReloadFamilyHandler.BIMaestroReloadError"), firstError);
+                return;
             }
+
+            string summary = UiLanguage.Format("LoadCollectionHandler.FamiliesLoaded0UnchangedFamilies1Failures2",
+                changed, unchanged, failed);
+            int skipped = targets.Count - changed - unchanged - failed;
+            if (skipped > 0)
+                summary += Environment.NewLine + UiLanguage.T("Traitement interrompu. Familles restantes", "Stopped. Families remaining") + " (" + skipped + ").";
+            if (firstError != null)
+                summary += UiLanguage.Format("ReloadFamilyHandler.FirstErrorDetail0", firstError);
+            TaskDialog.Show(title, summary);
         }
 
         public string GetName() => "ReloadFamilyHandler";

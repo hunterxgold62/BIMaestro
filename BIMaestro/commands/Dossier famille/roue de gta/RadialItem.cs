@@ -3,6 +3,7 @@
     public sealed class RadialItem
     {
         public string FamilyPath { get; set; }
+        public string TypeName { get; set; }
         public string ImagePath { get; set; }
         public string Label { get; set; }
         public string ButtonId { get; set; }

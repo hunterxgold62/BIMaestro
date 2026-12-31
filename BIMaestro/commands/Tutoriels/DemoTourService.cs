@@ -185,7 +185,6 @@ namespace BIMaestro.Tutorials
                 new DemoStep(UiLanguage.Get("DemoTourService.CollectionsAndLoading"), UiLanguage.Get("DemoTourService.TheCollectionListLetsYouGroupSeveralFamilies"), "CollectionCombo", true),
                 new DemoStep(UiLanguage.Get("DemoTourService.TheAiTab"), UiLanguage.Get("DemoTourService.TheAiTabGathersFamiliesCreatedByAi"), "AiTabItem", true),
                 new DemoStep(UiLanguage.Get("DemoTourService.BackToFolders"), UiLanguage.Get("DemoTourService.ReopenTheFoldersTabToContinueTheExercise"), "FoldersTabItem", completionEvent: "folders-open"),
-                new DemoStep(UiLanguage.Get("DemoTourService.ViewAFamilyIn3D"), UiLanguage.Get("DemoTourService.OnAFamilyCardClickThe3DButton"), "GroupedFamilyListView", completionEvent: "preview-3d"),
                 new DemoStep(UiLanguage.Get("DemoTourService.OpenTheSettings"), UiLanguage.Get("DemoTourService.ClickSettingsToSeeWhereFoldersAreConfigured"), "SettingsTabItem", completionEvent: "settings-open"),
                 new DemoStep(UiLanguage.Get("DemoTourService.AutomaticPictures"), UiLanguage.Get("DemoTourService.ForThisExerciseTheFiveFamiliesInSalle"), "StartPreviewButton", true, completionEvent: "preview-export-complete"),
                 new DemoStep(UiLanguage.Get("DemoTourService.AdaptItToYourLibrary"), UiLanguage.Get("DemoTourService.ChangePathsLetsYouChooseYourOwnRFA"), "ChangePathsButton", true),

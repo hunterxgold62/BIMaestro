@@ -16,6 +16,8 @@ namespace BIMaestro.UI
     {
 
         protected override string ButtonId => "RadialMenuCommand";
+        private const string TypeFavoritesId = "builtin_type_favorites";
+        private static string TypeFavoritesTitle => UiLanguage.T("Types favoris", "Favorite types");
         private static RadialPlaceFamilyHandler s_placeHandler;
         private static ExternalEvent s_placeEvent;
 
@@ -34,7 +36,7 @@ namespace BIMaestro.UI
                 var (screenX, screenY) = OwnerWindowHelper.GetCursorPosPx();
 
                 var state = RadialMenuCollectionStateStore.Load();
-                var collections = CollectionStore.Load() ?? new List<Collection>();
+                var collections = LoadCollections();
 
                 bool tutorialMode = BIMaestro.Tutorials.DemoTourService.GetTutorialRecentFamiliesForRosace() != null;
                 var standardData = BuildStandardData();
@@ -63,7 +65,7 @@ namespace BIMaestro.UI
                 win.ConfigureCollectionActions(
                     () =>
                     {
-                        var fresh = CollectionStore.Load() ?? new List<Collection>();
+                        var fresh = LoadCollections();
                         var tutorialFavorites = BIMaestro.Tutorials.DemoTourService.GetTutorialFavoritesForRosace();
                         return tutorialMode && tutorialFavorites != null
                             ? new List<(string, string)> { (tutorialFavorites.Id, tutorialFavorites.Name) }
@@ -72,7 +74,7 @@ namespace BIMaestro.UI
                     id =>
                     {
                         if (string.IsNullOrWhiteSpace(id)) return;
-                        var freshCollections = CollectionStore.Load() ?? new List<Collection>();
+                        var freshCollections = LoadCollections();
                         var selected = tutorialMode
                             ? BIMaestro.Tutorials.DemoTourService.GetTutorialFavoritesForRosace()
                             : freshCollections.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -108,6 +110,7 @@ namespace BIMaestro.UI
                 {
                     if (!accepted || item == null || string.IsNullOrWhiteSpace(item.FamilyPath)) return;
                     s_placeHandler.FamilyPath = item.FamilyPath;
+                    s_placeHandler.PreferredType = item.TypeName;
                     s_placeHandler.SuppressUsageTracking = tutorialMode;
                     s_placeEvent.Raise();
                 };
@@ -117,8 +120,16 @@ namespace BIMaestro.UI
                 {
                     if (item == null || string.IsNullOrWhiteSpace(item.FamilyPath)) return;
                     s_reloadHandler.FamilyPath = item.FamilyPath;
+                    s_reloadHandler.PreferredType = item.TypeName;
                     s_reloadEvent.Raise();
                 };
+
+                if (!tutorialMode)
+                    win.RemoveTypeRequested += item =>
+                    {
+                        if (!FamilyTypePreferences.Open().SetFavorite(item.FamilyPath, item.TypeName, false))
+                            TaskDialog.Show(TypeFavoritesTitle, UiLanguage.T("Impossible de retirer le favori.", "Unable to remove the favorite."));
+                    };
 
                 SetStage(CommandStage.window_show);
                 win.Show();
@@ -131,6 +142,32 @@ namespace BIMaestro.UI
                 message = ex.ToString();
                 return FailException(ex);
             }
+        }
+
+        // Collection virtuelle : aucune conversion ni réécriture des anciens favoris.
+        private static List<Collection> LoadCollections()
+        {
+            var result = CollectionStore.Load() ?? new List<Collection>();
+            if (FamilyTypePreferences.Open().Favorites.Count > 0)
+                result.Insert(0, new Collection { Id = TypeFavoritesId, Name = TypeFavoritesTitle });
+            return result;
+        }
+
+        private static List<RadialItem> TypeItems()
+        {
+            var favorites = FamilyTypePreferences.Open().Favorites;
+            if (favorites.Count == 0) return new List<RadialItem>();
+            var paths = favorites.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            InitRootsForPhotos(paths);
+            var images = BuildItems(paths).ToDictionary(i => i.FamilyPath, i => i.ImagePath, StringComparer.OrdinalIgnoreCase);
+            return favorites.Select(f => new RadialItem
+            {
+                FamilyPath = f.Path,
+                ImagePath = images.TryGetValue(f.Path, out string image) ? image : null,
+                TypeName = f.TypeName,
+                IsPinned = true,
+                Label = Path.GetFileNameWithoutExtension(f.Path) + " — " + f.TypeName + Environment.NewLine + f.Path
+            }).ToList();
         }
 
         private static RadialMenuData BuildStandardData()
@@ -149,12 +186,13 @@ namespace BIMaestro.UI
             var usage = FamilyUsageManager.Load();
             var top8 = usage.OrderByDescending(kv => kv.Value)
                             .Select(kv => kv.Key)
+                            .Where(FamilyLibraryFiles.IsCandidate)
                             .Where(File.Exists)
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .Take(8)
                             .ToList();
 
-            var recent16 = FamilyRecentManager.LoadMostRecentDistinct(16, File.Exists);
+            var recent16 = FamilyRecentManager.LoadMostRecentDistinct(16, p => FamilyLibraryFiles.IsCandidate(p) && File.Exists(p));
 
             foreach (var p in recent16)
             {
@@ -173,6 +211,7 @@ namespace BIMaestro.UI
             items.AddRange(BuildItems(recentA));
             items.AddRange(BuildItems(recentB));
             while (items.Count < 24) items.Add(new RadialItem());
+            items.AddRange(TypeItems());
 
             return new RadialMenuData
             {
@@ -184,16 +223,25 @@ namespace BIMaestro.UI
                     0 => "Top-8",
                     1 => UiLanguage.Get("RadialMenuCommand.Recent12"),
                     2 => UiLanguage.Get("RadialMenuCommand.Recent22"),
-                    _ => UiLanguage.Format("RadialMenuCommand.Page01", (object)(index + 1), (object)(count)),
+                    _ => CreateCollectionPageLabelFactory(TypeFavoritesTitle)(index - 3, count - 3),
                 }
             };
         }
 
         private static RadialMenuData BuildCollectionData(Collection collection)
         {
+            if (collection?.Id == TypeFavoritesId)
+                return new RadialMenuData
+                {
+                    Items = TypeItems(),
+                    IsCollectionMode = true,
+                    CollectionName = TypeFavoritesTitle,
+                    PageLabelFactory = CreateCollectionPageLabelFactory(TypeFavoritesTitle)
+                };
             var paths = collection?.Paths ?? new List<string>();
             var normalized = paths
-                .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                .Where(FamilyLibraryFiles.IsCandidate)
+                .Where(File.Exists)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 

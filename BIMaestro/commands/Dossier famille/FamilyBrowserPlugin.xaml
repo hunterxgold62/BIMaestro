@@ -11,6 +11,7 @@
         Foreground="{DynamicResource Text.Primary}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
+        PreviewKeyDown="Browser_PreviewKeyDown"
         Loaded="Window_Loaded">
 
     <Window.Resources>
@@ -165,9 +166,26 @@
                 <Setter Property="Visibility" Value="Collapsed"/>
             </Style>
 
+            <Style x:Key="TypeCountStyle" TargetType="TextBlock">
+                <Setter Property="HorizontalAlignment" Value="Right"/>
+                <Setter Property="VerticalAlignment" Value="Top"/>
+                <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+                <Setter Property="Background" Value="{DynamicResource PanelBackground}"/>
+                <Setter Property="Padding" Value="5,2"/>
+                <Setter Property="FontSize" Value="11"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Margin" Value="2"/>
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding CatalogLabel}" Value="{x:Null}">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
             <!-- Vignette famille (onglet Dossiers) -->
             <DataTemplate x:Key="FamilyItemTemplate" DataType="{x:Type local:FamilyItem}">
                 <Border Margin="6"
+                    Loaded="PreviewCard_Loaded" Unloaded="PreviewCard_Unloaded"
                     Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
                     Background="{DynamicResource PanelBackground}"
                     CornerRadius="5"
@@ -202,6 +220,10 @@
                             <Separator/>
                             <MenuItem Header="Rentrer dans la famille"
                                   Click="OpenFamilyFile_Click"
+                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                            <MenuItem Tag="PreviewAngle"/>
+                            <MenuItem Header="Générer les aperçus HD…"
+                                  Click="SelectedPreviews_Click"
                                   DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                             <MenuItem Header="Charger la dernière version"
                                   Click="ReloadFamily_Click"
@@ -292,6 +314,8 @@
                                     </Border>
                                 </Grid>
                             </Border>
+                            <TextBlock Text="{Binding CatalogLabel}" Style="{StaticResource TypeCountStyle}"
+                                       ToolTip="Double-cliquez sur la famille pour choisir les types à charger."/>
                             <Button Style="{StaticResource DocumentationBadgeStyle}"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Top"
@@ -322,16 +346,6 @@
                                 <TextBlock Text="MAJ" Foreground="{DynamicResource Brand}" FontWeight="SemiBold" FontSize="10"/>
                             </Border>
                         </Grid>
-                        <Button Content="3D"
-                            Width="28" Height="20" FontSize="10" Padding="0"
-                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8"
-                            Click="OnPreview3DClick"
-                            ToolTip="Aperçu 3D de la famille"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            BorderBrush="Transparent"
-                            FocusVisualStyle="{x:Null}"
-                            Visibility="{Binding FamilyControlVisibility}"/>
                         <Grid Grid.Row="1">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -418,6 +432,7 @@
 
             <DataTemplate x:Key="FamilyItemDetailedTemplate" DataType="{x:Type local:FamilyItem}">
                 <Border Margin="5"
+                    Loaded="PreviewCard_Loaded" Unloaded="PreviewCard_Unloaded"
                     Background="{DynamicResource PanelBackground}"
                     CornerRadius="5"
                     BorderThickness="1"
@@ -452,6 +467,10 @@
                             <Separator/>
                             <MenuItem Header="Rentrer dans la famille"
                                   Click="OpenFamilyFile_Click"
+                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                            <MenuItem Tag="PreviewAngle"/>
+                            <MenuItem Header="Générer les aperçus HD…"
+                                  Click="SelectedPreviews_Click"
                                   DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                             <MenuItem Header="Charger la dernière version"
                                   Click="ReloadFamily_Click"
@@ -525,6 +544,8 @@
                                                VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
+                            <TextBlock Text="{Binding CatalogLabel}" Style="{StaticResource TypeCountStyle}"
+                                       ToolTip="Double-cliquez sur la famille pour choisir les types à charger."/>
                             <Button Style="{StaticResource DocumentationBadgeStyle}"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Top"
@@ -567,16 +588,6 @@
 
                             <DockPanel Grid.Row="0" LastChildFill="True">
                                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                                    <Button Content="3D"
-                                        Width="32" Height="22" FontSize="10" Padding="0"
-                                        Margin="0,0,8,0"
-                                        Click="OnPreview3DClick"
-                                        ToolTip="Aperçu 3D de la famille"
-                                        Background="Transparent"
-                                        BorderThickness="0"
-                                        BorderBrush="Transparent"
-                                        FocusVisualStyle="{x:Null}"
-                                        Visibility="{Binding FamilyControlVisibility}"/>
                                     <Button Content="★"
                                         Tag="TutorialFavoriteStar" MinWidth="28" MinHeight="28"
                                         Click="FavoriteButton_Click"
@@ -797,28 +808,6 @@
                 </Border>
             </DataTemplate>
 
-            <DataTemplate x:Key="SearchGroupHeaderTemplate" DataType="{x:Type local:FamilyItem}">
-                <Border Margin="6,14,6,6"
-                        Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                        Background="{DynamicResource Surface.Subtle}"
-                        BorderBrush="{DynamicResource Border}"
-                        BorderThickness="0,1,0,1"
-                        Padding="12,8">
-                    <DockPanel LastChildFill="True">
-                        <TextBlock DockPanel.Dock="Right"
-                                   Text="{Binding SearchGroupCountText}"
-                                   Foreground="{DynamicResource Text.Secondary}"
-                                   FontWeight="SemiBold"
-                                   Margin="18,0,0,0"/>
-                        <TextBlock Text="{Binding SearchGroupTitle}"
-                                   Foreground="{DynamicResource Text.Primary}"
-                                   FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis"
-                                   ToolTip="{Binding SearchGroupTitle}"/>
-                    </DockPanel>
-                </Border>
-            </DataTemplate>
-
             <DataTemplate x:Key="FamilySearchGroupTemplate" DataType="{x:Type local:FamilySearchGroup}">
                 <StackPanel Margin="0,0,0,16">
                     <Border Margin="6,14,6,8"
@@ -850,13 +839,11 @@
                 </StackPanel>
             </DataTemplate>
 
-            <local:FamilyItemTemplateSelector x:Key="FamilyListItemTemplateSelector"
-                                              ItemTemplate="{StaticResource FamilyItemTemplate}"
-                                              HeaderTemplate="{StaticResource SearchGroupHeaderTemplate}"/>
 
             <!-- Vignette famille (onglet Favoris/Collections) : bouton 🗑 -->
             <DataTemplate x:Key="CollectionItemTemplate" DataType="{x:Type local:FamilyItem}">
                 <Border Margin="5"
+                    Loaded="PreviewCard_Loaded" Unloaded="PreviewCard_Unloaded"
                     Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
                     Background="{DynamicResource PanelBackground}"
                     CornerRadius="5"
@@ -865,6 +852,9 @@
                         <ContextMenu>
                             <MenuItem Header="Rentrer dans la famille"
                                   Click="OpenFamilyFile_Click"
+                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                            <MenuItem Header="Générer les aperçus HD…"
+                                  Click="SelectedPreviews_Click"
                                   DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                             <MenuItem Header="Charger la dernière version"
                                   Click="ReloadFamily_Click"
@@ -892,6 +882,8 @@
                                    VerticalAlignment="Center"
                                    />
                             </Border>
+                            <TextBlock Text="{Binding CatalogLabel}" Style="{StaticResource TypeCountStyle}"
+                                       ToolTip="Double-cliquez sur la famille pour choisir les types à charger."/>
                             <Button Style="{StaticResource DocumentationBadgeStyle}"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Top"
@@ -965,15 +957,6 @@
            ToolTip="{Binding Name}"/>
 
                         </Grid>
-                        <Button Content="3D"
-        Width="28" Height="20" FontSize="10" Padding="0"
-        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4"
-        Click="OnPreview3DClick"
-        ToolTip="Aperçu 3D de la famille"
-        Background="Transparent"
-        BorderThickness="0"
-        BorderBrush="Transparent"
-        FocusVisualStyle="{x:Null}"/>
 
                     </Grid>
                 </Border>
@@ -983,6 +966,10 @@
 
     <Grid Background="{DynamicResource BackgroundGradient}">
         <Grid Margin="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
             <!-- TUTO et ? posés sur la ligne des onglets (même cellule, au-dessus du TabControl) -->
             <StackPanel Panel.ZIndex="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,0,0">
                 <Button x:Name="TutorialButton"
@@ -1143,7 +1130,12 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
+                                    <Button x:Name="RefreshLibraryButton" Grid.Column="3" Content="↻" FontSize="18"
+                                            Padding="0" Width="32" Height="30" Margin="6,0,0,0"
+                                            Click="RefreshLibrary_Click" ToolTip="Actualiser la bibliothèque (F5)"
+                                            AutomationProperties.Name="Actualiser la bibliothèque (F5)"/>
                                     <TextBox x:Name="SearchBox"
                                      Grid.Column="0"
                                      Height="30"
@@ -1151,8 +1143,6 @@
                                      VerticalContentAlignment="Center"
                                      TextChanged="SearchBox_TextChanged"
                                      KeyDown="SearchBox_KeyDown"
-                                     GotKeyboardFocus="SearchBox_GotKeyboardFocus"
-                                     LostKeyboardFocus="SearchBox_LostKeyboardFocus"
                                      Background="{DynamicResource SearchBoxBackground}"
                                      Foreground="{DynamicResource SearchBoxForeground}"
                                      BorderBrush="{DynamicResource SearchBoxBorder}"
@@ -1176,6 +1166,8 @@
                                                     <TextBlock TextWrapping="Wrap" Text="rvt:2024 : familles enregistrées en Revit 2024" Margin="0,0,0,2"/>
                                                     <TextBlock TextWrapping="Wrap" Text="doc:oui : familles avec documentation" Margin="0,0,0,2"/>
                                                     <TextBlock TextWrapping="Wrap" Text="image:non : familles sans image d'aperçu" Margin="0,0,0,2"/>
+                                                    <TextBlock TextWrapping="Wrap" Text="type:DN125 recherche une référence du catalogue de types." Margin="0,0,0,2"/>
+                                                    <TextBlock TextWrapping="Wrap" Text="Ctrl+F pour chercher, Échap pour effacer, F5 pour actualiser." Margin="0,0,0,2"/>
                                                     <TextBlock TextWrapping="Wrap" Text="dossier:skid : chercher uniquement dans les dossiers contenant SKID"/>
                                                     <TextBlock TextWrapping="Wrap" Text="Une petite faute peut être corrigée automatiquement si aucun résultat exact n’existe." Margin="0,8,0,2"/>
                                                     <TextBlock TextWrapping="Wrap" Text="Après une recherche sans résultat, appuie sur Entrée pour mémoriser le terme. BIMaestro pourra ensuite proposer de l’associer à la famille finalement ouverte."/>
@@ -1202,7 +1194,7 @@
                                                   Height="30"
                                                   Margin="0,0,4,0"
                                                   Click="SearchScopeButton_Click"
-                                                  ToolTip="Rechercher uniquement dans le dossier ouvert"/>
+                                                  ToolTip="Afficher en premier les résultats du dossier ouvert"/>
                                     <ToggleButton x:Name="SearchAllButton"
                                                   Grid.Column="2"
                                                   Content="Tout"
@@ -1223,7 +1215,7 @@
 
                                         <!-- Résultats paginés -->
                                         <ItemsControl x:Name="FamilyListView"
-                                              ItemTemplateSelector="{StaticResource FamilyListItemTemplateSelector}"
+                                              ItemTemplate="{StaticResource FamilyItemTemplate}"
                                               ItemsPanel="{StaticResource FamilyListWrapPanel}"/>
 
                                         <ItemsControl x:Name="GroupedFamilyListView"
@@ -1335,7 +1327,8 @@
                         </DockPanel>
                     </Border>
 
-                    <ScrollViewer Grid.Row="1" Background="{DynamicResource ItemsBackground}">
+                    <ScrollViewer x:Name="CollectionScroll" Grid.Row="1" Background="{DynamicResource ItemsBackground}"
+                                  ScrollChanged="PreviewViewport_ScrollChanged">
                         <ItemsControl x:Name="CollectionListView"
                                       ItemTemplate="{StaticResource CollectionItemTemplate}">
                             <ItemsControl.ItemsPanel>
@@ -1486,6 +1479,7 @@
 
                         <DataTemplate x:Key="AiFamilyItemTemplate" DataType="{x:Type local:AiFamilyItem}">
                             <Border Margin="5"
+                                    Loaded="PreviewCard_Loaded" Unloaded="PreviewCard_Unloaded"
                                     Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
                                     Background="{DynamicResource PanelBackground}" CornerRadius="5"
                                     ToolTip="{Binding AiTooltip}"
@@ -1521,10 +1515,6 @@
                                                  HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0"
                                                  ToolTip="Nouvelle : jamais chargée"
                                                  Visibility="{Binding IsAiUnseen, Converter={StaticResource AiBoolToVisibility}}"/>
-                                        <Button Content="3D" Width="28" Height="20" FontSize="10" Padding="0"
-                                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
-                                                Click="OnPreview3DClick" ToolTip="Aperçu 3D de la famille"
-                                                Background="Transparent" BorderThickness="0" FocusVisualStyle="{x:Null}"/>
                                     </Grid>
                                     <TextBlock Grid.Row="1" Text="{Binding Name}" Foreground="{DynamicResource PrimaryText}" FontWeight="Bold"
                                                FontSize="{Binding DataContext.TileNameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -1612,7 +1602,8 @@
                     </DockPanel>
 
                     <Grid Grid.Row="3">
-                        <ScrollViewer Background="{DynamicResource ItemsBackground}" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="AiPreviewScroll" Background="{DynamicResource ItemsBackground}" VerticalScrollBarVisibility="Auto"
+                                  ScrollChanged="PreviewViewport_ScrollChanged">
                             <ItemsControl x:Name="AiFamiliesList" ItemTemplate="{StaticResource AiFamilyItemTemplate}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
@@ -1675,11 +1666,124 @@
                         </Style>
                     </Grid.Resources>
 
-                    <TextBlock Grid.Row="0"
+                    <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                        <Button x:Name="ChangePathsButton" DockPanel.Dock="Right" Content="Modifier les chemins…"
+                                Padding="14,5" Click="ChangePaths_Click"/>
+                        <Button x:Name="DiagnosticButton" DockPanel.Dock="Right" Content="Diagnostic de la bibliothèque"
+                                Margin="0,0,8,0" Padding="14,5" Click="LibraryDiagnostic_Click"/>
+                        <TextBlock Text="Export d'aperçus 3D" VerticalAlignment="Center"
+                                   Style="{StaticResource SettingSectionTitleStyle}" Margin="0"/>
+                    </DockPanel>
+
+                    <Border Grid.Row="1"
+                            Style="{StaticResource SettingSectionBorderStyle}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Row="0" Grid.ColumnSpan="3">
+                                <CheckBox x:Name="AutoPreviewCheckBox" IsChecked="True" Margin="0,0,0,4"
+                                          Click="AutoPreviewCheckBox_Click" Foreground="{DynamicResource PrimaryText}"/>
+                                <TextBlock x:Name="AutoPreviewHint" TextWrapping="Wrap" FontSize="12"
+                                           Foreground="{DynamicResource PrimaryText}" Margin="0,0,0,12"/>
+                                <TextBlock Text="Rendu ombré sans arêtes. Les PNG sont centrés automatiquement. Les familles Revit restent inchangées."
+                                           TextWrapping="Wrap" Foreground="{DynamicResource PrimaryText}"
+                                           Margin="0,0,0,12"/>
+                            </StackPanel>
+
+                            <TextBlock Grid.Row="1" Grid.Column="0"
+                                       Text="Dossier familles"
+                                       Style="{StaticResource SettingLabelStyle}"/>
+                            <TextBox Grid.Row="1" Grid.Column="1"
+                                     x:Name="PreviewSourceTextBox"
+                                     IsReadOnly="True"
+                                     Margin="0,0,8,6"/>
+                            <Button Grid.Row="1" Grid.Column="2" x:Name="SelectPreviewSourceButton"
+                                    Content="Choisir…"
+                                    Width="100"
+                                    Click="SelectPreviewFolders_Click"/>
+
+                            <TextBlock Grid.Row="2" Grid.Column="0"
+                                       Text="Dossier miroir"
+                                       Style="{StaticResource SettingLabelStyle}"/>
+                            <TextBox Grid.Row="2" Grid.Column="1"
+                                     x:Name="PreviewTargetTextBox"
+                                     IsReadOnly="True"
+                                     Margin="0,0,8,6"/>
+                            <Button Grid.Row="2" Grid.Column="2" x:Name="SelectPreviewTargetButton"
+                                    Content="Choisir…"
+                                    Width="100"
+                                    Click="SelectPreviewFolders_Click"/>
+
+                            <StackPanel Grid.Row="3" Grid.ColumnSpan="3">
+                                <WrapPanel Margin="0,8,0,2">
+                                    <CheckBox x:Name="SmartPreviewCheckBox" Content="Actualisation intelligente"
+                                              ToolTip="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées."
+                                              IsChecked="True" Foreground="{DynamicResource PrimaryText}" Margin="0,0,20,4"/>
+                                    <CheckBox x:Name="ComparePreviewCheckBox" Content="Comparer deux vues avant d’enregistrer"
+                                              Foreground="{DynamicResource PrimaryText}" Margin="0,0,0,4"/>
+                                </WrapPanel>
+                                <TextBlock Text="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées." FontSize="12" TextWrapping="Wrap" Margin="0,1,0,4"
+                                           Foreground="{DynamicResource PrimaryText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsChecked, ElementName=SmartPreviewCheckBox}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                <WrapPanel Margin="0,6,0,6">
+                                    <Button x:Name="StartPreviewButton" MinHeight="30"
+                                            Content="Lancer l'export 3D"
+                                            Width="170"
+                                            Click="StartPreviewExport_Click"
+                                            Margin="0,0,12,0"/>
+                                    <Button x:Name="CancelPreviewButton" MinHeight="30"
+                                            Content="Annuler"
+                                            Width="120"
+                                            IsEnabled="False"
+                                            Click="CancelPreviewExport_Click"/>
+                                    <TextBlock x:Name="PreviewProgressText"
+                                               Foreground="{DynamicResource PrimaryText}"
+                                               VerticalAlignment="Center"
+                                               Margin="16,0,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
+
+                            <StackPanel Grid.Row="4" Grid.ColumnSpan="3">
+                                <ProgressBar x:Name="PreviewProgressBar"
+                                             Height="16"
+                                             Minimum="0"
+                                             Maximum="1"
+                                             Visibility="Collapsed"/>
+                                <TextBox x:Name="PreviewLogTextBox"
+                                         Margin="0,10,0,0"
+                                         Height="108" Visibility="Collapsed"
+                                         TextWrapping="Wrap"
+                                         IsReadOnly="True"
+                                         VerticalScrollBarVisibility="Auto"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Grid.Row="2"
                                Text="Paramètres d'apparence"
                                Style="{StaticResource SettingSectionTitleStyle}"/>
 
-                    <Border Grid.Row="1"
+                    <Border Grid.Row="3"
                             Style="{StaticResource SettingSectionBorderStyle}">
                         <Grid Grid.IsSharedSizeScope="True">
                             <Grid.RowDefinitions>
@@ -1742,11 +1846,11 @@
                         </Grid>
                     </Border>
 
-                    <TextBlock Grid.Row="2"
+                    <TextBlock Grid.Row="4"
                                Text="Couleurs secondaires"
                                Style="{StaticResource SettingSectionTitleStyle}"/>
 
-                    <Border Grid.Row="3"
+                    <Border Grid.Row="5"
                             Style="{StaticResource SettingSectionBorderStyle}">
                         <Grid Grid.IsSharedSizeScope="True">
                             <Grid.RowDefinitions>
@@ -1758,7 +1862,7 @@
                                 <ColumnDefinition Width="180"/>
                             </Grid.ColumnDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="ItemsBackground" Style="{StaticResource SettingLabelStyle}"/>
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Fond des résultats" Style="{StaticResource SettingLabelStyle}"/>
                             <ui:SimpleColorPicker Grid.Row="0" Grid.Column="1"
                                               x:Name="ItemsBackgroundPicker"
                                               Height="26"
@@ -1773,11 +1877,11 @@
                         </Grid>
                     </Border>
 
-                    <TextBlock Grid.Row="4"
+                    <TextBlock Grid.Row="6"
                                Text="Comportement"
                                Style="{StaticResource SettingSectionTitleStyle}"/>
 
-                    <Border Grid.Row="5"
+                    <Border Grid.Row="7"
                             Style="{StaticResource SettingSectionBorderStyle}">
                         <Grid Grid.IsSharedSizeScope="True">
                             <Grid.RowDefinitions>
@@ -1810,18 +1914,11 @@
                         </Grid>
                     </Border>
 
-                    <Grid Grid.Row="6" Margin="0,8,0,0">
+                    <Grid Grid.Row="8" Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-
-                        <!-- Bouton à gauche -->
-                        <Button x:Name="ChangePathsButton" Content="Modifier les chemins…"
-            Width="220" 
-            HorizontalAlignment="Left"
-            Margin="0,0,16,0"
-            Click="ChangePaths_Click"/>
 
                         <!-- Trois boutons à droite -->
                         <StackPanel Orientation="Horizontal"
@@ -1843,89 +1940,6 @@
                 Click="ResetConfig_Click"/>
                         </StackPanel>
                     </Grid>
-
-                    <TextBlock Grid.Row="7"
-                               Text="Export d'aperçus 3D"
-                               Style="{StaticResource SettingSectionTitleStyle}"
-                               Margin="0,20,0,10"/>
-
-                    <Border Grid.Row="8"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.ColumnSpan="3"
-                                       Text="Sélectionne le dossier de familles à traiter puis le dossier miroir pour les PNG exportés."
-                                       Foreground="{DynamicResource PrimaryText}"
-                                       Margin="0,0,0,12"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0"
-                                       Text="Dossier familles"
-                                       Style="{StaticResource SettingLabelStyle}"/>
-                            <TextBox Grid.Row="1" Grid.Column="1"
-                                     x:Name="PreviewSourceTextBox"
-                                     IsReadOnly="True"
-                                     Margin="0,0,8,6"/>
-                            <Button Grid.Row="1" Grid.Column="2"
-                                    Content="Choisir…"
-                                    Width="100"
-                                    Click="SelectPreviewFolders_Click"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="0"
-                                       Text="Dossier miroir"
-                                       Style="{StaticResource SettingLabelStyle}"/>
-                            <TextBox Grid.Row="2" Grid.Column="1"
-                                     x:Name="PreviewTargetTextBox"
-                                     IsReadOnly="True"
-                                     Margin="0,0,8,6"/>
-                            <Button Grid.Row="2" Grid.Column="2"
-                                    Content="Choisir…"
-                                    Width="100"
-                                    Click="SelectPreviewFolders_Click"/>
-
-                            <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,8,0,6">
-                                <Button x:Name="StartPreviewButton"
-                                        Content="Lancer l'export 3D"
-                                        Width="170"
-                                        Click="StartPreviewExport_Click"
-                                        Margin="0,0,12,0"/>
-                                <Button x:Name="CancelPreviewButton"
-                                        Content="Annuler"
-                                        Width="120"
-                                        IsEnabled="False"
-                                        Click="CancelPreviewExport_Click"/>
-                                <TextBlock x:Name="PreviewProgressText"
-                                           Foreground="{DynamicResource PrimaryText}"
-                                           VerticalAlignment="Center"
-                                           Margin="16,0,0,0"/>
-                            </StackPanel>
-
-                            <StackPanel Grid.Row="4" Grid.ColumnSpan="3">
-                                <ProgressBar x:Name="PreviewProgressBar"
-                                             Height="16"
-                                             Minimum="0"
-                                             Maximum="1"
-                                             Visibility="Collapsed"/>
-                                <TextBox x:Name="PreviewLogTextBox"
-                                         Margin="0,10,0,0"
-                                         Height="140"
-                                         TextWrapping="Wrap"
-                                         IsReadOnly="True"
-                                         VerticalScrollBarVisibility="Auto"/>
-                            </StackPanel>
-                        </Grid>
-                    </Border>
 
                     <TextBlock Grid.Row="9"
                                Text="Mots-clés intelligents"
@@ -1959,6 +1973,29 @@
             </TabItem>
 
         </TabControl>
+        <Border Grid.Row="1" x:Name="PreviewLaunchBanner" Visibility="Collapsed"
+                BorderBrush="{DynamicResource Brand.Hover}" BorderThickness="3,0,0,0" CornerRadius="4"
+                Padding="12,9" Margin="4,6,4,0" Background="{DynamicResource Surface.Subtle}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Button Name="PreviewLaunchLater" Click="PreviewLaunchLater_Click" Style="{StaticResource SecondaryButton}" Padding="12,5" Margin="0,0,8,0"/>
+                    <Button Name="PreviewLaunchNow" Click="PreviewLaunchNow_Click" Style="{StaticResource PrimaryButton}" Padding="12,5"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Name="PreviewLaunchTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource PrimaryText}"/>
+                    <TextBlock Name="PreviewLaunchHelp" Margin="0,3,0,0" TextWrapping="Wrap" Foreground="{DynamicResource PrimaryText}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <DockPanel Grid.Row="1" x:Name="AutoPreviewPanel" Visibility="Collapsed" Margin="6,5,4,0">
+            <Button x:Name="AutoPreviewPauseButton" Click="AutoPreviewPause_Click" DockPanel.Dock="Right"
+                    Padding="10,2" MinWidth="76" MinHeight="24" Margin="8,0,0,0"/>
+            <ProgressBar x:Name="AutoPreviewActivity" Width="42" Height="4"
+                         VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <TextBlock x:Name="AutoPreviewMessage" Foreground="{DynamicResource PrimaryText}"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </DockPanel>
         </Grid>
     </Grid>
 </Window>

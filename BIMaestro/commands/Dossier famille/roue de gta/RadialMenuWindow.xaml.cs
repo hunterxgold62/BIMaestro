@@ -19,6 +19,7 @@ namespace BIMaestro.UI
         // ======== Events externes ========
         public event Action<bool, int, RadialItem> Completed;
         public event Action<RadialItem> ReloadRequested; // clic droit → "Recharger"
+        public event Action<RadialItem> RemoveTypeRequested;
         public event Action<int> ConfigureButtonRequested;
         public event Action<int> RemovePinnedButtonRequested;
         public event Action ResetButtonsRequested;
@@ -51,6 +52,7 @@ namespace BIMaestro.UI
         private readonly List<Path> _sectors = new();
         private readonly List<Border> _iconBorders = new();
         private readonly List<TextBlock> _pinnedStars = new();
+        private readonly List<TextBlock> _typeLabels = new();
         private Path _hoverOutlinePath;
         private Ellipse _centerDisk;
         private Image _centerPreview;
@@ -402,6 +404,19 @@ namespace BIMaestro.UI
                 Canvas.SetTop(star, iy - 8);
                 _pinnedStars.Add(star);
                 RootCanvas.Children.Add(star);
+
+                // Une même vignette peut représenter plusieurs diamètres.
+                var type = new TextBlock
+                {
+                    Width = 90, FontSize = 11, FontWeight = FontWeights.SemiBold,
+                    TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = new SolidColorBrush(Color.FromRgb(15, 41, 52)),
+                    IsHitTestVisible = false, Visibility = Visibility.Collapsed
+                };
+                Canvas.SetLeft(type, ix + (IMG_SIZE - type.Width) / 2);
+                Canvas.SetTop(type, iy + IMG_SIZE + 1);
+                _typeLabels.Add(type);
+                RootCanvas.Children.Add(type);
             }
 
             // clic ailleurs dans la roue => fermeture (après délai d’armement)
@@ -434,7 +449,21 @@ namespace BIMaestro.UI
                 cm.Items.Add(mi);
             }
 
-            if (ConfigureButtonRequested != null)
+            if (RemoveTypeRequested != null)
+            {
+                var unpin = new MenuItem { Header = UiLanguage.T("Retirer ce type des favoris", "Remove this type from favorites") };
+                unpin.Click += (s, e) =>
+                {
+                    var item = _currentPageItems[idx];
+                    if (string.IsNullOrEmpty(item?.TypeName)) return;
+                    RemoveTypeRequested?.Invoke(item);
+                    SafeComplete(false, -1, null);
+                };
+                cm.Items.Add(unpin);
+                cm.Opened += (s, e) => unpin.Visibility = string.IsNullOrEmpty(_currentPageItems[idx]?.TypeName)
+                    ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (ConfigureButtonRequested != null || RemoveTypeRequested != null)
             {
                 // Un ContextMenu WPF vit dans une fenêtre Popup distincte. Sans
                 // cette suspension, l'événement Deactivated ferme la rosace avant
@@ -444,6 +473,9 @@ namespace BIMaestro.UI
                     DispatcherPriority.ContextIdle,
                     new Action(() => EndModalInteraction()));
 
+            }
+            if (ConfigureButtonRequested != null)
+            {
                 var choose = new MenuItem { Header = UiLanguage.Get("RadialMenuWindow.xaml.ChooseAButton") };
                 choose.Click += (s, e) =>
                 {
@@ -519,6 +551,9 @@ namespace BIMaestro.UI
                 img.Source = src;
                 _iconBorders[i].Opacity = (item == null || !item.HasAction) ? 0.2 : 1.0;
                 _iconBorders[i].ToolTip = item == null || !item.HasAction ? null : item.Label;
+                _typeLabels[i].Text = item?.TypeName;
+                _typeLabels[i].Visibility = string.IsNullOrEmpty(item?.TypeName) ? Visibility.Collapsed : Visibility.Visible;
+                _sectors[i].ToolTip = string.IsNullOrEmpty(item?.TypeName) ? null : item.Label;
                 _pinnedStars[i].Visibility = item?.IsPinned == true && item.HasAction
                     ? Visibility.Visible : Visibility.Collapsed;
                 _iconBorders[i].BorderBrush = Brushes.Transparent;
@@ -715,13 +750,16 @@ namespace BIMaestro.UI
                 cm.Items.Add(cancelItem);
             }
 
-            if (ResetButtonsRequested != null)
+            if (ResetButtonsRequested != null || provider != null)
             {
                 cm.Opened += (s, e) => BeginModalInteraction();
                 cm.Closed += (s, e) => Dispatcher.BeginInvoke(
                     DispatcherPriority.ContextIdle,
                     new Action(() => EndModalInteraction()));
 
+            }
+            if (ResetButtonsRequested != null)
+            {
                 var resetItem = new MenuItem { Header = UiLanguage.Get("RadialMenuWindow.xaml.ResetRadialMenu") };
                 resetItem.Click += (s, e) =>
                 {

@@ -31,10 +31,14 @@ namespace Famille
         B = 1  // Vue perso normalisée
     }
 
-    public sealed class PreviewGenerationRequest
+    public sealed class PreviewGenerationRequest : PreviewImageOptions
     {
         public IReadOnlyList<PreviewEntry> Entries { get; set; } = Array.Empty<PreviewEntry>();
         public string TargetRoot { get; set; }
+        public string FamiliesRoot { get; set; }
+        public bool SmartRefresh { get; set; }
+        internal Func<bool> CanPublish { get; set; }
+        internal string RejectedType { get; set; }
         public CancellationToken CancellationToken { get; set; }
         public Action<PreviewGenerationProgress> ProgressCallback { get; set; }
         public Action<string> LogCallback { get; set; }
@@ -44,34 +48,21 @@ namespace Famille
         public int RevitExportPixelSize { get; set; } = 2400;
         public ImageResolution RevitImageResolution { get; set; } = ImageResolution.DPI_150;
 
-        public int FinalSquarePixelSize { get; set; } = 512;
-
         public bool TryImproveViewIfPossible { get; set; } = true;
 
         public bool HideAllAnnotationCategories { get; set; } = true;
-        public bool HideNoisyCategoriesByNameHeuristic { get; set; } = true;
+        public bool HideReferenceCategories { get; set; } = true;
         public bool HideConnectorsByElement { get; set; } = true;
 
         public bool UseEdges { get; set; } = true;
 
         public bool TryForceThinLinesToggle { get; set; } = false;
 
-        public bool PostProcessToSquareNoScale { get; set; } = true;
-
-        public bool TransparentBackground { get; set; } = false;
-
-        public int BackgroundSampleSize { get; set; } = 24;
-        public byte BackgroundTolerance { get; set; } = 22;
-        public double CropMarginFactor { get; set; } = 0.04;
-
-        public bool MakeBackgroundTransparent { get; set; } = true;
-        public byte BackgroundTransparencyTolerance { get; set; } = 5;
-        public bool PreserveSemiTransparentPixels { get; set; } = true;
-
         // Compare A/B
-        public bool EnableABCompareChoice { get; set; } = true;
+        public bool EnableABCompareChoice { get; set; }
         public int ABCompareBatchSize { get; set; } = 10;
-        public string ABTempFolderName { get; set; } = "__BIMaestro_TMP_AB";
+        internal int Failed { get; set; }
+        internal int Written { get; set; }
 
         // The guided family-browser exercise explains the A/B choice in the dialog itself.
         public bool IsTutorial { get; set; }
@@ -81,15 +72,33 @@ namespace Famille
     {
         public string FamilyPath { get; set; }
         public string RelativePath { get; set; }
+        internal string SourceStamp { get; set; }
+        internal PreviewAngle Angle { get; set; }
+
+        internal string GetTargetPath(string targetRoot)
+        {
+            var relative = string.IsNullOrWhiteSpace(RelativePath)
+                ? Path.GetFileName(FamilyPath) ?? "preview.png"
+                : RelativePath;
+
+            var root = Path.GetFullPath(targetRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var target = Path.GetFullPath(Path.ChangeExtension(Path.Combine(root, relative), ".png"));
+            if (Path.IsPathRooted(relative) || !target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Chemin d'aperçu hors du dossier de destination.");
+            return target;
+        }
     }
 
     public sealed class PreviewGenerationProgress
     {
         public int Completed { get; set; }
+        public int Failed { get; set; }
+        public int Written { get; set; }
         public int Total { get; set; }
         public string CurrentFile { get; set; }
         public bool IsCompleted { get; set; }
         public bool IsCanceled { get; set; }
+        public string StopReason { get; set; }
     }
 
     internal sealed class CompareItem
@@ -549,7 +558,6 @@ namespace Famille
 
             _stopRequested = false;
             _resolvedOverwriteMode = null;
-            _activeApplication = uiapp;
             _activeRequest = req;
             _completed = 0;
             _pending = new List<CompareItem>();
@@ -557,26 +565,25 @@ namespace Famille
 
             try
             {
+                if (StopIfNoDocument(uiapp)) return;
                 if (req.TryForceThinLinesToggle)
                     TryToggleThinLines(uiapp, req.LogCallback);
 
-                if (req.EnableABCompareChoice)
-                {
-                    if (string.IsNullOrWhiteSpace(req.TargetRoot))
-                        throw new InvalidOperationException("TargetRoot non défini.");
+                if (string.IsNullOrWhiteSpace(req.TargetRoot))
+                    throw new InvalidOperationException("Dossier d'export non défini.");
 
-                    _tempRoot = Path.Combine(req.TargetRoot, req.ABTempFolderName ?? "__BIMaestro_TMP_AB");
-                    TryDeleteDirectory(_tempRoot);
-                    Directory.CreateDirectory(_tempRoot);
-                    Directory.CreateDirectory(Path.Combine(_tempRoot, "A"));
-                    Directory.CreateDirectory(Path.Combine(_tempRoot, "B"));
-                }
+                // Chaque session possède son répertoire. Revit peut ajouter un suffixe à ses PNG.
+                // N'explorer que ce répertoire, jamais le contenu d'un dossier de l'utilisateur.
+                _tempRoot = Path.Combine(req.TargetRoot, ".bim-preview-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(_tempRoot);
 
                 // One family per Revit idle event lets WPF render progress and accept Cancel.
                 uiapp.Idling += ProcessNextPreviewOnIdle;
+                _activeApplication = uiapp;
             }
             catch (Exception ex)
             {
+                _stopRequested = true;
                 SafeLog(req.LogCallback, $"⚠️ Export interrompu : {ex.Message}");
                 FinishActiveRequest();
             }
@@ -598,19 +605,14 @@ namespace Famille
                     return;
                 }
 
-                if (_completed >= total)
-                {
-                    if (req.EnableABCompareChoice && _pending.Count > 0 &&
-                        !ResolvePendingChoices(_activeApplication, req, _pending))
-                        _stopRequested = true;
-                    FinishActiveRequest();
-                    return;
-                }
+                // The user can close the last project between two idle events.
+                if (StopIfNoDocument(_activeApplication)) return;
 
                 var entry = req.Entries[_completed];
                 PublishProgress(req, _completed, total, entry?.FamilyPath);
                 if (!TryProcessEntry(_activeApplication, entry, req, _tempRoot, out CompareItem compareItem, out string error))
                 {
+                    req.Failed++;
                     if (!string.IsNullOrWhiteSpace(error))
                         SafeLog(req.LogCallback, $"⚠️ {Path.GetFileName(entry?.FamilyPath ?? "")} : {error}");
                 }
@@ -627,8 +629,19 @@ namespace Famille
 
                 _completed++;
                 PublishProgress(req, _completed, total, entry?.FamilyPath);
-                if (_stopRequested || req.CancellationToken.IsCancellationRequested)
-                    FinishActiveRequest();
+                if (!_stopRequested && !req.CancellationToken.IsCancellationRequested && _completed < total)
+                {
+                    // Without this, Revit can wait for mouse movement between two files.
+                    // Only ask for a further idle event while the batch still has work.
+                    e.SetRaiseWithoutDelay();
+                    return;
+                }
+
+                if (!_stopRequested && !req.CancellationToken.IsCancellationRequested &&
+                    req.EnableABCompareChoice && _pending.Count > 0 &&
+                    !ResolvePendingChoices(_activeApplication, req, _pending))
+                    _stopRequested = true;
+                FinishActiveRequest();
             }
             catch (Exception ex)
             {
@@ -642,7 +655,20 @@ namespace Famille
             }
         }
 
-        private void FinishActiveRequest()
+        private bool StopIfNoDocument(UIApplication app)
+        {
+            // In Revit 2024, ProjectBrowser throws from DocumentChanged during
+            // transactions in a background RFA when no UI document is active.
+            if (app.ActiveUIDocument?.Document?.IsValidObject == true) return false;
+
+            _stopRequested = true;
+            FinishActiveRequest(UiLanguage.T(
+                "Ouvrez un document Revit puis relancez l’export des aperçus.",
+                "Open a Revit document and restart the preview export."));
+            return true;
+        }
+
+        private void FinishActiveRequest(string stopReason = null)
         {
             var req = _activeRequest;
             if (req == null)
@@ -653,13 +679,18 @@ namespace Famille
             if (!string.IsNullOrWhiteSpace(_tempRoot))
                 TryDeleteDirectory(_tempRoot);
 
+            if (req.RejectedType != null)
+            {
+                stopReason = req.RejectedType;
+                req.Failed = Math.Max(1, req.Failed);
+            }
             bool canceled = _stopRequested || req.CancellationToken.IsCancellationRequested;
             _activeRequest = null;
             _activeApplication = null;
             _pending = null;
             _tempRoot = null;
             Request = null;
-            PublishProgress(req, _completed, req.Entries.Count, null, isCompleted: true, isCanceled: canceled);
+            PublishProgress(req, _completed, req.Entries.Count, null, isCompleted: true, isCanceled: canceled, stopReason: stopReason);
         }
 
         public string GetName() => nameof(GeneratePreviewImagesHandler);
@@ -690,11 +721,25 @@ namespace Famille
                 return false;
             }
 
-            var finalTarget = GetTargetPath(entry, req.TargetRoot);
-            Directory.CreateDirectory(Path.GetDirectoryName(finalTarget) ?? req.TargetRoot);
-
-            if (!ShouldWriteTarget(finalTarget, entry, req, uiapp))
-                return true;
+            string finalTarget;
+            try
+            {
+                finalTarget = entry.GetTargetPath(req.TargetRoot);
+                if (!ShouldWriteTarget(finalTarget, entry, req, uiapp)) return true;
+                if (FamilyThumbnailProvider.AlreadyOpen(uiapp.Application, entry.FamilyPath))
+                {
+                    error = "Famille ouverte dans Revit. Fermez-la avant de relancer l'export.";
+                    return false;
+                }
+                entry.SourceStamp = PreviewRefresh.Stamp(entry.FamilyPath);
+                entry.Angle = PreviewRefresh.ReadAngle(entry.FamilyPath, finalTarget);
+                Directory.CreateDirectory(Path.GetDirectoryName(finalTarget));
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
 
             try
             {
@@ -709,51 +754,66 @@ namespace Famille
                 SafeLog(req.LogCallback, $"ℹ️ Info version ignorée : {ex.Message}");
             }
 
+            using var guard = req.CanPublish != null && PreviewWorkerFiles.WorkerDirectory != null
+                ? new TypeFailureGuard(uiapp, req) : null;
             Document famDoc = null;
+            TransactionGroup previewChanges = null;
 
             try
             {
                 famDoc = uiapp.Application.OpenDocumentFile(entry.FamilyPath);
+                if (req.RejectedType != null) { error = req.RejectedType; return false; }
                 if (famDoc == null || !famDoc.IsFamilyDocument)
                 {
                     error = "Fichier non reconnu comme famille.";
                     return false;
                 }
 
+                if (req.TryImproveViewIfPossible && req.HideConnectorsByElement)
+                {
+                    previewChanges = new TransactionGroup(famDoc, "Aperçu temporaire BIMaestro");
+                    if (previewChanges.Start() != TransactionStatus.Started)
+                        throw new InvalidOperationException("Impossible de préparer la vue temporaire.");
+                    RemovePreviewConnectors(famDoc, req.LogCallback);
+                }
+
+                // Une vue par défaut, un second essai seulement si le contrôle échoue.
+                string output = Path.Combine(tempRoot, _completed.ToString());
+                if (!req.EnableABCompareChoice &&
+                    famDoc.OwnerFamily?.FamilyCategory?.Id == new ElementId(BuiltInCategory.OST_ProfileFamilies))
+                {
+                    var profile = Path.Combine(output, "profile.png");
+                    if (!RenderProfile(famDoc, profile, req))
+                    {
+                        error = UiLanguage.T("Section de profil vide.", "Empty profile section.");
+                        return false;
+                    }
+                    PublishImage(profile, finalTarget, req, entry);
+                    return true;
+                }
                 if (!req.EnableABCompareChoice)
                 {
-                    var viewA = GetExisting3DView(famDoc, out var vErrA);
-                    if (viewA == null)
-                    {
-                        error = vErrA ?? "Aucune vue 3D exportable.";
-                        return false;
-                    }
-
+                    var view = entry.Angle == PreviewAngle.Saved ? GetExisting3DView(famDoc, out _) : null;
+                    bool useSaved = view != null && !view.IsPerspective;
+                    if (!useSaved) view = GetOrCreatePreview3DView(famDoc, req.LogCallback, out error);
+                    if (view == null) return false;
+                    ElementId hiddenHost = null;
                     if (req.TryImproveViewIfPossible)
                     {
-                        PrepareViewForExport(famDoc, viewA, req, forceDisplayOptions: false, req.LogCallback);
-                        CleanViewForThumbnailIfPossible(famDoc, viewA, req, req.LogCallback);
-                        ConfigurePreviewOrientation(famDoc, viewA, useSectionBox: false, sectionPadFactor: 0.0, req.LogCallback);
-                        try { famDoc.Regenerate(); } catch { }
+                        PrepareViewForExport(famDoc, view, req, !useSaved, req.LogCallback);
+                        hiddenHost = CleanViewForThumbnailIfPossible(famDoc, view, req, req.LogCallback);
+                        if (!useSaved) ConfigurePreviewOrientation(famDoc, view, false, 0, req.LogCallback, entry.Angle);
                     }
 
-                    if (!ExportViewToPngRobust(famDoc, viewA, finalTarget, req.RevitExportPixelSize, req.RevitImageResolution, req.LogCallback))
-                    {
-                        error = "Export PNG impossible (aucun fichier créé).";
-                        return false;
-                    }
-
-                    PostProcessPipeline(finalTarget, req);
-                    WaitForFileReady(finalTarget, 4000);
+                    string staged = Path.Combine(output, "family.png");
+                    if (!RenderChecked(famDoc, view, staged, req, entry.Angle, hiddenHost, out error)) return false;
+                    if (req.CancellationToken.IsCancellationRequested) return true;
+                    PublishImage(staged, finalTarget, req, entry);
                     return true;
                 }
 
-                string rel = GetRelativePathPortable(req.TargetRoot, finalTarget);
-                string outA = Path.Combine(tempRoot, "A", rel);
-                string outB = Path.Combine(tempRoot, "B", rel);
-
-                Directory.CreateDirectory(Path.GetDirectoryName(outA) ?? Path.Combine(tempRoot, "A"));
-                Directory.CreateDirectory(Path.GetDirectoryName(outB) ?? Path.Combine(tempRoot, "B"));
+                string outA = Path.Combine(output, "A", "family.png");
+                string outB = Path.Combine(output, "B", "family.png");
 
                 var viewExisting = GetExisting3DView(famDoc, out var viewErrA2);
                 if (viewExisting == null)
@@ -773,29 +833,27 @@ namespace Famille
                 {
                     PrepareViewForExport(famDoc, viewExisting, req, forceDisplayOptions: false, req.LogCallback);
                     CleanViewForThumbnailIfPossible(famDoc, viewExisting, req, req.LogCallback);
-                    ConfigurePreviewOrientation(famDoc, viewExisting, useSectionBox: false, sectionPadFactor: 0.0, req.LogCallback);
 
                     PrepareViewForExport(famDoc, viewCustom, req, forceDisplayOptions: true, req.LogCallback);
                     CleanViewForThumbnailIfPossible(famDoc, viewCustom, req, req.LogCallback);
                     ConfigurePreviewOrientation(famDoc, viewCustom, useSectionBox: true, sectionPadFactor: 0.35, req.LogCallback);
 
-                    try { famDoc.Regenerate(); } catch { }
                 }
 
-                if (!ExportViewToPngRobust(famDoc, viewExisting, outA, req.RevitExportPixelSize, req.RevitImageResolution, req.LogCallback))
+                if (!ExportPreview(famDoc, viewExisting, outA, req))
                 {
                     error = "Export A impossible.";
                     return false;
                 }
-                PostProcessPipeline(outA, req);
+                ProcessExport(famDoc, viewExisting, outA, req);
                 WaitForFileReady(outA, 5000);
 
-                if (!ExportViewToPngRobust(famDoc, viewCustom, outB, req.RevitExportPixelSize, req.RevitImageResolution, req.LogCallback))
+                if (!ExportPreview(famDoc, viewCustom, outB, req))
                 {
                     error = "Export B impossible.";
                     return false;
                 }
-                PostProcessPipeline(outB, req);
+                ProcessExport(famDoc, viewCustom, outB, req);
                 WaitForFileReady(outB, 5000);
 
                 compareItem = new CompareItem
@@ -821,7 +879,18 @@ namespace Famille
             }
             finally
             {
-                try { famDoc?.Close(false); } catch { }
+                try
+                {
+                    if (previewChanges?.GetStatus() == TransactionStatus.Started)
+                        previewChanges.RollBack();
+                }
+                catch (Exception ex) { SafeLog(req.LogCallback, "Annulation de la vue temporaire : " + ex.Message); }
+                finally
+                {
+                    try { previewChanges?.Dispose(); } catch { }
+                    try { famDoc?.Close(false); }
+                    catch (Exception ex) { SafeLog(req.LogCallback, "Fermeture de la famille : " + ex.Message); }
+                }
             }
         }
 
@@ -862,8 +931,8 @@ namespace Famille
                         string chosen = (it.Choice == VariantChoice.A) ? it.TempA : it.TempB;
 
                         Directory.CreateDirectory(Path.GetDirectoryName(it.FinalTargetPng) ?? req.TargetRoot);
-                        MoveOrReplace(chosen, it.FinalTargetPng);
-                        WaitForFileReady(it.FinalTargetPng, 5000);
+                        it.Entry.Angle = it.Choice == VariantChoice.A ? PreviewAngle.Saved : PreviewAngle.Standard;
+                        PublishImage(chosen, it.FinalTargetPng, req, it.Entry);
 
                         TryDeleteFile(it.TempA);
                         TryDeleteFile(it.TempB);
@@ -872,6 +941,7 @@ namespace Famille
                     }
                     catch (Exception ex)
                     {
+                        req.Failed++;
                         SafeLog(req.LogCallback, $"⚠️ Choix non appliqué : {ex.Message}");
                     }
                 }
@@ -885,42 +955,337 @@ namespace Famille
             }
         }
 
-        // ==========================================================
-        // Post-process pipeline
-        // ==========================================================
-        private static void PostProcessPipeline(string pngPath, PreviewGenerationRequest req)
+        // Seulement pendant l'ouverture et le traitement d'une famille dans
+        // le processus HD. Ne jamais valider la suppression d'un type.
+        private static bool IsTypeDeletion(FailureMessageAccessor failure)
         {
-            if (string.IsNullOrWhiteSpace(pngPath) || !File.Exists(pngPath)) return;
+            var id = failure.GetFailureDefinitionId();
+            return id.Equals(BuiltInFailures.FamilyFailures.DeletingBadFamType) ||
+                   id.Equals(BuiltInFailures.FamilyFailures.DeletingBadFamTypeDumped);
+        }
 
-            if (req.PostProcessToSquareNoScale)
+        private sealed class TypeFailureGuard : IDisposable
+        {
+            private readonly UIApplication _ui;
+            private readonly PreviewGenerationRequest _request;
+
+            internal TypeFailureGuard(UIApplication ui, PreviewGenerationRequest request)
             {
-                CenterContentAndPadToSquare_NoScale_Pixels(
-                    pngPath,
-                    req.TransparentBackground,
-                    req.BackgroundSampleSize,
-                    req.BackgroundTolerance,
-                    req.CropMarginFactor,
-                    req.LogCallback);
+                _ui = ui;
+                _request = request;
+                _ui.Application.FailuresProcessing += OnFailure;
+                _ui.DialogBoxShowing += OnDialog;
             }
 
-            if (req.FinalSquarePixelSize > 0)
+            private void OnFailure(object sender, Autodesk.Revit.DB.Events.FailuresProcessingEventArgs args)
             {
-                DownscaleSquarePng_Lanczos3(pngPath, req.FinalSquarePixelSize, req.LogCallback);
+                var accessor = args.GetFailuresAccessor();
+                var messages = accessor.GetFailureMessages();
+                var failure = messages.FirstOrDefault(IsTypeDeletion);
+                if (failure == null)
+                {
+                    // In the isolated preview worker, acknowledge only duplicate-instance
+                    // warnings from the family. Leave the geometry and all other failures alone.
+                    foreach (var warning in messages)
+                    {
+                        if (warning.GetSeverity() != FailureSeverity.Warning ||
+                            !warning.GetFailureDefinitionId().Equals(BuiltInFailures.OverlapFailures.DuplicateInstances))
+                            continue;
+                        SafeLog(_request.LogCallback, warning.GetDescriptionText());
+                        accessor.DeleteWarning(warning);
+                    }
+                    return;
+                }
+                _request.RejectedType = failure.GetDescriptionText();
+                var options = accessor.GetFailureHandlingOptions();
+                options.SetClearAfterRollback(true);
+                accessor.SetFailureHandlingOptions(options);
+                args.SetProcessingResult(FailureProcessingResult.ProceedWithRollBack);
             }
 
-            if (req.MakeBackgroundTransparent)
+            private void OnDialog(object sender, Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs args)
             {
-                ApplyBackgroundTransparency_Pixels(
-                    pngPath,
-                    req.BackgroundTransparencyTolerance,
-                    req.PreserveSemiTransparentPixels,
-                    req.LogCallback);
+                string message = (args as Autodesk.Revit.UI.Events.TaskDialogShowingEventArgs)?.Message ??
+                    (args as Autodesk.Revit.UI.Events.MessageBoxShowingEventArgs)?.Message;
+                if (string.IsNullOrEmpty(message)) return;
+                if (!(message.IndexOf("Impossible de créer le type", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                      (message.IndexOf("va être supprimé", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       message.IndexOf("sera supprimé", StringComparison.OrdinalIgnoreCase) >= 0)) &&
+                    !(message.IndexOf("can't make type", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                      message.IndexOf("will be deleted", StringComparison.OrdinalIgnoreCase) >= 0)) return;
+                _request.RejectedType = message;
+                args.OverrideResult((int)TaskDialogResult.Cancel);
+            }
+
+            public void Dispose()
+            {
+                _ui.DialogBoxShowing -= OnDialog;
+                _ui.Application.FailuresProcessing -= OnFailure;
             }
         }
 
-        // ==========================================================
-        // Views
-        // ==========================================================
+        // Les avertissements ne sont traités que pour nos propres transactions
+        // temporaires dans le RFA de rendu. Aucun gestionnaire global dans Revit.
+        private sealed class PreviewFailures : IFailuresPreprocessor
+        {
+            private readonly Action<string> _log;
+            internal PreviewFailures(Action<string> log) => _log = log;
+            public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
+            {
+                foreach (var failure in accessor.GetFailureMessages())
+                {
+                    SafeLog(_log, failure.GetDescriptionText());
+                    if (IsTypeDeletion(failure) || failure.GetSeverity() != FailureSeverity.Warning)
+                        return FailureProcessingResult.ProceedWithRollBack;
+                    accessor.DeleteWarning(failure);
+                }
+                return FailureProcessingResult.Continue;
+            }
+        }
+
+        private static TransactionStatus CommitPreview(Transaction tx, Action<string> log)
+        {
+            var options = tx.GetFailureHandlingOptions();
+            options.SetClearAfterRollback(true);
+            options.SetFailuresPreprocessor(new PreviewFailures(log));
+            return tx.Commit(options);
+        }
+
+        private static bool RenderChecked(Document doc, View3D view, string path,
+            PreviewGenerationRequest req, PreviewAngle angle, ElementId hiddenHost, out string error)
+        {
+            error = null;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (req.CancellationToken.IsCancellationRequested || req.CanPublish?.Invoke() == false)
+                    return false;
+                if (attempt == 0 && angle == PreviewAngle.Auto && hiddenHost == null &&
+                    req.TryImproveViewIfPossible && req.HideReferenceCategories &&
+                    doc.OwnerFamily?.FamilyPlacementType == FamilyPlacementType.OneLevelBasedHosted &&
+                    TryRenderHostedDetail(doc, view, path, req)) return true;
+
+                if (attempt != 0)
+                {
+                    SafeLog(req.LogCallback, "HD · " + error + " · " + UiLanguage.T("second essai", "retry"));
+                    using var tx = new Transaction(doc, "Autre rendu temporaire");
+                    tx.Start();
+                    if ((error == "empty" || error == "white") && hiddenHost != null)
+                        RestoreHost(doc, view, hiddenHost);
+                    else
+                        view.DisplayStyle = DisplayStyle.Shading;
+                    if (CommitPreview(tx, req.LogCallback) != TransactionStatus.Committed)
+                        return false;
+                    if (angle == PreviewAngle.Auto)
+                        ConfigurePreviewOrientation(doc, view, false, 0, req.LogCallback, PreviewAngle.Turn180);
+                    TryDeleteFile(path);
+                }
+
+                if (!ExportPreview(doc, view, path, req))
+                {
+                    if (attempt == 0 && hiddenHost != null)
+                    {
+                        error = "empty";
+                        continue;
+                    }
+                    error = "Export PNG impossible.";
+                    return false;
+                }
+                try { error = ProcessExport(doc, view, path, req); }
+                catch (InvalidDataException) when (req.TryImproveViewIfPossible && req.MakeBackgroundTransparent) { error = "empty"; }
+                if (error == null || !req.TryImproveViewIfPossible || !req.MakeBackgroundTransparent) return true;
+            }
+            error = UiLanguage.T("Aperçu incertain après deux essais. Image existante conservée.",
+                "Preview rejected after two attempts. Existing image kept.") + " (" + error + ")";
+            return false;
+        }
+
+        // Seul le support physique unique d'une famille hébergée est éligible.
+        // Un nom "mural" ou une famille sur plan de travail ne suffit pas.
+        private static ElementId FindHostCategory(Document doc, View3D view)
+        {
+            var owner = doc.OwnerFamily;
+            if (owner?.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted) return null;
+            var hosts = new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                .OfType<HostObject>().Take(2).ToList();
+            if (hosts.Count != 1) return null;
+            var host = hosts[0];
+            if (!(host is Wall || host is Floor || host is RoofBase || host is Ceiling)) return null;
+            var id = host.Category?.Id;
+            if (id == null || id == owner.FamilyCategory?.Id || host.IsHidden(view) ||
+                !view.CanCategoryBeHidden(id) || view.GetCategoryHidden(id)) return null;
+
+            return id;
+        }
+
+        // Dans le gabarit Revit basé sur une face, l'hôte de démonstration
+        // est une extrusion de 8 × 8 × 1 pieds sous le plan de référence.
+        // Limiter la reconnaissance à cette empreinte et à un seul candidat.
+        private static ElementId HideFaceTemplate(Document doc)
+        {
+            var owner = doc.OwnerFamily;
+            if (owner?.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased ||
+                owner.get_Parameter(BuiltInParameter.FAMILY_HOSTING_BEHAVIOR)?.AsInteger() != 5)
+                return null;
+            var forms = new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                .Where(e => e is FamilyInstance || e is ImportInstance ||
+                    (e is GenericForm form && form.IsSolid)).ToList();
+            if (forms.Count < 2) return null;
+            var candidates = forms.OfType<Extrusion>().Where(e =>
+            {
+                if (e.Category != null || e.Subcategory != null || !e.Visible || e.Pinned) return false;
+                var box = e.get_BoundingBox(null);
+                return box != null && box.Min.DistanceTo(new XYZ(-4, -4, -1)) < .001 &&
+                       box.Max.DistanceTo(new XYZ(4, 4, 0)) < .001;
+            }).Take(2).ToList();
+            if (candidates.Count != 1) return null;
+            var host = candidates[0];
+            var visible = host.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM);
+            if (visible == null || visible.IsReadOnly || visible.AsInteger() != 1 ||
+                doc.FamilyManager.GetAssociatedFamilyParameter(visible) != null) return null;
+            // HideElements est ignoré lors de l'export en aperçu de visibilité.
+            return visible.Set(0) ? host.Id : null;
+        }
+
+        private static void RestoreHost(Document doc, View3D view, ElementId id)
+        {
+            if (doc.GetElement(id) is Extrusion form)
+                form.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM).Set(1);
+            else
+                view.SetCategoryHidden(id, false);
+        }
+
+        private static void UseFinePipeEdges(Document doc, View3D view)
+        {
+            var id = doc.OwnerFamily?.FamilyCategory?.Id;
+            if (id != new ElementId(BuiltInCategory.OST_PipeAccessory) &&
+                id != new ElementId(BuiltInCategory.OST_PipeFitting)) return;
+
+            // Les réglages de projection des sous-catégories peuvent primer
+            // sur ceux de la famille. Seule la vue temporaire est modifiée.
+            using var fine = new OverrideGraphicSettings();
+            fine.SetProjectionLineWeight(1);
+            void FineCategory(Category category)
+            {
+                try { view.SetCategoryOverrides(category.Id, fine); }
+                catch (Autodesk.Revit.Exceptions.ArgumentException) { }
+                catch (Autodesk.Revit.Exceptions.InvalidOperationException) { }
+            }
+            foreach (Category category in doc.Settings.Categories)
+            {
+                if (category.CategoryType != CategoryType.Model) continue;
+                FineCategory(category);
+                foreach (Category child in category.SubCategories) FineCategory(child);
+            }
+            // Certaines versions refusent les réglages par élément en mode
+            // famille. Dans ce cas les réglages par catégorie suffisent.
+            foreach (var e in new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                .Where(e => e is GenericForm || e is FamilyInstance).ToList())
+            {
+                try { view.SetElementOverrides(e.Id, fine); }
+                catch (Autodesk.Revit.Exceptions.ArgumentException) { }
+                catch (Autodesk.Revit.Exceptions.InvalidOperationException) { break; }
+            }
+        }
+
+        // Les familles de profils interdisent la création d'une vue 3D. Leurs
+        // courbes de détail natives définissent la section, hors plans de référence.
+        private static bool RenderProfile(Document doc, string path, PreviewGenerationRequest req)
+        {
+            var contours = new FilteredElementCollector(doc).OfClass(typeof(CurveElement))
+                .OfType<DetailCurve>().Select(c => c.GeometryCurve)
+                .Where(c => c != null && c.IsBound).Select(c => c.Tessellate()).ToList();
+            var points = contours.SelectMany(c => c).ToList();
+            if (points.Count < 2) return false;
+            double minX = points.Min(pt => pt.X), maxX = points.Max(pt => pt.X);
+            double minY = points.Min(pt => pt.Y), maxY = points.Max(pt => pt.Y);
+            double span = Math.Max(maxX - minX, maxY - minY);
+            if (span < 1e-8) return false;
+
+            const int size = 1536;
+            double scale = size * .88 / span;
+            System.Windows.Point Project(XYZ pt) => new System.Windows.Point(
+                size * .5 + (pt.X - (minX + maxX) * .5) * scale,
+                size * .5 - (pt.Y - (minY + maxY) * .5) * scale);
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                if (!req.MakeBackgroundTransparent && !req.TransparentBackground)
+                    dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, size, size));
+                var pen = new System.Windows.Media.Pen(new SolidColorBrush(Color.FromRgb(47, 62, 78)), 9)
+                    { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                foreach (var line in contours)
+                    for (int i = 1; i < line.Count; i++)
+                        dc.DrawLine(pen, Project(line[i - 1]), Project(line[i]));
+            }
+            var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bitmap));
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using (var stream = File.Create(path)) png.Save(stream);
+            return PreviewImageProcessor.ProcessChecked(path, req) == null;
+        }
+
+        private static bool HasModelComponents(Document doc)
+        {
+            var detail = new ElementId(BuiltInCategory.OST_DetailComponents);
+            return new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                .Any(e => e.Category?.CategoryType == CategoryType.Model && e.Category.Id != detail &&
+                    (e is FamilyInstance || e is ImportInstance || e is DirectShape ||
+                        (e is GenericForm form && form.IsSolid)));
+        }
+
+        // Les réservations peuvent n'avoir qu'une découpe 3D et un symbole de détail.
+        // Préférer alors une vue orthogonale au support. En cas de doute, la vue
+        // 3D d'origine reste disponible avec son support et sa découpe.
+        private static bool TryRenderHostedDetail(Document doc, View3D model, string path, PreviewGenerationRequest req)
+        {
+            try
+            {
+                var id = FindHostCategory(doc, model);
+                if (id == null || HasModelComponents(doc)) return false;
+                var symbols = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance))
+                    .OfCategory(BuiltInCategory.OST_DetailComponents).ToElements();
+                if (symbols.Count == 0) return false;
+
+                bool wall = id == new ElementId(BuiltInCategory.OST_Walls);
+                var normal = wall ? new FilteredElementCollector(doc).OfClass(typeof(Wall))
+                    .Cast<Wall>().First().Orientation : XYZ.BasisZ;
+                // Un symbole imbriqué peut être commun à plusieurs vues (OwnerViewId = -1).
+                var plane = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
+                    .Where(v => !v.IsTemplate && v.ViewType == (wall ? ViewType.Elevation : ViewType.FloorPlan)
+                        && Math.Abs(v.ViewDirection.DotProduct(normal)) > .99
+                        && symbols.Any(s => s.OwnerViewId == v.Id || s.OwnerViewId == ElementId.InvalidElementId))
+                    .OrderBy(v => v.ViewDirection.Y).FirstOrDefault();
+                if (plane == null) return false;
+
+                using (var tx = new Transaction(doc, "Symbole temporaire"))
+                {
+                    if (tx.Start() != TransactionStatus.Started) return false;
+                    plane.ViewTemplateId = ElementId.InvalidElementId;
+                    plane.Scale = 1;
+                    EnableFamilyPreview(plane);
+                    plane.SetCategoryHidden(id, true);
+                    if (req.HideAllAnnotationCategories)
+                        foreach (Category c in doc.Settings.Categories)
+                            if (c.CategoryType == CategoryType.Annotation && plane.CanCategoryBeHidden(c.Id))
+                                plane.SetCategoryHidden(c.Id, true);
+                    if (CommitPreview(tx, req.LogCallback) != TransactionStatus.Committed) return false;
+                }
+                var symbol = Path.Combine(Path.GetDirectoryName(path), "detail", "symbol.png");
+                if (!ExportPreview(doc, plane, symbol, req) ||
+                    PreviewImageProcessor.ProcessDetailChecked(symbol, req) != null) return false;
+                File.Move(symbol, path);
+                SafeLog(req.LogCallback, UiLanguage.T("Symbole de détail", "Detail symbol") + " · " + plane.Name);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SafeLog(req.LogCallback, "HD · 2D · " + ex.Message);
+                return false;
+            }
+        }
+
         private static View3D GetExisting3DView(Document famDoc, out string error)
         {
             error = null;
@@ -982,7 +1347,7 @@ namespace Famille
                                 try { created.Name = "__BIMaestroPreview3D"; } catch { }
                             }
                         }
-                        tx.Commit();
+                        CommitPreview(tx, log);
                     }
                 }
             }
@@ -1007,6 +1372,22 @@ namespace Famille
         // ==========================================================
         // Prepare view
         // ==========================================================
+        // Le détail et la visibilité de famille sont deux réglages indépendants.
+        // Limiter le mode temporaire à cette vue, sans toucher aux préférences Revit.
+        private static void EnableFamilyPreview(View view)
+        {
+            view.DetailLevel = ViewDetailLevel.Fine;
+            var modes = view.TemporaryViewModes;
+            if (modes == null || !modes.IsModeAvailable(TemporaryViewMode.PreviewFamilyVisibility) ||
+                !modes.IsModeEnabled(TemporaryViewMode.PreviewFamilyVisibility) ||
+                !modes.IsValidState(PreviewFamilyVisibilityMode.On))
+                throw new InvalidOperationException(UiLanguage.T(
+                    "Aperçu de la visibilité indisponible sur cette vue. Image existante conservée.",
+                    "Family visibility preview is unavailable in this view. Existing image kept."));
+
+            modes.PreviewFamilyVisibility = PreviewFamilyVisibilityMode.On;
+        }
+
         private static void PrepareViewForExport(Document famDoc, View3D view, PreviewGenerationRequest req, bool forceDisplayOptions, Action<string> log)
         {
             try
@@ -1016,23 +1397,54 @@ namespace Famille
                     if (tx.Start() != TransactionStatus.Started)
                         return;
 
-                    try
+                    // La variante A garde son angle et son cadrage, pas un gabarit imposant le niveau Faible.
+                    if (view.ViewTemplateId != ElementId.InvalidElementId)
+                        view.ViewTemplateId = ElementId.InvalidElementId;
+                    view.DisplayStyle = req.UseEdges ? DisplayStyle.ShadingWithEdges : DisplayStyle.Shading;
+
+                    // L'épaisseur imprimée au 1:100 noircit les ailettes et les brides.
+                    if (!view.IsPerspective) view.Scale = 1;
+                    EnableFamilyPreview(view);
+                    if (req.UseEdges) UseFinePipeEdges(famDoc, view);
+                    if (req.MakeBackgroundTransparent)
                     {
-                        view.DisplayStyle = req.UseEdges ? DisplayStyle.ShadingWithEdges : DisplayStyle.Shading;
+                        try { SetSolidBackground(view, 255); }
+                        catch (Exception ex) { SafeLog(log, "HD · " + ex.Message); }
                     }
-                    catch { }
-
-                    try { view.DetailLevel = ViewDetailLevel.Fine; } catch { }
-
+                    try { view.CropBoxVisible = false; } catch { }
                     if (forceDisplayOptions)
                     {
-                        TryForceGraphicDisplayOptionsForThumbnail(view, log);
+                        try { view.CropBoxActive = false; } catch { }
+                        try { view.IsSectionBoxActive = false; } catch { }
                     }
 
-                    tx.Commit();
+                    // Éclairage orienté vers les deux faces visibles de la vue normalisée.
+                    if (forceDisplayOptions) ApplyPreviewLighting(view, log);
+                    TryForceGraphicDisplayOptionsForThumbnail(view, log);
+                    if (CommitPreview(tx, log) != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit n’a pas appliqué le style d’affichage.");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                if (forceDisplayOptions) throw;
+                SafeLog(log, "Vue existante : " + ex.Message);
+            }
+        }
+
+        private static void ApplyPreviewLighting(View3D view, Action<string> log)
+        {
+            try
+            {
+                var sun = view.SunAndShadowSettings;
+                sun.SunAndShadowType = SunAndShadowType.Lighting;
+                sun.RelativeToView = false;
+                sun.Azimuth = 153 * Math.PI / 180;
+                sun.Altitude = 47 * Math.PI / 180;
+                view.SunlightIntensity = 62;
+                view.ShadowIntensity = 15;
+            }
+            catch (Exception ex) { SafeLog(log, "Éclairage : " + ex.Message); }
         }
 
         private static void TryForceGraphicDisplayOptionsForThumbnail(View view, Action<string> log)
@@ -1042,18 +1454,9 @@ namespace Famille
                 var dm = view.GetViewDisplayModel();
                 if (dm == null || !dm.IsValidObject) return;
 
-                TrySetProperty(dm, "EnableSilhouettes", false);
-                TrySetProperty(dm, "SmoothEdges", true);
-
-                // ✅ Revit 2023 : enum (plus bool)
-                TrySetProperty(dm, "ShowHiddenLines", ShowHiddenLinesValues.None);
-
-                TrySetProperty(dm, "CastShadows", false);
-                TrySetProperty(dm, "AmbientShadows", false);
-                TrySetProperty(dm, "ShowShadows", false);
-                TrySetProperty(dm, "EnableDepthCueing", false);
-                TrySetProperty(dm, "UseDepthCueing", false);
-
+                dm.EnableSilhouettes = false;
+                dm.SmoothEdges = true;
+                dm.ShowHiddenLines = ShowHiddenLinesValues.None;
                 view.SetViewDisplayModel(dm);
             }
             catch (Exception ex)
@@ -1062,58 +1465,55 @@ namespace Famille
             }
         }
 
-        private static void TrySetProperty(object obj, string propName, object value)
-        {
-            try
-            {
-                var p = obj.GetType().GetProperty(propName, BindingFlags.Instance | BindingFlags.Public);
-                if (p == null || !p.CanWrite) return;
-
-                var t = p.PropertyType;
-
-                if (t.IsEnum)
-                {
-                    object vEnum = value;
-                    if (value != null && value.GetType() != t)
-                        vEnum = Enum.Parse(t, value.ToString(), ignoreCase: true);
-
-                    p.SetValue(obj, vEnum, null);
-                    return;
-                }
-
-                if (t == typeof(bool) && value is bool)
-                {
-                    p.SetValue(obj, value, null);
-                    return;
-                }
-
-                if (t == typeof(int) && value is int)
-                {
-                    p.SetValue(obj, value, null);
-                    return;
-                }
-
-                if (t == typeof(double) && value is double)
-                {
-                    p.SetValue(obj, value, null);
-                    return;
-                }
-            }
-            catch { }
-        }
-
         // ==========================================================
         // Clean view
         // ==========================================================
-        private static void CleanViewForThumbnailIfPossible(Document doc, View3D view, PreviewGenerationRequest req, Action<string> log)
+        // Les glyphes colorés des connecteurs peuvent rester imprimés par ExportImage,
+        // même si IsHidden est vrai. Travailler uniquement sur le document de famille
+        // ouvert par cet export. Le groupe est annulé avant la fermeture sans sauvegarde.
+        private static void RemovePreviewConnectors(Document doc, Action<string> log)
+        {
+            var connectors = new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                .OfType<ConnectorElement>().Select(c => c.Id).ToList();
+            if (connectors.Count == 0) return;
+
+            var model = new HashSet<ElementId>(new FilteredElementCollector(doc)
+                .WhereElementIsNotElementType()
+                .Where(e => !(e is ConnectorElement) && (e is GenericForm || e is FamilyInstance ||
+                    e.Category?.CategoryType == CategoryType.Model)).Select(e => e.Id));
+            using var tx = new Transaction(doc, "Aperçu sans symboles MEP");
+            if (tx.Start() != TransactionStatus.Started)
+                throw new InvalidOperationException("Impossible de préparer les connecteurs.");
+            try
+            {
+                var removed = doc.Delete(connectors);
+                if (removed.Any(model.Contains))
+                {
+                    tx.RollBack();
+                    SafeLog(log, "Connecteurs conservés pour préserver la géométrie.");
+                    return;
+                }
+                if (CommitPreview(tx, log) != TransactionStatus.Committed)
+                    throw new InvalidOperationException("Nettoyage des connecteurs refusé.");
+                SafeLog(log, $"Connecteurs retirés temporairement : {connectors.Count}.");
+            }
+            catch (Exception ex)
+            {
+                if (tx.GetStatus() == TransactionStatus.Started) tx.RollBack();
+                SafeLog(log, "Masquage par vue uniquement : " + ex.Message);
+            }
+        }
+
+        private static ElementId CleanViewForThumbnailIfPossible(Document doc, View3D view, PreviewGenerationRequest req, Action<string> log)
         {
             try
             {
                 using (var tx = new Transaction(doc, "Nettoyage vue thumbnail"))
                 {
                     if (tx.Start() != TransactionStatus.Started)
-                        return;
+                        return null;
 
+                    ElementId hiddenHost = null;
                     int hiddenCats = 0;
 
                     if (req.HideAllAnnotationCategories)
@@ -1136,117 +1536,79 @@ namespace Famille
                         }
                     }
 
-                    if (req.HideNoisyCategoriesByNameHeuristic)
+                    // Les noms de catégories sont traduits. Un test par sous-chaîne ("plan",
+                    // "ref", "connexion"…) pouvait aussi masquer de véritables composants.
+                    void HideCategory(BuiltInCategory category)
                     {
-                        var tokens = new List<string>
+                        try
                         {
-                            "reference", "référence", "ref", "plane", "plan",
-                            "level", "niveau",
-                            "grid", "quadrillage",
-                            "dimension", "cote", "côtes",
-                            "text", "texte",
-                            "annotation", "étiquette", "tag",
-                            "symbol", "symbole"
-                        };
-
-                        foreach (Category cat in doc.Settings.Categories)
-                        {
-                            if (cat == null) continue;
-
-                            string name;
-                            try { name = cat.Name ?? ""; } catch { name = ""; }
-                            if (string.IsNullOrWhiteSpace(name)) continue;
-
-                            if (!tokens.Any(t => name.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0))
-                                continue;
-
-                            try
-                            {
-                                if (!view.CanCategoryBeHidden(cat.Id)) continue;
-                                if (!view.GetCategoryHidden(cat.Id))
-                                {
-                                    view.SetCategoryHidden(cat.Id, true);
-                                    hiddenCats++;
-                                }
-                            }
-                            catch { }
+                            var id = new ElementId(category);
+                            if (!view.CanCategoryBeHidden(id) || view.GetCategoryHidden(id)) return;
+                            view.SetCategoryHidden(id, true);
+                            hiddenCats++;
                         }
+                        catch { /* Certaines catégories ne sont pas présentes dans tous les gabarits. */ }
+                    }
+
+                    if (req.HideReferenceCategories)
+                    {
+                        HideCategory(BuiltInCategory.OST_CLines);
+                        HideCategory(BuiltInCategory.OST_ReferenceLines);
+                        HideCategory(BuiltInCategory.OST_Levels);
+                        HideCategory(BuiltInCategory.OST_Grids);
+                        HideCategory(BuiltInCategory.OST_SectionBox);
+                        try
+                        {
+                            var id = FindHostCategory(doc, view);
+                            if (id != null && HasModelComponents(doc))
+                            {
+                                view.SetCategoryHidden(id, true);
+                                hiddenHost = id;
+                                hiddenCats++;
+                            }
+                            else if (id == null) hiddenHost = HideFaceTemplate(doc);
+                        }
+                        catch (Exception ex) { SafeLog(log, "HD · " + ex.Message); }
                     }
 
                     int hiddenElems = 0;
                     if (req.HideConnectorsByElement)
                     {
-                        hiddenElems = TryHideElementsByCategoryNameTokens(doc, view, new[]
+                        HideCategory(BuiltInCategory.OST_ConnectorElemXAxis);
+                        HideCategory(BuiltInCategory.OST_ConnectorElemYAxis);
+                        HideCategory(BuiltInCategory.OST_ConnectorElemZAxis);
+                        HideCategory(BuiltInCategory.OST_ConnectorElem);
+                        foreach (var connector in new FilteredElementCollector(doc).WhereElementIsNotElementType().OfType<ConnectorElement>())
                         {
-                            "connector", "connecteur", "connexion",
-                            "élément de connecteur", "element de connecteur"
-                        });
+                            try
+                            {
+                                if (connector.IsHidden(view) || !connector.CanBeHidden(view)) continue;
+                                view.HideElements(new[] { connector.Id });
+                                hiddenElems++;
+                            }
+                            catch { }
+                        }
                     }
 
-                    tx.Commit();
+                    if (CommitPreview(tx, log) != TransactionStatus.Committed) return null;
+                    if (hiddenHost != null)
+                        SafeLog(log, UiLanguage.T("Hôte masqué", "Hidden host") + " · " + hiddenHost);
 
                     if (hiddenCats > 0)
                         SafeLog(log, $"✅ Nettoyage : {hiddenCats} catégories masquées.");
                     if (hiddenElems > 0)
                         SafeLog(log, $"✅ Connecteurs : {hiddenElems} éléments masqués.");
+                    return hiddenHost;
                 }
             }
             catch (Exception ex)
             {
                 SafeLog(log, $"ℹ️ Nettoyage : {ex.Message}");
+                return null;
             }
         }
 
-        private static int TryHideElementsByCategoryNameTokens(Document doc, View view, string[] tokens)
-        {
-            var ids = new List<ElementId>();
-
-            try
-            {
-                foreach (var e in new FilteredElementCollector(doc).WhereElementIsNotElementType())
-                {
-                    if (e == null) continue;
-
-                    string catName = null;
-                    try { catName = e.Category?.Name; } catch { }
-
-                    if (string.IsNullOrWhiteSpace(catName)) continue;
-
-                    if (!tokens.Any(t => catName.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0))
-                        continue;
-
-                    if (e.Id == view.Id) continue;
-
-                    ids.Add(e.Id);
-                }
-
-                if (ids.Count == 0) return 0;
-
-                try
-                {
-                    view.HideElements(ids);
-                    return ids.Count;
-                }
-                catch
-                {
-                    int ok = 0;
-                    foreach (var id in ids)
-                    {
-                        try { view.HideElements(new List<ElementId> { id }); ok++; } catch { }
-                    }
-                    return ok;
-                }
-            }
-            catch
-            {
-                return 0;
-            }
-        }
-
-        // ==========================================================
-        // Orientation
-        // ==========================================================
-        private static void ConfigurePreviewOrientation(Document famDoc, View3D view, bool useSectionBox, double sectionPadFactor, Action<string> log)
+        private static void ConfigurePreviewOrientation(Document famDoc, View3D view, bool useSectionBox, double sectionPadFactor, Action<string> log, PreviewAngle angle = PreviewAngle.Standard)
         {
             try
             {
@@ -1255,7 +1617,7 @@ namespace Famille
                     if (tx.Start() != TransactionStatus.Started)
                         return;
 
-                    var bbox = GetModelBoundingBox(famDoc);
+                    var bbox = GetModelBoundingBox(famDoc, view);
                     if (bbox == null)
                     {
                         tx.RollBack();
@@ -1272,10 +1634,26 @@ namespace Famille
                     if (radius < 1e-6) radius = 10;
 
                     XYZ dir;
-                    if (ax >= ay && ax >= az) dir = new XYZ(-0.3, -1.0, 0.9);
-                    else if (ay >= ax && ay >= az) dir = new XYZ(-1.0, -0.3, 0.9);
-                    else dir = new XYZ(-1.0, -1.0, 0.6);
+                    if (ax >= ay && ax >= az) dir = new XYZ(0.7, -1.0, 0.65);
+                    else if (ay >= ax && ay >= az) dir = new XYZ(1.0, -0.7, 0.65);
+                    else dir = new XYZ(1.0, -1.0, 0.6);
 
+                    // Une caméra déterministe, sans exporter les quatre faces.
+                    if (angle == PreviewAngle.Auto)
+                    {
+                        var category = famDoc.OwnerFamily?.FamilyCategory?.Id;
+                        if (category == new ElementId(BuiltInCategory.OST_Windows) ||
+                            category == new ElementId(BuiltInCategory.OST_Doors) ||
+                            category == new ElementId(BuiltInCategory.OST_DuctTerminal))
+                            dir = new XYZ(1, -1, 0.9);
+                        else if (category == new ElementId(BuiltInCategory.OST_ElectricalEquipment))
+                            dir = new XYZ(-1, -1, 1);
+                        else if (category == new ElementId(BuiltInCategory.OST_PipeAccessory) && az >= Math.Max(ax, ay))
+                            dir = new XYZ(-0.56, -1, 0.31);
+                    }
+                    else if (angle == PreviewAngle.Turn90) dir = new XYZ(-dir.Y, dir.X, dir.Z);
+                    else if (angle == PreviewAngle.Turn180) dir = new XYZ(-dir.X, -dir.Y, dir.Z);
+                    else if (angle == PreviewAngle.Turn270) dir = new XYZ(dir.Y, -dir.X, dir.Z);
                     dir = dir.Normalize();
 
                     var eye = center + dir.Multiply(radius * 2.6);
@@ -1283,7 +1661,10 @@ namespace Famille
                     if (forward.GetLength() < 1e-6) forward = dir.Negate();
                     forward = forward.Normalize();
 
-                    try { view.SetOrientation(new ViewOrientation3D(eye, XYZ.BasisZ, forward)); } catch { }
+                    // Revit exige deux vecteurs orthogonaux pour cette orientation en plongée.
+                    var right = forward.CrossProduct(XYZ.BasisZ).Normalize();
+                    var up = right.CrossProduct(forward).Normalize();
+                    view.SetOrientation(new ViewOrientation3D(eye, up, forward));
 
                     if (useSectionBox)
                     {
@@ -1298,7 +1679,7 @@ namespace Famille
 
                     try { view.SaveOrientationAndLock(); } catch { }
 
-                    tx.Commit();
+                    CommitPreview(tx, log);
                 }
             }
             catch (Exception ex)
@@ -1323,18 +1704,21 @@ namespace Famille
             catch { }
         }
 
-        private static BoundingBoxXYZ GetModelBoundingBox(Document doc)
+        private static BoundingBoxXYZ GetModelBoundingBox(Document doc, View3D view)
         {
             BoundingBoxXYZ acc = null;
 
-            var elems = new FilteredElementCollector(doc)
+            // Les volumes simplifiés masqués ne doivent plus décider de l’angle de la photo.
+            var elems = new FilteredElementCollector(doc, view.Id)
                 .WhereElementIsNotElementType()
                 .ToElements();
 
             foreach (var e in elems)
             {
+                if (e is ConnectorElement || e is DatumPlane || e is View || e is CurveByPoints ||
+                    e.Category?.CategoryType != CategoryType.Model) continue;
                 BoundingBoxXYZ bb = null;
-                try { bb = e.get_BoundingBox(null); } catch { }
+                try { bb = e.get_BoundingBox(view); } catch { }
 
                 if (bb == null || bb.Min == null || bb.Max == null) continue;
 
@@ -1381,7 +1765,69 @@ namespace Famille
         // ==========================================================
         // Export image (✅ attente de création + attente de lisibilité)
         // ==========================================================
-        private static bool ExportViewToPngRobust(Document famDoc, View3D view, string targetPng, int pixelSize, ImageResolution resolution, Action<string> log)
+        private static void SetSolidBackground(View3D view, byte level)
+        {
+            var color = new Autodesk.Revit.DB.Color(level, level, level);
+            using var background = ViewDisplayBackground.CreateGradient(color, color, color);
+            view.SetBackground(background);
+        }
+
+        // Exporter le second fond dans la famille encore ouverte. Aucun nouvel
+        // angle, changement de type ou second chargement du RFA. Le groupe
+        // restaure le fond clair, y compris pour un nouvel essai ou le mode A/B.
+        private static string ProcessExport(Document doc, View3D view, string path, PreviewGenerationRequest req)
+        {
+            if (!req.MakeBackgroundTransparent || !req.TryImproveViewIfPossible)
+                return PreviewImageProcessor.ProcessChecked(path, req);
+
+            string dark = Path.Combine(Path.GetDirectoryName(path), "matte", "dark.png");
+            bool exported = false;
+            try
+            {
+                req.CancellationToken.ThrowIfCancellationRequested();
+                if (req.CanPublish?.Invoke() == false) return "cancelled";
+                using (var group = new TransactionGroup(doc, "Opacité de l’aperçu"))
+                {
+                    if (group.Start() == TransactionStatus.Started)
+                    {
+                        try
+                        {
+                            using var tx = new Transaction(doc, "Fond noir temporaire");
+                            if (tx.Start() == TransactionStatus.Started)
+                            {
+                                SetSolidBackground(view, 0);
+                                if (CommitPreview(tx, req.LogCallback) == TransactionStatus.Committed)
+                                    exported = ExportPreview(doc, view, dark, req);
+                            }
+                        }
+                        finally { group.RollBack(); }
+                    }
+                }
+                req.CancellationToken.ThrowIfCancellationRequested();
+                return exported ? PreviewImageProcessor.ProcessPairChecked(path, dark, req)
+                    : PreviewImageProcessor.ProcessChecked(path, req);
+            }
+            finally { TryDeleteFile(dark); }
+        }
+
+        private static bool ExportPreview(Document doc, View view, string path, PreviewGenerationRequest req)
+        {
+            // Le nettoyage ou un gabarit peut avoir rétabli les réglages de la vue.
+            // Ne jamais publier un rendu de l’éditeur avec toutes les variantes superposées.
+            if (req.TryImproveViewIfPossible)
+            {
+                if (view.DetailLevel != ViewDetailLevel.Fine ||
+                    view.TemporaryViewModes?.PreviewFamilyVisibility != PreviewFamilyVisibilityMode.On)
+                    throw new InvalidOperationException(UiLanguage.T(
+                        "Revit n’a pas appliqué le niveau Détaillé et l’aperçu de la visibilité. Image existante conservée.",
+                        "Revit did not apply Fine detail and family visibility preview. Existing image kept."));
+                SafeLog(req.LogCallback, UiLanguage.T("Détaillé · Aperçu de la visibilité activé",
+                    "Fine detail · Family visibility preview on"));
+            }
+            return ExportViewToPngRobust(doc, view, path, req.RevitExportPixelSize, req.RevitImageResolution, req.LogCallback);
+        }
+
+        private static bool ExportViewToPngRobust(Document famDoc, View view, string targetPng, int pixelSize, ImageResolution resolution, Action<string> log)
         {
             var outDir = Path.GetDirectoryName(targetPng) ?? string.Empty;
             if (string.IsNullOrWhiteSpace(outDir))
@@ -1435,7 +1881,7 @@ namespace Famille
             if (picked == null || !File.Exists(picked))
                 return false;
 
-            MoveOrReplace(picked, targetPng);
+            PreviewImageProcessor.MoveOrReplace(picked, targetPng);
 
             // ✅ attendre que le fichier final soit lisible (évite "Image manquante")
             WaitForFileReady(targetPng, 4000);
@@ -1443,16 +1889,38 @@ namespace Famille
             return File.Exists(targetPng);
         }
 
-        private static void MoveOrReplace(string source, string target)
+        private void PublishImage(string source, string target, PreviewGenerationRequest req, PreviewEntry entry)
         {
-            try
+            if (req.RejectedType != null || req.CancellationToken.IsCancellationRequested || req.CanPublish?.Invoke() == false) return;
+            string family = entry.FamilyPath;
+            string digest = PreviewRefresh.RenderedDigest(source);
+            if (entry.SourceStamp != PreviewRefresh.Stamp(family))
+                throw new IOException(UiLanguage.T("Famille modifiée pendant le rendu. Relancez l’export.",
+                    "Family changed during rendering. Run the export again."));
+
+            if (req.SmartRefresh)
             {
-                if (File.Exists(target)) File.Delete(target);
-                File.Move(source, target);
+                // Relire la preuve juste avant publication, y compris après un long dialogue A/B.
+                var state = PreviewRefresh.Assess(family, target, req.FamiliesRoot, req.TargetRoot);
+                if (state == PreviewState.Missing) File.Move(source, target);
+                else if (state == PreviewState.Stale) File.Replace(source, target, null);
+                else
+                {
+                    SafeLog(req.LogCallback, UiLanguage.T("Image conservée : ", "Image preserved: ") + target);
+                    return;
+                }
             }
-            catch
+            else if ((_resolvedOverwriteMode ?? req.OverwriteMode) == PreviewOverwriteMode.OverwriteAll)
+                PreviewImageProcessor.MoveOrReplace(source, target);
+            else
+                File.Move(source, target);
+
+            req.Written++;
+            try { PreviewRefresh.Record(family, target, entry.SourceStamp, digest, entry.Angle); }
+            catch (Exception ex)
             {
-                try { File.Copy(source, target, overwrite: true); } catch { }
+                SafeLog(req.LogCallback, UiLanguage.T("Suivi indisponible, image protégée : ",
+                    "Tracking unavailable, image protected: ") + target + " — " + ex.Message);
             }
         }
 
@@ -1498,6 +1966,8 @@ namespace Famille
         // ==========================================================
         private bool ShouldWriteTarget(string targetPng, PreviewEntry entry, PreviewGenerationRequest req, UIApplication uiapp)
         {
+            if (req.SmartRefresh)
+                return PreviewRefresh.CanReplace(entry.FamilyPath, targetPng, req.FamiliesRoot, req.TargetRoot);
             if (!File.Exists(targetPng))
                 return true;
 
@@ -1569,53 +2039,23 @@ namespace Famille
         // ==========================================================
         // Paths
         // ==========================================================
-        private static string GetTargetPath(PreviewEntry entry, string targetRoot)
-        {
-            var relative = string.IsNullOrWhiteSpace(entry.RelativePath)
-                ? Path.GetFileName(entry.FamilyPath) ?? "preview.png"
-                : entry.RelativePath;
-
-            var mirrorPath = Path.Combine(targetRoot, relative);
-            return Path.ChangeExtension(mirrorPath, ".png");
-        }
-
-        private static string GetRelativePathPortable(string baseDir, string fullPath)
-        {
-            try
-            {
-                if (string.IsNullOrWhiteSpace(baseDir) || string.IsNullOrWhiteSpace(fullPath))
-                    return Path.GetFileName(fullPath);
-
-                if (!baseDir.EndsWith(Path.DirectorySeparatorChar.ToString()))
-                    baseDir += Path.DirectorySeparatorChar;
-
-                var baseUri = new Uri(baseDir);
-                var fullUri = new Uri(fullPath);
-
-                var relUri = baseUri.MakeRelativeUri(fullUri);
-                var rel = Uri.UnescapeDataString(relUri.ToString()).Replace('/', Path.DirectorySeparatorChar);
-                return rel;
-            }
-            catch
-            {
-                return Path.GetFileName(fullPath);
-            }
-        }
-
         // ==========================================================
         // Progress & logs
         // ==========================================================
-        private static void PublishProgress(PreviewGenerationRequest req, int completed, int total, string current, bool isCompleted = false, bool isCanceled = false)
+        private static void PublishProgress(PreviewGenerationRequest req, int completed, int total, string current, bool isCompleted = false, bool isCanceled = false, string stopReason = null)
         {
             try
             {
                 req.ProgressCallback?.Invoke(new PreviewGenerationProgress
                 {
                     Completed = completed,
+                    Failed = req.Failed,
+                    Written = req.Written,
                     Total = total,
                     CurrentFile = current,
                     IsCompleted = isCompleted,
-                    IsCanceled = isCanceled
+                    IsCanceled = isCanceled,
+                    StopReason = stopReason
                 });
             }
             catch { }
@@ -1627,494 +2067,11 @@ namespace Famille
         }
 
         // ==========================================================
-        // Pixels / processing
-        // ==========================================================
-        private struct Rgba { public byte R, G, B, A; }
-
-        private static bool CenterContentAndPadToSquare_NoScale_Pixels(
-            string pngPath,
-            bool transparentBackground,
-            int sampleSize,
-            byte tolerance,
-            double marginFactor,
-            Action<string> log)
-        {
-            try
-            {
-                var src = LoadPngAsBgra32(pngPath);
-                if (src == null) return false;
-
-                int w = src.PixelWidth;
-                int h = src.PixelHeight;
-                int stride = w * 4;
-
-                var pixels = new byte[h * stride];
-                src.CopyPixels(pixels, stride, 0);
-
-                var bg = EstimateBackgroundFromCorners(pixels, w, h, stride, Math.Max(2, sampleSize));
-
-                if (!TryFindContentBounds(pixels, w, h, stride, bg, tolerance, out int minX, out int minY, out int maxX, out int maxY))
-                    return false;
-
-                int contentW = maxX - minX + 1;
-                int contentH = maxY - minY + 1;
-                int margin = (int)(Math.Max(contentW, contentH) * Clamp(marginFactor, 0, 0.30));
-
-                int cropX = Math.Max(0, minX - margin);
-                int cropY = Math.Max(0, minY - margin);
-                int cropW = Math.Min(w - cropX, contentW + 2 * margin);
-                int cropH = Math.Min(h - cropY, contentH + 2 * margin);
-
-                byte[] cropPixels = new byte[cropH * cropW * 4];
-                for (int y = 0; y < cropH; y++)
-                {
-                    Buffer.BlockCopy(
-                        pixels,
-                        ((cropY + y) * stride) + (cropX * 4),
-                        cropPixels,
-                        y * (cropW * 4),
-                        cropW * 4);
-                }
-
-                int size = Math.Max(cropW, cropH);
-                byte[] outPixels = new byte[size * size * 4];
-
-                if (!transparentBackground)
-                {
-                    for (int i = 0; i < outPixels.Length; i += 4)
-                    {
-                        outPixels[i + 0] = 255;
-                        outPixels[i + 1] = 255;
-                        outPixels[i + 2] = 255;
-                        outPixels[i + 3] = 255;
-                    }
-                }
-
-                int offX = (size - cropW) / 2;
-                int offY = (size - cropH) / 2;
-                int outStride = size * 4;
-                int cropStride = cropW * 4;
-
-                for (int y = 0; y < cropH; y++)
-                {
-                    Buffer.BlockCopy(
-                        cropPixels,
-                        y * cropStride,
-                        outPixels,
-                        ((offY + y) * outStride) + (offX * 4),
-                        cropStride);
-                }
-
-                var wb = new WriteableBitmap(size, size,
-                    src.DpiX > 0 ? src.DpiX : 96,
-                    src.DpiY > 0 ? src.DpiY : 96,
-                    PixelFormats.Bgra32, null);
-
-                wb.WritePixels(new Int32Rect(0, 0, size, size), outPixels, outStride, 0);
-                SaveBitmapSourceAsPng(wb, pngPath);
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                SafeLog(log, $"⚠️ PostProcess 1:1 échec {Path.GetFileName(pngPath)} : {ex.Message}");
-                return false;
-            }
-        }
-
-        private static void ApplyBackgroundTransparency_Pixels(
-            string pngPath,
-            byte tolerance,
-            bool preserveSemiTransparent,
-            Action<string> log)
-        {
-            try
-            {
-                var src = LoadPngAsBgra32(pngPath);
-                if (src == null) return;
-
-                int w = src.PixelWidth;
-                int h = src.PixelHeight;
-                int stride = w * 4;
-
-                byte[] px = new byte[h * stride];
-                src.CopyPixels(px, stride, 0);
-
-                var bg = EstimateBackgroundByDominantColor(px, w, h, stride);
-
-                const byte alphaBgThreshold = 8;
-
-                for (int y = 0; y < h; y++)
-                {
-                    int row = y * stride;
-                    for (int x = 0; x < w; x++)
-                    {
-                        int i = row + x * 4;
-                        byte b = px[i + 0];
-                        byte g = px[i + 1];
-                        byte r = px[i + 2];
-                        byte a = px[i + 3];
-
-                        if (preserveSemiTransparent && a < 255 && a > alphaBgThreshold)
-                            continue;
-
-                        bool nearBg =
-                            a <= alphaBgThreshold ||
-                            (Math.Abs(r - bg.R) <= tolerance &&
-                             Math.Abs(g - bg.G) <= tolerance &&
-                             Math.Abs(b - bg.B) <= tolerance);
-
-                        if (nearBg)
-                            px[i + 3] = 0;
-                    }
-                }
-
-                var wb = new WriteableBitmap(w, h,
-                    src.DpiX > 0 ? src.DpiX : 96,
-                    src.DpiY > 0 ? src.DpiY : 96,
-                    PixelFormats.Bgra32, null);
-
-                wb.WritePixels(new Int32Rect(0, 0, w, h), px, stride, 0);
-                SaveBitmapSourceAsPng(wb, pngPath);
-            }
-            catch (Exception ex)
-            {
-                SafeLog(log, $"ℹ️ Fond transparent : {Path.GetFileName(pngPath)} : {ex.Message}");
-            }
-        }
-
-        private static Rgba EstimateBackgroundByDominantColor(byte[] px, int w, int h, int stride)
-        {
-            var dict = new Dictionary<int, int>(capacity: 4096);
-            int step = 2;
-
-            for (int y = 0; y < h; y += step)
-            {
-                int row = y * stride;
-                for (int x = 0; x < w; x += step)
-                {
-                    int i = row + x * 4;
-                    byte b = px[i + 0];
-                    byte g = px[i + 1];
-                    byte r = px[i + 2];
-                    byte a = px[i + 3];
-
-                    if (a < 10) continue;
-
-                    int qb = b >> 3;
-                    int qg = g >> 3;
-                    int qr = r >> 3;
-
-                    int key = (qr << 10) | (qg << 5) | qb;
-
-                    dict.TryGetValue(key, out int c);
-                    dict[key] = c + 1;
-                }
-            }
-
-            if (dict.Count == 0)
-                return new Rgba { R = 255, G = 255, B = 255, A = 255 };
-
-            int bestKey = dict.OrderByDescending(kv => kv.Value).First().Key;
-
-            byte R = (byte)(((bestKey >> 10) & 31) * 8 + 4);
-            byte G = (byte)(((bestKey >> 5) & 31) * 8 + 4);
-            byte B = (byte)((bestKey & 31) * 8 + 4);
-
-            return new Rgba { R = R, G = G, B = B, A = 255 };
-        }
-
-        private static Rgba EstimateBackgroundFromCorners(byte[] px, int w, int h, int stride, int sample)
-        {
-            long r = 0, g = 0, b = 0, a = 0;
-            long count = 0;
-
-            void Accum(int startX, int startY)
-            {
-                int endX = Math.Min(w, startX + sample);
-                int endY = Math.Min(h, startY + sample);
-
-                for (int y = startY; y < endY; y++)
-                {
-                    int row = y * stride;
-                    for (int x = startX; x < endX; x++)
-                    {
-                        int i = row + x * 4;
-                        b += px[i + 0];
-                        g += px[i + 1];
-                        r += px[i + 2];
-                        a += px[i + 3];
-                        count++;
-                    }
-                }
-            }
-
-            Accum(0, 0);
-            Accum(Math.Max(0, w - sample), 0);
-            Accum(0, Math.Max(0, h - sample));
-            Accum(Math.Max(0, w - sample), Math.Max(0, h - sample));
-
-            if (count <= 0) return new Rgba { R = 255, G = 255, B = 255, A = 255 };
-
-            return new Rgba
-            {
-                R = (byte)(r / count),
-                G = (byte)(g / count),
-                B = (byte)(b / count),
-                A = (byte)(a / count)
-            };
-        }
-
-        private static bool TryFindContentBounds(byte[] px, int w, int h, int stride, Rgba bg, byte tol,
-            out int minX, out int minY, out int maxX, out int maxY)
-        {
-            minX = w; minY = h; maxX = -1; maxY = -1;
-
-            const byte alphaBgThreshold = 8;
-
-            for (int y = 0; y < h; y++)
-            {
-                int row = y * stride;
-                for (int x = 0; x < w; x++)
-                {
-                    int i = row + x * 4;
-                    byte b = px[i + 0];
-                    byte g = px[i + 1];
-                    byte r = px[i + 2];
-                    byte a = px[i + 3];
-
-                    bool isBg =
-                        a <= alphaBgThreshold ||
-                        (Math.Abs(r - bg.R) <= tol &&
-                         Math.Abs(g - bg.G) <= tol &&
-                         Math.Abs(b - bg.B) <= tol);
-
-                    if (!isBg)
-                    {
-                        if (x < minX) minX = x;
-                        if (y < minY) minY = y;
-                        if (x > maxX) maxX = x;
-                        if (y > maxY) maxY = y;
-                    }
-                }
-            }
-
-            return maxX >= 0 && maxY >= 0;
-        }
-
-        private static double Clamp(double v, double min, double max) => v < min ? min : (v > max ? max : v);
-
-        // ==========================================================
-        // Downscale Lanczos3 (net)
-        // ==========================================================
-        private sealed class Kernel1D { public int[] Idx; public double[] W; }
-
-        private static void DownscaleSquarePng_Lanczos3(string pngPath, int targetSize, Action<string> log)
-        {
-            try
-            {
-                var src = LoadPngAsBgra32(pngPath);
-                if (src == null) return;
-
-                int w = src.PixelWidth;
-                int h = src.PixelHeight;
-
-                if (w != h) return;
-                if (targetSize <= 0) return;
-                if (w <= targetSize) return;
-
-                int srcStride = w * 4;
-                byte[] spx = new byte[h * srcStride];
-                src.CopyPixels(spx, srcStride, 0);
-
-                int tw = targetSize;
-                int th = targetSize;
-                int dstStride = tw * 4;
-                byte[] dpx = new byte[th * dstStride];
-
-                const double a = 3.0;
-                double scale = (double)w / tw;
-
-                Kernel1D[] kx = BuildLanczosKernels(tw, w, scale, a);
-                Kernel1D[] ky = BuildLanczosKernels(th, h, scale, a);
-
-                for (int y = 0; y < th; y++)
-                {
-                    var kyY = ky[y];
-                    int outRow = y * dstStride;
-
-                    for (int x = 0; x < tw; x++)
-                    {
-                        var kxX = kx[x];
-
-                        double sumA = 0.0;
-                        double sumPr = 0.0;
-                        double sumPg = 0.0;
-                        double sumPb = 0.0;
-
-                        for (int iy = 0; iy < kyY.Idx.Length; iy++)
-                        {
-                            int sy = kyY.Idx[iy];
-                            double wy = kyY.W[iy];
-                            int srcRow = sy * srcStride;
-
-                            for (int ix = 0; ix < kxX.Idx.Length; ix++)
-                            {
-                                int sx = kxX.Idx[ix];
-                                double wxy = wy * kxX.W[ix];
-
-                                int si = srcRow + sx * 4;
-
-                                byte b = spx[si + 0];
-                                byte g = spx[si + 1];
-                                byte r = spx[si + 2];
-                                byte A = spx[si + 3];
-
-                                double a01 = A / 255.0;
-
-                                sumA += a01 * wxy;
-                                sumPr += (r * a01) * wxy;
-                                sumPg += (g * a01) * wxy;
-                                sumPb += (b * a01) * wxy;
-                            }
-                        }
-
-                        int di = outRow + x * 4;
-
-                        if (sumA > 1e-9)
-                        {
-                            double invA = 1.0 / sumA;
-
-                            dpx[di + 2] = (byte)ClampByte(sumPr * invA);
-                            dpx[di + 1] = (byte)ClampByte(sumPg * invA);
-                            dpx[di + 0] = (byte)ClampByte(sumPb * invA);
-                            dpx[di + 3] = (byte)ClampByte(sumA * 255.0);
-                        }
-                        else
-                        {
-                            dpx[di + 0] = 0;
-                            dpx[di + 1] = 0;
-                            dpx[di + 2] = 0;
-                            dpx[di + 3] = 0;
-                        }
-                    }
-                }
-
-                var wb = new WriteableBitmap(tw, th,
-                    src.DpiX > 0 ? src.DpiX : 96,
-                    src.DpiY > 0 ? src.DpiY : 96,
-                    PixelFormats.Bgra32, null);
-
-                wb.WritePixels(new Int32Rect(0, 0, tw, th), dpx, dstStride, 0);
-                SaveBitmapSourceAsPng(wb, pngPath);
-            }
-            catch (Exception ex)
-            {
-                SafeLog(log, $"ℹ️ Downscale Lanczos3 : {Path.GetFileName(pngPath)} : {ex.Message}");
-            }
-        }
-
-        private static Kernel1D[] BuildLanczosKernels(int dstSize, int srcSize, double scale, double a)
-        {
-            var kernels = new Kernel1D[dstSize];
-
-            for (int i = 0; i < dstSize; i++)
-            {
-                double center = (i + 0.5) * scale - 0.5;
-
-                int left = (int)Math.Floor(center - a + 1);
-                int right = (int)Math.Floor(center + a);
-
-                int len = right - left + 1;
-                var idx = new int[len];
-                var w = new double[len];
-
-                double sum = 0.0;
-
-                for (int k = 0; k < len; k++)
-                {
-                    int s = left + k;
-
-                    int sc = s < 0 ? 0 : (s >= srcSize ? srcSize - 1 : s);
-                    idx[k] = sc;
-
-                    double x = center - s;
-                    double wk = Lanczos(x, a);
-                    w[k] = wk;
-                    sum += wk;
-                }
-
-                if (Math.Abs(sum) > 1e-12)
-                {
-                    for (int k = 0; k < len; k++)
-                        w[k] /= sum;
-                }
-
-                kernels[i] = new Kernel1D { Idx = idx, W = w };
-            }
-
-            return kernels;
-        }
-
-        private static double Lanczos(double x, double a)
-        {
-            double ax = Math.Abs(x);
-            if (ax < 1e-12) return 1.0;
-            if (ax >= a) return 0.0;
-            return Sinc(x) * Sinc(x / a);
-        }
-
-        private static double Sinc(double x)
-        {
-            double pix = Math.PI * x;
-            return Math.Sin(pix) / pix;
-        }
-
-        private static int ClampByte(double v)
-        {
-            int iv = (int)Math.Round(v);
-            if (iv < 0) return 0;
-            if (iv > 255) return 255;
-            return iv;
-        }
-
-        // ==========================================================
-        // Bitmap IO
-        // ==========================================================
-        private static BitmapSource LoadPngAsBgra32(string path)
-        {
-            if (!File.Exists(path)) return null;
-
-            BitmapSource frame;
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            {
-                var decoder = new PngBitmapDecoder(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                frame = decoder.Frames[0];
-            }
-
-            return new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
-        }
-
-        private static void SaveBitmapSourceAsPng(BitmapSource source, string path)
-        {
-            var tmp = path + ".tmp";
-            using (var outFs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-            {
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(source));
-                encoder.Save(outFs);
-            }
-
-            try { File.Delete(path); } catch { }
-            try { File.Move(tmp, path); } catch { }
-        }
-
-        // ==========================================================
         // Version check
         // ==========================================================
         private static bool IsSavedInNewerRevitVersion(Autodesk.Revit.ApplicationServices.Application app, string filePath)
         {
-            var bfi = BasicFileInfo.Extract(filePath);
+            using var bfi = BasicFileInfo.Extract(filePath);
             if (bfi == null) return false;
 
             if (!int.TryParse(app.VersionNumber, out int appYear)) return false;

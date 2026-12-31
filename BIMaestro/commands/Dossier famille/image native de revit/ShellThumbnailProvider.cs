@@ -41,50 +41,53 @@ namespace Famille
 
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
 
+        // Une extension de l'Explorateur peut ne jamais répondre. Limiter le nombre
+        // d'appels COM en vol, même après expiration du délai côté navigateur.
+        private static readonly SemaphoreSlim Slots = new(4);
+
         public static bool TryGetThumbnail(string path, int size, out BitmapSource bmp)
         {
-            BitmapSource localBmp = null;
-            Exception error = null;
-            var done = new AutoResetEvent(false);
-
-            var t = new Thread(() =>
+            bmp = null;
+            if (!Slots.Wait(250)) return false;
+            BitmapSource result = null;
+            var worker = new Thread(() =>
             {
+                IShellItemImageFactory factory = null;
+                IntPtr handle = IntPtr.Zero;
                 try
                 {
-                    var iid = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
-                    SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out IShellItemImageFactory factory);
-
-                    var sz = new SIZE { cx = size, cy = size };
-                    factory.GetImage(sz,
-                        SIIGBF.BIGGERSIZEOK | SIIGBF.RESIZETOFIT | SIIGBF.THUMBNAILONLY,
-                        out var hbm);
-
-                    if (hbm != IntPtr.Zero)
-                    {
-                        var src = Imaging.CreateBitmapSourceFromHBitmap(
-                            hbm, IntPtr.Zero, Int32Rect.Empty,
-                            BitmapSizeOptions.FromWidthAndHeight(size, size));
-
-                        DeleteObject(hbm);
-
-                        if (src != null)
-                        {
-                            src.Freeze();
-                            localBmp = src;
-                        }
-                    }
+                    var iid = typeof(IShellItemImageFactory).GUID;
+                    SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out factory);
+                    factory.GetImage(new SIZE { cx = size, cy = size },
+                        SIIGBF.BIGGERSIZEOK | SIIGBF.THUMBNAILONLY, out handle);
+                    if (handle == IntPtr.Zero) return;
+                    var source = Imaging.CreateBitmapSourceFromHBitmap(handle, IntPtr.Zero,
+                        Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                    source.Freeze();
+                    result = source;
                 }
-                catch (Exception ex) { error = ex; }
-                finally { done.Set(); }
-            });
+                catch { /* Pas de fournisseur de vignettes installé. */ }
+                finally
+                {
+                    if (handle != IntPtr.Zero) DeleteObject(handle);
+                    try { if (factory != null) Marshal.ReleaseComObject(factory); } catch { }
+                    Slots.Release();
+                }
+            }) { IsBackground = true };
 
-            t.IsBackground = true;
-            t.SetApartmentState(ApartmentState.STA);
-            t.Start();
-            done.WaitOne();
-
-            bmp = localBmp;
-            return bmp != null && error == null;
+            try
+            {
+                worker.SetApartmentState(ApartmentState.STA);
+                worker.Start();
+            }
+            catch
+            {
+                Slots.Release();
+                return false;
+            }
+            if (!worker.Join(3000)) return false;
+            bmp = result;
+            return bmp != null;
         }
     }
 }

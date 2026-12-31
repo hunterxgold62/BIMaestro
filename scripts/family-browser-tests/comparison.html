@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIMaestro · Contrôle des aperçus</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f6;color:#162e3a;font:15px/1.45 "Segoe UI",sans-serif}main{max-width:1180px;margin:auto;padding:28px 4vw}header{border-top:5px solid #09776a;padding:20px 0 12px}small,figcaption,.muted{color:#536670;font-size:13px}h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em;margin:4px 0}h2{font-size:20px;letter-spacing:-.02em;margin:0 0 6px;overflow-wrap:anywhere}p{margin:6px 0}#stats{font-size:17px;font-weight:600;color:#097064}summary{cursor:pointer;font-weight:600}details{max-width:86ch;padding:8px 0 16px}
+nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;position:sticky;top:0;background:#f3f5f6;padding:12px 0;border-bottom:1px solid #c6d3d9;z-index:1}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid #b6c7cb;padding:8px 12px;border-radius:6px;cursor:pointer}input{flex:1;min-width:160px;cursor:text}button:hover,select:hover{border-color:#097064}button:disabled{opacity:.5;cursor:default}
+article{background:white;border:1px solid #d6dee1;border-radius:10px;margin:18px 0;padding:20px}section{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:18px;margin-top:12px}figure{margin:0;min-width:0}figure button{display:block;width:100%;margin:7px 0;padding:0;aspect-ratio:1;border-color:#e3e7e9;overflow:hidden}img{background:#fff;object-fit:contain;display:block;width:100%;height:100%}.grey img{background:#dde3e5}figcaption{font-variant-numeric:tabular-nums}strong{font-weight:600}b{color:#097064}.warn{color:#934915}dialog{border:none;border-radius:8px;max-width:98vw;padding:16px}dialog img{width:min(85vw,74vh);height:min(85vw,74vh)}dialog::backdrop{background:#0d222bd4}footer{display:flex;justify-content:center;align-items:center;gap:14px}
+@media(max-width:650px){section{gap:7px}article{padding:10px}figure{font-size:13px}figcaption{font-size:12px}nav{position:static}}
+</style>
+<main><header><small>BIMaestro &nbsp; / &nbsp; Navigateur de familles</small>
+<h1>Contrôle des aperçus HD</h1><p id="stats"></p></header>
+<details><summary>Comment lire les résultats</summary>
+<p>Chaque famille est associée à sa photo par son sous-dossier et son nom. Les images absentes ne sont pas notées. Cliquez sur une image pour l’agrandir.</p>
+<p>La ressemblance sur 100 compare les silhouettes recentrées et mises à la même échelle sur une grille de 96 × 96 pixels. Les blancs presque purs sont assimilés au fond dans la grille, car la photo peut être transparente et le rendu opaque. La forme et la luminosité des zones communes pèsent 65 % du score. Les 35 % restants comparent les tons sur fond blanc pour limiter l’effet de la transparence. Un symbole en plan et une vue 3D peuvent donc avoir un score faible tout en étant justes.</p>
+<p>Le cadrage mesure la plus grande dimension de l’objet rapportée au grand côté de l’image. Le contraste est l’écart type de luminosité sur 255. Les noirs sont les pixels de luminosité inférieure à 24 sur la surface visible. Le décalage mesure la distance entre le centre de la masse visible et le centre du cadre, en pourcentage par axe.</p>
+<p>Un gain de dix points après un miroir horizontal ou une rotation de 90°, 180° ou 270° suggère une autre orientation. Une silhouette beaucoup plus dense peut signaler un volume parasite. Ces indices demandent un contrôle visuel. Le rapport ne change aucune image.</p>
+</details>
+<nav><select id="mode" aria-label="État"><option value="paired">Comparées</option><option value="check">À vérifier</option><option value="gain">Gain de 10 points ou plus</option><option value="missing">Sans comparaison</option><option value="all">Toutes</option></select>
+<input type="search" id="search" placeholder="Nom ou dossier…" aria-label="Nom ou dossier">
+<label><input id="grey" type="checkbox"> Fond gris</label><span id="count"></span></nav>
+<div id="list"></div><footer><button id="prev">Précédent</button><span id="page"></span><button id="next">Suivant</button></footer>
+</main><dialog id="zoom"><form method="dialog"><button>Fermer</button></form><img alt=""></dialog>
+<script>
+'use strict';
+const {rows,withOld} = __DATA__;
+const get = id=>document.getElementById(id);
+function append(parent,tag,value,cls) {
+  const node=document.createElement(tag);
+  node.textContent=value;
+  if(cls) node.className=cls;
+  parent.append(node);
+  return node;
+}
+const fmt = n=>(n/10).toLocaleString('fr-FR')+' %';
+const norm = s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const flag = r=>Boolean(r.now?.flags.length||r.ref?.error||r.current?.error||r.old?.error);
+function picture(parent,label,m,comparison){
+  const fig=append(parent,'figure','');
+  append(fig,'strong',label);
+  if(!m || m.error){
+    append(fig,'p',m?'Illisible ou vide · '+m.error:'Image absente','muted');
+    return;
+  }
+  const btn=append(fig,'button','');
+  const img=append(btn,'img','');
+  img.alt=label;
+  img.src='data:image/png;base64,'+m.data;
+  btn.onclick=()=>{get('zoom').querySelector('img').src=img.src;get('zoom').showModal()};
+  const cap=append(fig,'figcaption','');
+  if(comparison) append(cap,'b','Ressemblance '+comparison.score+'/100');
+  else append(cap,'b',m.width+' × '+m.height+' px');
+  append(cap,'div','Cadrage '+fmt(m.span)+' · Noirs '+fmt(m.dark));
+  append(cap,'div','Contraste '+m.contrast+' · Décalage '+fmt(m.dx)+' / '+fmt(m.dy));
+  if(comparison && comparison.rotation>=comparison.score+10) append(cap,'div','Après rotation '+comparison.rotation+'/100');
+  if(comparison && comparison.flip>=comparison.score+10) append(cap,'div','Avec miroir '+comparison.flip+'/100');
+}
+function card(r){
+  const item=append(get('list'),'article','');
+  const parts=r.name.split(/[\\/]/);
+  const title=parts.pop().replace(/\.rfa$/i,'');
+  append(item,'small',parts.join(' / '));
+  append(item,'h2',title);
+  const issues=r.now?.flags.join(' · ');
+  append(item,'p',!r.now?'Comparaison indisponible':issues||'Aucune alerte automatique',issues?'warn':'muted');
+  if(r.now && r.before) {
+    const delta=r.now.score-r.before.score;
+    const prefix=delta>0?'+':'';
+    append(item,'small', 'Évolution de la ressemblance avec la photo manuelle  '+prefix+delta+' / 100');
+  }
+  const grid=append(item,'section','');
+  grid.style.setProperty('--cols',withOld?3:2);
+  picture(grid,'Photo manuelle',r.ref);
+  if(withOld) picture(grid,'Ancien rendu',r.old,r.before);
+  picture(grid,'Nouveau rendu',r.current,r.now);
+}
+const pairs=rows.filter(r=>r.now).length;
+get('stats').textContent=rows.length+' familles  ·  '+rows.filter(r=>r.ref?.data).length+' références  ·  '+pairs+' comparaisons  ·  '+rows.filter(flag).length+' à vérifier';
+rows.sort((a,b)=>Number(flag(b))-Number(flag(a)) || (a.now?.score??101)-(b.now?.score??101));
+let page=0;
+const size=8;
+if(!pairs)get('mode').value='all';
+function draw(){
+  const q=norm(get('search').value), mode=get('mode').value;
+  const found=rows.filter(r=>norm(r.name).includes(q) && ({paired:r.now,all:true,check:flag(r),gain:r.before && r.now && r.now.score >= r.before.score+10,missing:!r.now})[mode]);
+  get('list').replaceChildren();
+  found.slice(page*size,(page+1)*size).forEach(card);
+  get('count').textContent=found.length+' résultats';
+  get('page').textContent=found.length?(page+1)+' / '+Math.ceil(found.length/size):'Aucun résultat';
+  get('prev').disabled=!page;
+  get('next').disabled=(page+1)*size>=found.length;
+}
+get('search').oninput=get('mode').onchange=()=>{page=0;draw()};
+get('grey').onchange=e=>document.body.classList.toggle('grey',e.target.checked);
+get('prev').onclick=()=>{page--;draw();window.scrollTo(0,0)};
+get('next').onclick=()=>{page++;draw();window.scrollTo(0,0)};
+draw();
+</script></html>

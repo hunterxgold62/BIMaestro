@@ -1,7 +1,6 @@
 ﻿using Autodesk.Revit.UI;
 using BIMaestro.Localization;
 using BIMaestro.UI;
-using Famille.Orbit3D;
 using Microsoft.Win32;
 using Newtonsoft.Json;
 using System;
@@ -37,9 +36,9 @@ namespace Famille
         private const string FavoritesCollectionName = "Favoris";
 
         // ===== Chemins =====
-        private string rootFolderPath = @"\\intranet.cabinet-merlin.fr\groupe-merlin\Gerland-Energie\Affaires\0-Boîte à outils Revit\0-Bibliothèque\A-Famille Revit";
-        private string familiesFolder = @"\\intranet.cabinet-merlin.fr\groupe-merlin\Gerland-Energie\Affaires\0-Boîte à outils Revit\0-Bibliothèque\A-Famille Revit";
-        private string imagesFolder = @"\\intranet.cabinet-merlin.fr\groupe-merlin\Gerland-Energie\Affaires\0-Boîte à outils Revit\0-Bibliothèque\B-Famille Revit Image";
+        private string rootFolderPath = string.Empty;
+        private string familiesFolder = string.Empty;
+        private string imagesFolder = string.Empty;
         private string previewSourceFolder;
         private string previewTargetFolder;
         private string _tutorialOriginalFamiliesFolder;
@@ -50,15 +49,14 @@ namespace Famille
         private readonly Dictionary<string, bool> _tutorialFavoriteOriginalStates =
             new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private string _tutorialImageSessionFolder;
-        private bool _tutorialAwaitingPreviewClose;
         private bool _tutorialRestoreWhenPreviewCompletes;
 
         private readonly string favoritesFile = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Navigateur de Familles"), "Favorites.txt");
         private readonly string configFile = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Navigateur de Familles"), "Config.txt");
         private readonly string pathsFile = Path.Combine(global::BIMaestro.Storage.PreferenceStorage.Folder("Navigateur de Familles"), "CheminsFamille.json");
         private readonly string workFolder = Path.Combine(global::BIMaestro.Storage.UserDataStorage.Root, "FamilleRevit");
-        private List<string> _newFamilyPaths = new();
-        private List<string> _updatedFamilyPaths = new();
+        private List<FamilyIndexService.Entry> _newFamilies = new();
+        private List<FamilyIndexService.Entry> _updatedFamilies = new();
         private FreshnessFolderKind _activeFreshnessFolder;
 
         // Cache de vignettes (disque)
@@ -85,7 +83,6 @@ namespace Famille
         private List<FamilyItem> allFamilies = new();
         private List<FamilyItem> displayedFamilies = new();
         private string currentFolderPath;
-        private readonly int _revitMajorVersion;
 
         public ObservableCollection<FolderBreadcrumb> BreadcrumbItems { get; } = new();
         public string RootFolderName => System.IO.Path.GetFileName(rootFolderPath);
@@ -194,12 +191,11 @@ namespace Famille
         // Pagination & recherche
         private const int PageSize = 60;
         private const int ScrollTopActionThreshold = 16;
-        private const int FolderSearchUiBatchSize = 6;
-        private const int FolderSearchUiPauseMs = 15;
         private int _nextIndex = 0;
         private List<FamilyItem> _currentResult = new();
         private int _groupedVisualLoadVersion;
-        private int _folderSearchVersion;
+        private readonly Queue<(string Title, int End)> _groupEnds = new();
+        private int _currentGroupStart;
         private ObservableCollection<FamilySearchGroup> _activeSearchGroups;
         private readonly DispatcherTimer _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         private CancellationTokenSource _searchCts = new CancellationTokenSource();
@@ -207,17 +203,37 @@ namespace Famille
 
         // Index global (auto)
         private FamilyIndexService _index;
+        internal FamilyIndexService LibraryIndex => _index;
+
+        private void LibraryDiagnostic_Click(object sender, RoutedEventArgs e)
+        {
+            var current = _index;
+            if (current == null)
+            {
+                MessageBox.Show(this, UiLanguage.T("Choisissez d’abord votre dossier de familles.", "Choose your family folder first."));
+                return;
+            }
+            int.TryParse(FamilyBrowserCommand.uiapp?.Application?.VersionNumber, out var version);
+            var dialog = new FamilyDiagnosticsWindow(current, version) { Owner = this };
+            if (dialog.ShowDialog() == true && dialog.SelectedPath != null && current == _index && !IsClosed)
+            {
+                var folder = Path.GetDirectoryName(dialog.SelectedPath);
+                if (Directory.Exists(folder))
+                {
+                    FoldersTabItem.IsSelected = true;
+                    NavigateToFolder(folder);
+                }
+            }
+        }
         private bool _globalSearchMode = false;
 
         // Concurrence & cache mémoire pour images
         private static readonly System.Threading.SemaphoreSlim _thumbGate = new(4);
-        private static readonly Dictionary<string, ImageSource> _bitmapCache =
+        private readonly BrowserThumbnails _bitmapCache = new();
+        private volatile int _visualVersion;
+        private readonly Dictionary<string, Task<FamilyPartAtomMeta>> _metadata =
             new(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, FamilyPartAtomMeta> _metadataCache =
-            new(StringComparer.OrdinalIgnoreCase);
-        private static readonly HashSet<string> _metadataPending =
-            new(StringComparer.OrdinalIgnoreCase);
-        private static readonly object _metadataLock = new();
+        private readonly SemaphoreSlim _metadataGate = new(3);
         private static readonly object _documentationLock = new();
         private static readonly Dictionary<string, List<FamilyDocumentLink>> _documentationCache =
             new(StringComparer.OrdinalIgnoreCase);
@@ -245,14 +261,9 @@ namespace Famille
         {
             ThemeManager.EnsureThemeLoaded();
             InitializeComponent();
+            StateChanged += (_, __) => QueueVisiblePreviews();
             DataContext = this;
             InitializeAiTab();
-
-            if (FamilyBrowserCommand.uiapp?.Application?.VersionNumber != null &&
-                int.TryParse(FamilyBrowserCommand.uiapp.Application.VersionNumber, out var major))
-            {
-                _revitMajorVersion = major;
-            }
 
             if (AlwaysOnTopSwitch != null)
             {
@@ -263,7 +274,6 @@ namespace Famille
 
             loadingCatalog?.Invoke();
             LoadSavedPaths();
-            SetPreviewFolders(familiesFolder, imagesFolder);
             if (useTutorialCatalog && !BeginTutorialCatalog())
                 throw new InvalidOperationException("Le catalogue de familles de formation est introuvable. Réinstalle BIMaestro avec les fichiers de démonstration.");
 
@@ -276,7 +286,7 @@ namespace Famille
                 await ApplyFiltersAsync(version, token);
             };
 
-            if (!Directory.Exists(familiesFolder) || !Directory.Exists(imagesFolder))
+            if (!Directory.Exists(familiesFolder))
             {
                 if (!PromptForFolders())
                 {
@@ -284,19 +294,22 @@ namespace Famille
                     return;
                 }
             }
+            // Une panne du partage d'images ne doit pas bloquer l'accès aux familles.
+            if (string.IsNullOrWhiteSpace(imagesFolder)) imagesFolder = familiesFolder;
+            if (!_tutorialCatalogActive) SetPreviewFolders(familiesFolder, imagesFolder);
             currentFolderPath = rootFolderPath;
 
             _index = new FamilyIndexService(familiesFolder, imagesFolder);
             _index.IndexUpdated += OnIndexUpdated;
-            FamilyPreviewBridge.PreviewVisibilityChanged += OnPreviewVisibilityChanged;
         }
 
         protected override void OnClosed(EventArgs e)
         {
             IsClosed = true;
+            StopAutoPreviews();
+            _previewCards.Clear();
             if (ReferenceEquals(FamilyBrowserCommand.MainWindowRef, this))
                 FamilyBrowserCommand.MainWindowRef = null;
-            FamilyPreviewBridge.PreviewVisibilityChanged -= OnPreviewVisibilityChanged;
             _searchDebounce.Stop();
             _searchRequestVersion++;
             try { _searchCts?.Cancel(); _searchCts?.Dispose(); } catch { }
@@ -306,6 +319,7 @@ namespace Famille
                 _index.Dispose();
             }
             try { _previewCts?.Cancel(); _previewCts?.Dispose(); } catch { }
+            ResetVisuals();
             base.OnClosed(e);
         }
 
@@ -327,7 +341,6 @@ namespace Famille
 
 
             Famille.CatalogImageResolver.Initialize(familiesFolder, imagesFolder);
-            Famille.FamilyThumbnailProvider.Initialize(FamilyBrowserCommand.uiapp);
             Famille.FamilyMetadataProvider.Initialize(FamilyBrowserCommand.uiapp);
 
             // Arborescence des familles
@@ -337,60 +350,94 @@ namespace Famille
 
             // Index
             UpdateGhostFollowMode();
+            StartAutoPreviews();
             await _index.StartAsync();
         }
 
+        private FamilyIndexService _preparedIndex;
+
         private void OnIndexUpdated()
         {
+            var index = _index;
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (IsClosed || index != _index) return;
+                PrepareFolderSummaries(index);
                 if (_globalSearchMode || !string.IsNullOrWhiteSpace(SearchBox?.Text))
                     QueueSearch();
             }), DispatcherPriority.Background);
         }
 
-        #region Arbo & chargement dossier
-
-        private void LoadFolderTree()
+        private void PrepareFolderSummaries(FamilyIndexService index)
         {
-            _activeFreshnessFolder = FreshnessFolderKind.None;
-            currentFolderPath = rootFolderPath;
-            FolderTreeView.Items.Clear();
-
-            if (!Directory.Exists(familiesFolder))
-            {
-                MessageBox.Show(this,
-                    UiLanguage.Get("FamilyBrowserPlugin.xaml.TheSpecifiedFamilyFolderDoesNotExist"),
-                    UiLanguage.Get("FamilyBrowserPlugin.xaml.Error"),
-                    MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-
-            var root = new DirectoryInfo(familiesFolder);
-
-            // Tri naturel des sous-dossiers (9.xxx < 10.xxx)
-            foreach (var sub in root.EnumerateDirectories().OrderBy(d => d, NaturalSort.Directories))
-            {
-                var node = CreateDirectoryNode(sub);
-                node.IsExpanded = false;
-                FolderTreeView.Items.Add(node);
-            }
-
-            RefreshCurrentFolder();
+            if (index?.IsReady != true || index == _preparedIndex) return;
+            _preparedIndex = index;
+            foreach (var item in allFamilies.Where(f => f.IsFolder && f.FolderFamilyCount < 0))
+                item.FolderFamilyCount = index.Folders.Count(item.Path);
+            foreach (var item in displayedFamilies.Where(f => f.IsFolder && !f.IsBackNavigation && !f.IsScrollTopNavigation))
+                LoadFolderPreviewForItem(item);
+            QueueVisiblePreviews();
+            _ = UpdateFreshnessAsync(index, rootFolderPath);
         }
 
+        #region Arbo & chargement dossier
+
+        private void LoadFolderTree(string restoreFolderPath = null)
+        {
+            _activeFreshnessFolder = FreshnessFolderKind.None;
+            _newFamilies = new List<FamilyIndexService.Entry>();
+            _updatedFamilies = new List<FamilyIndexService.Entry>();
+            _preparedIndex = null;
+            currentFolderPath = rootFolderPath;
+
+            _suppressFolderSelectionChanged = true;
+            try
+            {
+                FolderTreeView.Items.Clear();
+                if (!Directory.Exists(familiesFolder))
+                {
+                    MessageBox.Show(this,
+                        UiLanguage.Get("FamilyBrowserPlugin.xaml.TheSpecifiedFamilyFolderDoesNotExist"),
+                        UiLanguage.Get("FamilyBrowserPlugin.xaml.Error"),
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                foreach (var sub in FamilyLibraryFiles.Directories(familiesFolder).OrderBy(d => d, NaturalSort.Directories))
+                    FolderTreeView.Items.Add(CreateDirectoryNode(sub));
+
+                if (!string.IsNullOrWhiteSpace(restoreFolderPath) && TrySelectTreeItemByPath(restoreFolderPath))
+                    currentFolderPath = restoreFolderPath;
+            }
+            finally { _suppressFolderSelectionChanged = false; }
+
+            RefreshCurrentFolder();
+            PrepareFolderSummaries(_index);
+        }
 
         private TreeViewItem CreateDirectoryNode(DirectoryInfo dir)
         {
             var item = new TreeViewItem { Header = dir.Name, Tag = dir.FullName };
-
-            // Tri naturel récursif pour l’arborescence entière
-            foreach (var sub in dir.EnumerateDirectories().OrderBy(d => d, NaturalSort.Directories))
-                item.Items.Add(CreateDirectoryNode(sub));
-
+            // Le marqueur permet le dépliage sans parcourir le serveur à l'ouverture.
+            item.Items.Add(null);
+            item.Expanded += DirectoryNode_Expanded;
             return item;
         }
 
+        private void DirectoryNode_Expanded(object sender, RoutedEventArgs e)
+        {
+            if (sender is TreeViewItem item && ReferenceEquals(e.OriginalSource, item))
+                PopulateDirectoryNode(item);
+        }
+
+        private void PopulateDirectoryNode(TreeViewItem item)
+        {
+            if (item.Items.Count != 1 || item.Items[0] != null) return;
+            item.Expanded -= DirectoryNode_Expanded;
+            item.Items.Clear();
+            foreach (var sub in FamilyLibraryFiles.Directories((string)item.Tag).OrderBy(d => d, NaturalSort.Directories))
+                item.Items.Add(CreateDirectoryNode(sub));
+        }
 
         private void FolderTreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
         {
@@ -426,172 +473,123 @@ namespace Famille
             public static readonly DirectoryInfoComparer Directories = new();
         }
 
-        private void LoadFamilies(string path, bool recursive)
+        private void LoadFamilies(string path)
         {
             ResetInteractiveFilters();
             allFamilies.Clear();
 
-            if (!recursive)
-            {
-                var parentPath = GetNavigableParentPath(path);
-                if (!string.IsNullOrWhiteSpace(parentPath))
-                    allFamilies.Add(CreateBackFolderItem(parentPath));
+            var parentPath = GetNavigableParentPath(path);
+            if (!string.IsNullOrWhiteSpace(parentPath))
+                allFamilies.Add(CreateBackFolderItem(parentPath));
+            else
+                allFamilies.AddRange(FreshnessFolders());
 
-                if (string.Equals(path, rootFolderPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    RefreshFreshnessFamilyPaths();
+            foreach (var dir in FamilyLibraryFiles.Directories(path).OrderBy(d => d, NaturalSort.Directories))
+                allFamilies.Add(CreateFolderItemFromDirectory(dir));
 
-                    // Toujours en tête : NEW, puis MAJ. Un dossier virtuel vide
-                    // n'est pas affiché.
-                    if (_newFamilyPaths.Count > 0)
-                        allFamilies.Add(CreateFreshnessFolderItem(FreshnessFolderKind.New, _newFamilyPaths.Count));
-                    if (_updatedFamilyPaths.Count > 0)
-                        allFamilies.Add(CreateFreshnessFolderItem(FreshnessFolderKind.Updated, _updatedFamilyPaths.Count));
-                }
-
-                foreach (var dir in SafeEnumerateDirectories(path).OrderBy(d => d, NaturalSort.Directories))
-                    allFamilies.Add(CreateFolderItemFromDirectory(dir));
-            }
-
-            var opt = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-
-            foreach (var f in Directory.EnumerateFiles(path, "*.rfa", opt))
-                allFamilies.Add(CreateFamilyItemFromPath(f));
-
-            var familyItems = allFamilies
-                .Where(f => !f.IsFolder)
+            var familyItems = FamilyLibraryFiles.Enumerate(path, SearchOption.TopDirectoryOnly)
+                .Select(CreateFamilyItemFromPath)
                 .OrderBy(f =>
                 {
                     var p = f.Name.Split('-');
                     if (p.Length == 2 && int.TryParse(p[1], out int n))
                         return (p[0], n);
                     return (f.Name, int.MaxValue);
-                })
-                .ToList();
-
-            if (!recursive)
-            {
-                var freshnessItems = allFamilies
-                    .Where(f => f.IsFreshnessFolder)
-                    .OrderBy(f => f.IsUpdatedFolder)
-                    .ToList();
-
-                var folderItems = allFamilies
-                    .Where(f => f.IsFolder && !f.IsBackNavigation && !f.IsFreshnessFolder)
-                    .OrderBy(f => f.Name, NaturalSort.Strings)
-                    .ToList();
-
-                var backItems = allFamilies.Where(f => f.IsBackNavigation).ToList();
-                allFamilies = backItems.Concat(freshnessItems).Concat(folderItems).Concat(familyItems).ToList();
-            }
-            else
-            {
-                allFamilies = familyItems;
-            }
-
+                });
+            allFamilies.AddRange(familyItems);
         }
 
         private void RefreshCurrentFolder()
         {
             if (_activeFreshnessFolder == FreshnessFolderKind.None)
-                LoadFamilies(currentFolderPath, recursive: false);
+                LoadFamilies(currentFolderPath);
             else
                 LoadFreshnessFolder(_activeFreshnessFolder);
 
             UpdateFolderHeader();
             BeginPaging(ApplyInteractiveSorting(new List<FamilyItem>(allFamilies)));
+        }
 
+        private IEnumerable<FamilyItem> FreshnessFolders()
+        {
+            if (_newFamilies.Count > 0)
+                yield return CreateFreshnessFolderItem(FreshnessFolderKind.New, _newFamilies.Count);
+            if (_updatedFamilies.Count > 0)
+                yield return CreateFreshnessFolderItem(FreshnessFolderKind.Updated, _updatedFamilies.Count);
         }
 
         private void LoadFreshnessFolder(FreshnessFolderKind kind)
         {
             ResetInteractiveFilters();
-            RefreshFreshnessFamilyPaths();
             allFamilies.Clear();
             allFamilies.Add(CreateBackFolderItem(rootFolderPath));
-
-            var paths = kind == FreshnessFolderKind.New
-                ? _newFamilyPaths
-                : _updatedFamilyPaths;
-
-            allFamilies.AddRange(paths
-                .Where(File.Exists)
-                .Select(CreateFamilyItemFromPath)
-                .OrderByDescending(f => kind == FreshnessFolderKind.New
-                    ? FamilyFreshnessTracker.GetFirstSeenUtc(f.Path)
-                    : FamilyFreshnessTracker.GetChangedUtc(f.Path))
-                .ThenBy(f => f.Name, NaturalSort.Strings));
-
+            var entries = kind == FreshnessFolderKind.New ? _newFamilies : _updatedFamilies;
+            allFamilies.AddRange(entries.Select(entry => CreateSearchResultItem(entry, showLocation: false)));
         }
 
-        private void RefreshFreshnessFamilyPaths()
+        private async Task UpdateFreshnessAsync(FamilyIndexService index, string root)
         {
-            var newFamilies = new List<(string Path, DateTime Date)>();
-            var updatedFamilies = new List<(string Path, DateTime Date)>();
-
-            if (!Directory.Exists(rootFolderPath))
-            {
-                _newFamilyPaths = new List<string>();
-                _updatedFamilyPaths = new List<string>();
-                return;
-            }
-
-            List<string> paths;
+            // Le parcours de l'index fournit déjà les chemins. Empreintes et tris
+            // restent hors du thread WPF, y compris au retour dans la bibliothèque.
+            var token = index.Cancellation;
             try
             {
-                paths = Directory.EnumerateFiles(rootFolderPath, "*.rfa", SearchOption.AllDirectories).ToList();
+                var result = await Task.Run(async () =>
+                {
+                    var entries = index.GetAll();
+                    var paths = entries.Select(entry => entry.Path).ToList();
+                    await FamilyFreshnessTracker.ScanAsync(root, paths, index.AllFoldersRead, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+
+                    var added = entries.Where(e => FamilyFreshnessTracker.IsNew(e.Path))
+                        .OrderByDescending(e => FamilyFreshnessTracker.GetFirstSeenUtc(e.Path))
+                        .ThenBy(e => e.Name, NaturalSort.Strings).ToList();
+                    var updated = entries.Where(e => FamilyFreshnessTracker.IsUpdated(e.Path))
+                        .OrderByDescending(e => FamilyFreshnessTracker.GetChangedUtc(e.Path))
+                        .ThenBy(e => e.Name, NaturalSort.Strings).ToList();
+                    return (added, updated);
+                }, token);
+
+                if (token.IsCancellationRequested || IsClosed || index != _index) return;
+                _newFamilies = result.added;
+                _updatedFamilies = result.updated;
+                foreach (var item in displayedFamilies.Where(f => !f.IsFolder))
+                    item.RefreshFreshnessBadges();
+
+                if (_activeFreshnessFolder == FreshnessFolderKind.None &&
+                    string.Equals(currentFolderPath, rootFolderPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    var folders = FreshnessFolders().ToList();
+                    if (folders.Count != 0)
+                    {
+                        // Insérer les deux tuiles sans relire le dossier ni réinitialiser
+                        // les sélections et pages déjà chargées pendant l'indexation.
+                        allFamilies.InsertRange(0, folders);
+                        UpdateFolderHeader();
+                        if (!_globalSearchMode && string.IsNullOrWhiteSpace(SearchBox?.Text) &&
+                            FamilyListView.Visibility == Visibility.Visible)
+                        {
+                            _currentResult.InsertRange(0, folders);
+                            displayedFamilies.InsertRange(0, folders);
+                            _nextIndex += folders.Count;
+                            FamilyListView.Items.Refresh();
+                            foreach (var folder in folders) LoadFolderPreviewForItem(folder);
+                            UpdateCount(_currentResult.Count);
+                            if (_nextIndex >= _currentResult.Count) AddScrollTopActionIfNeeded();
+                            else PagingStatusText.Text = UiLanguage.Format("FamilyBrowserPlugin.xaml.Displayed01",
+                                (object)displayedFamilies.Count, (object)_currentResult.Count);
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(SearchBox?.Text))
+                {
+                    var query = FamilySearchQuery.Parse(StripDiacritics(SearchBox.Text).ToLowerInvariant());
+                    if (query.IsNew || query.IsUpdated) QueueSearch();
+                }
             }
-            catch
-            {
-                paths = new List<string>();
-            }
-
-            // NEW / MAJ d'après l'empreinte du contenu (index propre au poste) :
-            // une bibliothèque recopiée en entier ne repasse pas tout en NEW.
-            foreach (var path in paths)
-            {
-                if (FamilyFreshnessTracker.IsNew(path))
-                    newFamilies.Add((path, FamilyFreshnessTracker.GetFirstSeenUtc(path) ?? DateTime.MinValue));
-                else if (FamilyFreshnessTracker.IsUpdated(path))
-                    updatedFamilies.Add((path, FamilyFreshnessTracker.GetChangedUtc(path) ?? DateTime.MinValue));
-            }
-
-            if (FamilyFreshnessTracker.NeedsScan(rootFolderPath, paths))
-                StartFreshnessScan(rootFolderPath, paths);
-
-            _newFamilyPaths = newFamilies
-                .OrderByDescending(f => f.Date)
-                .Select(f => f.Path)
-                .ToList();
-            _updatedFamilyPaths = updatedFamilies
-                .OrderByDescending(f => f.Date)
-                .Select(f => f.Path)
-                .ToList();
-        }
-
-        private async void StartFreshnessScan(string scannedRoot, List<string> paths)
-        {
-            bool badgesChanged;
-            try
-            {
-                badgesChanged = await FamilyFreshnessTracker.ScanAsync(scannedRoot, paths);
-            }
-            catch
-            {
-                return;
-            }
-
-            // Réaffiche la racine seulement si l'utilisateur y est encore, sans
-            // recherche en cours, pour ne pas interrompre ce qu'il consulte.
-            if (!badgesChanged || !IsLoaded ||
-                !string.Equals(rootFolderPath, scannedRoot, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(currentFolderPath, rootFolderPath, StringComparison.OrdinalIgnoreCase) ||
-                _activeFreshnessFolder != FreshnessFolderKind.None ||
-                _globalSearchMode ||
-                !string.IsNullOrWhiteSpace(SearchBox?.Text))
-                return;
-
-            RefreshCurrentFolder();
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Debug.WriteLine(ex); }
         }
 
         private string GetNavigableParentPath(string path)
@@ -702,18 +700,6 @@ namespace Famille
             }
         }
 
-        private IEnumerable<DirectoryInfo> SafeEnumerateDirectories(string path)
-        {
-            try
-            {
-                return new DirectoryInfo(path).EnumerateDirectories().ToList();
-            }
-            catch
-            {
-                return Enumerable.Empty<DirectoryInfo>();
-            }
-        }
-
         #endregion
 
         #region Favoris (★)  + compat Favorites.txt  via Collection "Favoris"
@@ -781,7 +767,7 @@ namespace Famille
         internal List<string> GetTutorialRecentFamilyPaths()
         {
             if (!_tutorialCatalogActive) return null;
-            return Directory.EnumerateFiles(familiesFolder, "*.rfa", SearchOption.AllDirectories)
+            return FamilyLibraryFiles.Enumerate(familiesFolder)
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
                 .Take(16).ToList();
         }
@@ -962,7 +948,7 @@ namespace Famille
                 NotifyPropertyChanged(nameof(IsDateSortActive));
             }
         }
-        private List<FamilyItem> ApplyInteractiveSorting(List<FamilyItem> source)
+        private List<FamilyItem> ApplyInteractiveSorting(IEnumerable<FamilyItem> source)
         {
             if (source == null)
                 return new List<FamilyItem>();
@@ -1063,7 +1049,7 @@ namespace Famille
 
         private void ResortCurrentView()
         {
-            if (_isResorting)
+            if (_isResorting || GroupedFamilyListView.Visibility == Visibility.Visible)
                 return;
 
             if (_currentResult == null || _currentResult.Count == 0)
@@ -1123,18 +1109,39 @@ namespace Famille
 
         #region Recherche + pagination
 
-        private void SearchBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+        private void Browser_PreviewKeyDown(object sender, KeyEventArgs e)
         {
-            // Le simple fait de placer le curseur ne doit pas relancer une
-            // recherche potentiellement coûteuse.
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                FoldersTabItem.IsSelected = true;
+                SearchBox.Focus();
+                SearchBox.SelectAll();
+            }
+            else if (e.Key == Key.Escape && SearchBox.IsKeyboardFocusWithin && SearchBox.Text.Length > 0)
+                SearchBox.Clear();
+            else if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None && !_isGeneratingPreviews)
+                RefreshLibrary();
+            else return;
+            e.Handled = true;
         }
 
-        private void SearchBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+        private void RefreshLibrary_Click(object sender, RoutedEventArgs e) => RefreshLibrary();
+
+        private void RefreshLibrary()
         {
-            if (string.IsNullOrWhiteSpace(SearchBox.Text))
-            {
-                ApplyFilters();
-            }
+            if (IsClosed || _index == null || _isGeneratingPreviews) return;
+            StopAutoPreviews();
+            _index.IndexUpdated -= OnIndexUpdated;
+            _index.Dispose();
+            ResetVisuals();
+            _index = new FamilyIndexService(familiesFolder, imagesFolder);
+            _index.IndexUpdated += OnIndexUpdated;
+            LoadFolderTree(currentFolderPath);
+            RefreshCollectionContent();
+            if (AiTabItem.IsSelected) RefreshAiFamilies();
+            if (_globalSearchMode || !string.IsNullOrWhiteSpace(SearchBox.Text)) QueueSearch();
+            _ = _index.StartAsync();
+            StartAutoPreviews();
         }
 
         private void SearchBox_TextChanged(object s, TextChangedEventArgs e)
@@ -1188,9 +1195,7 @@ namespace Famille
             _searchCts.Dispose();
             _searchCts = new CancellationTokenSource();
 
-            // Arrête aussi l'ajout progressif des cartes et le chargement des
-            // aperçus issus de la requête précédente.
-            _folderSearchVersion++;
+            // Ignorer les demandes de vignettes de la recherche précédente.
             _groupedVisualLoadVersion++;
 
             _searchDebounce.Stop();
@@ -1203,7 +1208,7 @@ namespace Famille
                 return;
 
             bool global = ReferenceEquals(sender, SearchAllButton);
-            if (global && SearchBox != null && !string.IsNullOrWhiteSpace(SearchBox.Text))
+            if (_tutorialCatalogActive && global && SearchBox != null && !string.IsNullOrWhiteSpace(SearchBox.Text))
             {
                 SearchBox.Text = string.Empty;
                 _searchDebounce.Stop();
@@ -1273,6 +1278,7 @@ namespace Famille
                 LastUpdatedUtc = entry.LastModifiedUtc,
                 DocumentationAvailable = entry.HasDocumentation,
                 HasCatalogImage = entry.HasCatalogImage,
+                CatalogTypeCount = entry.CatalogTypeCount,
                 SearchDescription = entry.Description,
                 SearchKeywords = entry.Keywords?.ToList() ?? new List<string>(),
                 MatchedKeywordsText = matchedKeywords.Count > 0
@@ -1287,17 +1293,6 @@ namespace Famille
                 SearchFolderPath = folderPath,
                 SearchLocationVisibility = showLocation ? Visibility.Visible : Visibility.Collapsed
             };
-        }
-
-        private void MarkSearchLocation(FamilyItem item, string label)
-        {
-            if (item == null || item.IsFolder)
-                return;
-
-            item.IsInCurrentFolder = IsPathInCurrentFolder(item.Path);
-            item.SearchLocationLabel = UiLanguage.T(label);
-            item.SearchFolderPath = GetDisplayFolderPath(item.Path);
-            item.SearchLocationVisibility = Visibility.Visible;
         }
 
         private bool IsPathInCurrentFolder(string familyPath)
@@ -1410,334 +1405,6 @@ namespace Famille
             return max > 0 ? items.Take(max).ToList() : items;
         }
 
-        private List<FamilyItem> BuildDirectLibraryItems(string normalizedSearch)
-        {
-            var items = new List<FamilyItem>();
-            if (string.IsNullOrWhiteSpace(familiesFolder) || !Directory.Exists(familiesFolder))
-                return items;
-
-            try
-            {
-                foreach (var path in Directory.EnumerateFiles(familiesFolder, "*.rfa", SearchOption.AllDirectories))
-                {
-                    var item = CreateFastFamilyItemFromPath(path);
-                    if (!string.IsNullOrWhiteSpace(normalizedSearch))
-                    {
-                        var folder = StripDiacritics(GetDisplayFolderPath(path) ?? string.Empty).ToLowerInvariant();
-                        if (!ContainsNormalized(item.NormalizedName, normalizedSearch) &&
-                            !ContainsNormalized(folder, normalizedSearch))
-                        {
-                            continue;
-                        }
-                    }
-
-                    items.Add(item);
-                    if (items.Count >= 8000)
-                        break;
-                }
-            }
-            catch
-            {
-            }
-
-            return items;
-        }
-
-        private FamilyItem CreateFastFamilyItemFromPath(string path)
-        {
-            var name = System.IO.Path.GetFileNameWithoutExtension(path);
-            return new FamilyItem
-            {
-                Name = name,
-                Path = path,
-                Icon = null,
-                NormalizedName = StripDiacritics(name).ToLowerInvariant(),
-                DocumentationAvailable = HasDocumentationFile(path)
-            };
-        }
-
-        private FamilyItem CreateSearchGroupHeader(string folderPath, int count)
-        {
-            var displayFolder = string.IsNullOrWhiteSpace(folderPath)
-                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolder")
-                : folderPath;
-            return new FamilyItem
-            {
-                Name = displayFolder,
-                IsSearchGroupHeader = true,
-                SearchGroupTitle = UiLanguage.Get("FamilyBrowserPlugin.xaml.Folder") + displayFolder,
-                SearchGroupCountText = FormatFamilyCount(count),
-                SearchLocationVisibility = Visibility.Collapsed
-            };
-        }
-
-        private List<FamilyItem> BuildGroupedFolderSearchResults(List<FamilyItem> localItems, List<FamilyItem> otherItems)
-        {
-            var result = ApplyInteractiveSorting(localItems).ToList();
-
-            var groups = otherItems
-                .Where(i => i != null && !i.IsSearchGroupHeader)
-                .GroupBy(i => string.IsNullOrWhiteSpace(i.SearchFolderPath) ? "Autre dossier" : i.SearchFolderPath)
-                .OrderBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase);
-
-            foreach (var group in groups)
-            {
-                var sortedGroup = ApplyInteractiveSorting(group.ToList());
-                if (sortedGroup.Count == 0)
-                    continue;
-
-                result.Add(CreateSearchGroupHeader(group.Key, sortedGroup.Count));
-                result.AddRange(sortedGroup);
-            }
-
-            return result;
-        }
-
-        private List<FamilySearchGroup> BuildFolderSearchGroups(List<FamilyItem> localItems, List<FamilyItem> otherItems)
-        {
-            var groups = new List<FamilySearchGroup>();
-
-            var localSorted = ApplyInteractiveSorting(localItems).ToList();
-            if (localSorted.Count > 0)
-            {
-                groups.Add(new FamilySearchGroup
-                {
-                    Title = UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder"),
-                    CountText = FormatFamilyCount(localSorted.Count),
-                    Families = new ObservableCollection<FamilyItem>(localSorted)
-                });
-            }
-
-            var externalGroups = otherItems
-                .Where(i => i != null)
-                .GroupBy(i => string.IsNullOrWhiteSpace(i.SearchFolderPath) ? "Autre dossier" : i.SearchFolderPath)
-                .OrderBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase);
-
-            foreach (var group in externalGroups)
-            {
-                var sorted = ApplyInteractiveSorting(group.ToList());
-                if (sorted.Count == 0)
-                    continue;
-
-                groups.Add(new FamilySearchGroup
-                {
-                    Title = group.Key == "Autre dossier"
-                        ? UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolder")
-                        : group.Key,
-                    CountText = FormatFamilyCount(sorted.Count),
-                    Families = new ObservableCollection<FamilyItem>(sorted)
-                });
-            }
-
-            return groups;
-        }
-
-        private void ShowGroupedFolderSearchResults(List<FamilyItem> localItems, List<FamilyItem> otherItems)
-        {
-            _groupedVisualLoadVersion++;
-            _folderSearchVersion++;
-            ClearSelectedFamilies();
-            _lastSelectedFamily = null;
-
-            var groups = new ObservableCollection<FamilySearchGroup>(BuildFolderSearchGroups(localItems, otherItems));
-            var flatItems = groups.SelectMany(g => g.Families).Take(8000).ToList();
-
-            _currentResult = flatItems;
-            _nextIndex = flatItems.Count;
-            displayedFamilies = flatItems;
-            _activeSearchGroups = groups;
-
-            FamilyListView.Visibility = Visibility.Collapsed;
-            GroupedFamilyListView.Visibility = Visibility.Visible;
-            GroupedFamilyListView.ItemsSource = groups;
-
-            MarkFavoritesInView(flatItems);
-            UpdateCount(flatItems.Count);
-            LoadGroupedVisualsDeferred(flatItems);
-
-            PagingStatusText.Visibility = Visibility.Visible;
-            PagingStatusText.Text = flatItems.Count == 0
-                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.NoResults")
-                : UiLanguage.Get("FamilyBrowserPlugin.xaml.EndOfList2");
-        }
-
-        private int ShowInitialGroupedFolderSearchResults(List<FamilyItem> localItems)
-        {
-            var initialItems = ApplyInteractiveSorting(localItems).ToList();
-            _groupedVisualLoadVersion++;
-            int version = ++_folderSearchVersion;
-
-            ClearSelectedFamilies();
-            _lastSelectedFamily = null;
-
-            _currentResult = initialItems;
-            _nextIndex = initialItems.Count;
-            displayedFamilies = initialItems;
-
-            _activeSearchGroups = new ObservableCollection<FamilySearchGroup>();
-            if (initialItems.Count > 0)
-            {
-                _activeSearchGroups.Add(new FamilySearchGroup
-                {
-                    Title = UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder"),
-                    CountText = FormatFamilyCount(initialItems.Count),
-                    Families = new ObservableCollection<FamilyItem>(initialItems)
-                });
-            }
-
-            FamilyListView.Visibility = Visibility.Collapsed;
-            GroupedFamilyListView.Visibility = Visibility.Visible;
-            GroupedFamilyListView.ItemsSource = _activeSearchGroups;
-
-            MarkFavoritesInView(displayedFamilies);
-            UpdateCount(initialItems.Count);
-            LoadGroupedVisualsDeferred(initialItems);
-
-            PagingStatusText.Visibility = Visibility.Visible;
-            PagingStatusText.Text = initialItems.Count == 0
-                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.SearchingOtherFolders")
-                : UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + initialItems.Count +
-                  UiLanguage.Get("FamilyBrowserPlugin.xaml.SearchingElsewhere");
-
-            return version;
-        }
-
-        private async void LoadOtherFolderSearchResultsDeferred(
-            FamilySearchQuery query,
-            HashSet<string> localPaths,
-            int searchVersion,
-            int localCount)
-        {
-            await Task.Run(() =>
-            {
-                var pendingByFolder = new Dictionary<string, List<FamilyItem>>(StringComparer.CurrentCultureIgnoreCase);
-                int otherCount = 0;
-                int scannedCount = 0;
-                var entries = _index?.GetAll(max: 0).ToList() ?? new List<FamilyIndexService.Entry>();
-
-                void FlushPending(bool pauseAfterBatch)
-                {
-                    var batches = pendingByFolder
-                        .Where(p => p.Value.Count > 0)
-                        .OrderBy(p => p.Key, StringComparer.CurrentCultureIgnoreCase)
-                        .Select(p => new { Folder = p.Key, Items = p.Value.ToList() })
-                        .ToList();
-
-                    foreach (var batch in batches)
-                    {
-                        pendingByFolder[batch.Folder] = new List<FamilyItem>();
-                        otherCount += batch.Items.Count;
-                        int otherCountSnapshot = otherCount;
-                        Dispatcher.Invoke(new Action(() =>
-                            AppendFolderSearchBatch(batch.Folder, batch.Items, searchVersion, localCount, otherCountSnapshot, false)),
-                            DispatcherPriority.Background);
-
-                        if (pauseAfterBatch)
-                            Thread.Sleep(FolderSearchUiPauseMs);
-                    }
-                }
-
-                foreach (var entry in entries)
-                {
-                    if (searchVersion != _folderSearchVersion)
-                        return;
-
-                    scannedCount++;
-
-                    if (!MatchesGlobalSearch(entry, query))
-                        continue;
-
-                    if (!string.IsNullOrWhiteSpace(entry.Path) && localPaths.Contains(entry.Path))
-                        continue;
-
-                    var item = CreateSearchResultItem(entry, showLocation: true, query: query);
-                    if (item.IsInCurrentFolder)
-                        continue;
-
-                    var folder = string.IsNullOrWhiteSpace(item.SearchFolderPath) ? "Autre dossier" : item.SearchFolderPath;
-                    if (!pendingByFolder.TryGetValue(folder, out var pending))
-                    {
-                        pending = new List<FamilyItem>();
-                        pendingByFolder[folder] = pending;
-                    }
-
-                    pending.Add(item);
-                    int pendingCount = pendingByFolder.Sum(p => p.Value.Count);
-                    if (otherCount == 0 || pendingCount >= FolderSearchUiBatchSize)
-                        FlushPending(pauseAfterBatch: true);
-                }
-
-                FlushPending(pauseAfterBatch: false);
-
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (searchVersion != _folderSearchVersion)
-                        return;
-
-                    PagingStatusText.Visibility = Visibility.Visible;
-                    PagingStatusText.Text = otherCount == 0
-                        ? UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + localCount + "."
-                        : UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + localCount +
-                          UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolders") + otherCount + ".";
-                }), DispatcherPriority.Background);
-            });
-        }
-
-        private void AppendFolderSearchBatch(
-            string folder,
-            List<FamilyItem> items,
-            int searchVersion,
-            int localCount,
-            int otherCount,
-            bool isComplete)
-        {
-            if (searchVersion != _folderSearchVersion || items == null || items.Count == 0)
-                return;
-
-            if (_activeSearchGroups == null)
-                _activeSearchGroups = new ObservableCollection<FamilySearchGroup>();
-
-            var group = _activeSearchGroups.FirstOrDefault(g =>
-                string.Equals(g.Title, folder, StringComparison.CurrentCultureIgnoreCase));
-            if (group == null)
-            {
-                group = new FamilySearchGroup
-                {
-                    Title = folder,
-                    Families = new ObservableCollection<FamilyItem>()
-                };
-                _activeSearchGroups.Add(group);
-            }
-
-            var existingPaths = new HashSet<string>(
-                group.Families
-                    .Where(f => !string.IsNullOrWhiteSpace(f.Path))
-                    .Select(f => f.Path),
-                StringComparer.OrdinalIgnoreCase);
-
-            foreach (var item in ApplyInteractiveSorting(items))
-            {
-                if (!string.IsNullOrWhiteSpace(item.Path) && !existingPaths.Add(item.Path))
-                    continue;
-
-                group.Families.Add(item);
-                displayedFamilies.Add(item);
-                _currentResult.Add(item);
-            }
-
-            group.RefreshCountText();
-            MarkFavoritesInView(displayedFamilies);
-            UpdateCount(_currentResult.Count);
-            LoadGroupedVisualsDeferred(items);
-
-            PagingStatusText.Visibility = Visibility.Visible;
-            PagingStatusText.Text = isComplete
-                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + localCount +
-                  UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolders") + otherCount + "."
-                : UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + localCount +
-                  UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFoldersFound") + otherCount + "…";
-        }
-
         private async void LoadGroupedVisualsDeferred(List<FamilyItem> items)
         {
             if (items == null || items.Count == 0)
@@ -1751,7 +1418,7 @@ namespace Famille
 
             for (int i = 0; i < items.Count; i += BatchSize)
             {
-                if (version != _groupedVisualLoadVersion)
+                if (IsClosed || version != _groupedVisualLoadVersion)
                     return;
 
                 foreach (var item in items.Skip(i).Take(BatchSize))
@@ -1827,187 +1494,93 @@ namespace Famille
                 return;
             }
 
-            _ = ShowGroupedFolderSearchResultsProgressivelyAsync(items, requestVersion, cancellationToken);
+            BeginGroupedPaging(items);
         }
 
-        private async Task ShowGroupedFolderSearchResultsProgressivelyAsync(
-            List<FamilyItem> items,
-            int requestVersion,
-            CancellationToken cancellationToken)
+        // Les groupes ne créent des cartes que pour la page demandée. Chaque
+        // en-tête indique dès le début le nombre total de résultats de son dossier.
+        private void BeginGroupedPaging(List<FamilyItem> matches)
         {
-            items ??= new List<FamilyItem>();
-
             _groupedVisualLoadVersion++;
-            int viewVersion = ++_folderSearchVersion;
             ClearSelectedFamilies();
             _lastSelectedFamily = null;
-
-            var definitions = new List<(string Title, List<FamilyItem> Items)>();
-            var localItems = items.Where(i => i?.IsInCurrentFolder == true).ToList();
-            foreach (var item in localItems)
-            {
-                item.SearchLocationLabel = UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder");
-                item.SearchLocationVisibility = Visibility.Visible;
-            }
-
-            if (localItems.Count > 0)
-                definitions.Add((UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder"), localItems));
-
-            definitions.AddRange(items
-                .Where(i => i != null && !i.IsInCurrentFolder)
-                .GroupBy(i => string.IsNullOrWhiteSpace(i.SearchFolderPath) ? "Autre dossier" : i.SearchFolderPath)
-                .OrderBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase)
-                .Select(g => (g.Key, g.ToList())));
-
-            _activeSearchGroups = new ObservableCollection<FamilySearchGroup>(
-                definitions.Select(d => new FamilySearchGroup
-                {
-                    Title = d.Title == "Autre dossier"
-                        ? UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolder")
-                        : d.Title,
-                    CountText = FormatFamilyCount(d.Items.Count),
-                    Families = new ObservableCollection<FamilyItem>()
-                }));
-
-            _currentResult = items;
-            _nextIndex = items.Count;
+            _activeSearchGroups = new ObservableCollection<FamilySearchGroup>();
+            _groupEnds.Clear();
+            _currentGroupStart = 0;
+            _currentResult = new List<FamilyItem>(matches.Count);
+            _nextIndex = 0;
             displayedFamilies = new List<FamilyItem>();
 
-            FamilyListView.Visibility = Visibility.Collapsed;
-            GroupedFamilyListView.Visibility = Visibility.Visible;
-            GroupedFamilyListView.ItemsSource = _activeSearchGroups;
-            UpdateCount(items.Count);
-
-            if (items.Count == 0)
+            void AddGroup(string title, IEnumerable<FamilyItem> items)
             {
-                PagingStatusText.Visibility = Visibility.Visible;
-                PagingStatusText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.NoResults");
-                return;
+                var sorted = ApplyInteractiveSorting(items);
+                if (sorted.Count == 0) return;
+                _currentResult.AddRange(sorted);
+                _groupEnds.Enqueue((title, _currentResult.Count));
             }
 
-            const int BatchSize = 12;
-            int displayedCount = 0;
-            int otherCount = items.Count - localItems.Count;
-
-            for (int groupIndex = 0; groupIndex < definitions.Count; groupIndex++)
+            AddGroup(UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder"), matches.Where(i => i.IsInCurrentFolder));
+            int local = _currentResult.Count;
+            foreach (var group in matches.Where(i => !i.IsInCurrentFolder)
+                .GroupBy(i => i.SearchFolderPath, StringComparer.CurrentCultureIgnoreCase)
+                .OrderBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase))
             {
-                var definition = definitions[groupIndex];
-                var targetGroup = _activeSearchGroups[groupIndex];
+                AddGroup(string.IsNullOrWhiteSpace(group.Key)
+                    ? UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolder") : group.Key, group);
+            }
 
-                for (int start = 0; start < definition.Items.Count; start += BatchSize)
+            FamilyListView.Visibility = Visibility.Collapsed;
+            FamilyListView.ItemsSource = null;
+            GroupedFamilyListView.ItemsSource = _activeSearchGroups;
+            GroupedFamilyListView.Visibility = Visibility.Visible;
+            ItemsScroll.ScrollToTop();
+            UpdateCount(matches.Count);
+            PagingStatusText.Text = matches.Count == 0
+                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.NoResults")
+                : UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + local +
+                  UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolders") + (matches.Count - local) + ".";
+            AppendGroupedPage();
+        }
+
+        private void AppendGroupedPage()
+        {
+            if (_groupEnds.Count == 0) return;
+            int first = _nextIndex;
+            int limit = Math.Min(first + PageSize, _currentResult.Count);
+            while (_nextIndex < limit)
+            {
+                var group = _groupEnds.Peek();
+                if (_nextIndex == _currentGroupStart)
+                    _activeSearchGroups.Add(new FamilySearchGroup
+                    {
+                        Title = group.Title,
+                        CountText = FormatFamilyCount(group.End - _currentGroupStart)
+                    });
+
+                var visible = _activeSearchGroups.Last().Families;
+                while (_nextIndex < limit && _nextIndex < group.End)
                 {
-                    if (requestVersion != _searchRequestVersion ||
-                        viewVersion != _folderSearchVersion ||
-                        cancellationToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    var batch = definition.Items.Skip(start).Take(BatchSize).ToList();
-                    MarkFavoritesInView(batch);
-                    foreach (var item in batch)
-                    {
-                        targetGroup.Families.Add(item);
-                        displayedFamilies.Add(item);
-                    }
-
-                    displayedCount += batch.Count;
-                    PagingStatusText.Visibility = Visibility.Visible;
-                    PagingStatusText.Text = displayedCount >= items.Count
-                        ? UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + localItems.Count +
-                          UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolders") + otherCount + "."
-                        : UiLanguage.Get("FamilyBrowserPlugin.xaml.Showing") + displayedCount + "/" + items.Count + "…";
-
-                    // Rend les nouvelles cartes puis redonne immédiatement la
-                    // priorité à la frappe avant de préparer le lot suivant.
-                    await Dispatcher.Yield(DispatcherPriority.Background);
-
-                    if (requestVersion != _searchRequestVersion ||
-                        viewVersion != _folderSearchVersion ||
-                        cancellationToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    foreach (var item in batch)
-                        LoadVisualsForItem(item);
-
-                    try
-                    {
-                        await Task.Delay(12, cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
+                    var item = _currentResult[_nextIndex++];
+                    visible.Add(item);
+                    displayedFamilies.Add(item);
+                }
+                if (_nextIndex == group.End)
+                {
+                    _groupEnds.Dequeue();
+                    _currentGroupStart = _nextIndex;
                 }
             }
+            var page = _currentResult.GetRange(first, _nextIndex - first);
+            MarkFavoritesInView(page);
+            LoadGroupedVisualsDeferred(page);
         }
 
         private void ApplyFilters()
         {
-            var txt = StripDiacritics(SearchBox.Text ?? "").ToLowerInvariant();
-
-            if (_globalSearchMode)
-            {
-                if (!_index.IsReady)
-                {
-                    var partialQuery = FamilySearchQuery.Parse(txt);
-                    var indexedItems = BuildGlobalSearchItems(partialQuery, showLocation: false);
-
-                    BeginPaging(ApplyInteractiveSorting(indexedItems));
-                    PagingStatusText.Visibility = Visibility.Visible;
-                    PagingStatusText.Text = indexedItems.Count == 0
-                        ? UiLanguage.Get("FamilyBrowserPlugin.xaml.SearchInProgress")
-                        : UiLanguage.Format("FamilyBrowserPlugin.xaml.FamiliesDisplayed0DetailsAreLoading", (object)indexedItems.Count);
-                    return;
-                }
-
-                var query = FamilySearchQuery.Parse(txt);
-                var items = BuildGlobalSearchItems(query, showLocation: false);
-
-                BeginPaging(ApplyInteractiveSorting(items));
-                return;
-            }
+            if (_globalSearchMode || !string.IsNullOrWhiteSpace(SearchBox.Text))
+                QueueSearch();
             else
-            {
-                IEnumerable<FamilyItem> baseSet = allFamilies;
-                if (!string.IsNullOrEmpty(txt))
-                {
-                    if (_index != null)
-                    {
-                        var query = FamilySearchQuery.Parse(txt);
-                        var allMatches = BuildGlobalSearchItems(query, showLocation: true);
-                        var currentFolderMatches = allMatches.Where(i => i.IsInCurrentFolder).ToList();
-                        var otherFolderMatches = allMatches.Where(i => !i.IsInCurrentFolder).ToList();
-                        foreach (var item in currentFolderMatches)
-                        {
-                            item.SearchLocationLabel = UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder");
-                            item.SearchLocationVisibility = Visibility.Visible;
-                        }
-
-                        ShowGroupedFolderSearchResults(currentFolderMatches, otherFolderMatches);
-                        PagingStatusText.Text = otherFolderMatches.Count == 0
-                            ? UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + currentFolderMatches.Count + "."
-                            : UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder2") + currentFolderMatches.Count +
-                              UiLanguage.Get("FamilyBrowserPlugin.xaml.OtherFolders") + otherFolderMatches.Count + ".";
-                        return;
-                    }
-
-                    baseSet = baseSet.Where(f => !f.IsBackNavigation && f.NormalizedName.Contains(txt));
-                    var currentFolderMatchesFallback = baseSet.ToList();
-                    foreach (var item in currentFolderMatchesFallback)
-                        MarkSearchLocation(item, UiLanguage.Get("FamilyBrowserPlugin.xaml.InThisFolder"));
-
-                    BeginPaging(ApplyInteractiveSorting(currentFolderMatchesFallback));
-                    PagingStatusText.Visibility = Visibility.Visible;
-                    PagingStatusText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.PreparingSearchInOtherFolders");
-                    return;
-                }
-
-                var localItems = baseSet.ToList();
-                BeginPaging(ApplyInteractiveSorting(localItems));
-            }
+                BeginPaging(ApplyInteractiveSorting(allFamilies));
         }
 
         private bool MatchesGlobalSearch(FamilyIndexService.Entry entry, FamilySearchQuery query)
@@ -2017,7 +1590,7 @@ namespace Famille
 
             foreach (var term in query.Terms)
             {
-                if (!ContainsPreNormalized(entry.SearchText, term))
+                if (!ContainsPreNormalized(entry.SearchText, term) && !ContainsPreNormalized(entry.NormalizedTypes, term))
                     return false;
             }
 
@@ -2033,6 +1606,7 @@ namespace Famille
             if (query.HasDocumentation.HasValue && entry.HasDocumentation != query.HasDocumentation.Value)
                 return false;
 
+            if (!string.IsNullOrEmpty(query.TypeName) && !ContainsPreNormalized(entry.NormalizedTypes, query.TypeName)) return false;
             if (query.HasCatalogImage.HasValue && entry.HasCatalogImage != query.HasCatalogImage.Value)
                 return false;
 
@@ -2067,6 +1641,7 @@ namespace Famille
                 if (string.Equals(entry.NormalizedName, term, StringComparison.Ordinal)) score += 500;
                 else if ((entry.NormalizedName ?? string.Empty).StartsWith(term, StringComparison.Ordinal)) score += 400;
                 else if (ContainsPreNormalized(entry.NormalizedName, term)) score += 300;
+                else if (ContainsPreNormalized(entry.NormalizedTypes, term)) score += 250;
                 else if (ContainsPreNormalized(entry.NormalizedKeywords, term)) score += 200;
                 else if (ContainsPreNormalized(entry.NormalizedDescription, term)) score += 100;
                 else if (ContainsPreNormalized(entry.NormalizedFolder, term) || ContainsPreNormalized(entry.NormalizedCategory, term)) score += 50;
@@ -2095,7 +1670,7 @@ namespace Famille
 
             foreach (var term in query.Terms)
             {
-                if (ContainsPreNormalized(entry.SearchText, term))
+                if (ContainsPreNormalized(entry.SearchText, term) || ContainsPreNormalized(entry.NormalizedTypes, term))
                     continue;
                 if (!CanUseApproximateSearch(term) ||
                     !(entry.SearchTokens ?? Array.Empty<string>()).Any(token => IsApproximateTokenMatch(term, token)))
@@ -2106,6 +1681,7 @@ namespace Famille
             if (!string.IsNullOrWhiteSpace(query.Category) && !ContainsPreNormalized(entry.NormalizedCategory, query.Category)) return false;
             if (!string.IsNullOrWhiteSpace(query.RevitVersion) && !ContainsPreNormalized(entry.NormalizedRevitSavedVersion, query.RevitVersion)) return false;
             if (query.HasDocumentation.HasValue && entry.HasDocumentation != query.HasDocumentation.Value) return false;
+            if (!string.IsNullOrEmpty(query.TypeName) && !ContainsPreNormalized(entry.NormalizedTypes, query.TypeName)) return false;
             if (query.HasCatalogImage.HasValue && entry.HasCatalogImage != query.HasCatalogImage.Value) return false;
             if (query.IsFavorite.HasValue && IsFavoritePath(entry.Path) != query.IsFavorite.Value) return false;
             if (query.IsNew && !FamilyFreshnessTracker.IsNew(entry.Path)) return false;
@@ -2183,7 +1759,7 @@ namespace Famille
 
             foreach (var term in query.Terms.Where(CanUseApproximateSearch))
             {
-                if (ContainsPreNormalized(entry.SearchText, term))
+                if (ContainsPreNormalized(entry.SearchText, term) || ContainsPreNormalized(entry.NormalizedTypes, term))
                     continue;
                 string closest = (entry.SearchTokens ?? Array.Empty<string>())
                     .Where(token => IsApproximateTokenMatch(term, token))
@@ -2310,6 +1886,7 @@ namespace Famille
             public string RevitVersion { get; private set; }
             public bool? HasDocumentation { get; private set; }
             public bool? HasCatalogImage { get; private set; }
+            public string TypeName { get; private set; }
             public bool? IsFavorite { get; private set; }
             public bool IsNew { get; private set; }
             public bool IsUpdated { get; private set; }
@@ -2319,6 +1896,7 @@ namespace Famille
                 !string.IsNullOrWhiteSpace(Category) ||
                 !string.IsNullOrWhiteSpace(RevitVersion) ||
                 HasDocumentation.HasValue ||
+                !string.IsNullOrEmpty(TypeName) ||
                 HasCatalogImage.HasValue ||
                 IsFavorite.HasValue ||
                 IsNew ||
@@ -2394,6 +1972,10 @@ namespace Famille
                         }
                         return false;
 
+                    case "type":
+                        query.TypeName = value;
+                        return true;
+
                     case "image":
                     case "img":
                     case "apercu":
@@ -2451,7 +2033,6 @@ namespace Famille
         private void BeginPaging(List<FamilyItem> fullResult)
         {
             _groupedVisualLoadVersion++;
-            _folderSearchVersion++;
 
             ClearSelectedFamilies();
             _lastSelectedFamily = null;
@@ -2464,6 +2045,9 @@ namespace Famille
                 GroupedFamilyListView.ItemsSource = null;
             }
 
+            _activeSearchGroups = null;
+            _groupEnds.Clear();
+            ItemsScroll.ScrollToTop();
             _currentResult = fullResult ?? new List<FamilyItem>();
             _nextIndex = 0;
             displayedFamilies = new List<FamilyItem>();
@@ -2486,7 +2070,8 @@ namespace Famille
             if (_nextIndex >= _currentResult.Count)
             {
                 AddScrollTopActionIfNeeded();
-                PagingStatusText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.EndOfList");
+                PagingStatusText.Text = UiLanguage.Get(_currentResult.Count == 0
+                    ? "FamilyBrowserPlugin.xaml.NoResults" : "FamilyBrowserPlugin.xaml.EndOfList");
                 return;
             }
 
@@ -2530,15 +2115,16 @@ namespace Famille
 
         private void ItemsScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
         {
-            if (GroupedFamilyListView != null && GroupedFamilyListView.Visibility == Visibility.Visible)
-                return;
-
+            QueueVisiblePreviews();
             if (e.VerticalChange <= 0) return;
             var sv = (ScrollViewer)sender;
             if (sv.ScrollableHeight <= 0) return;
 
             double ratio = sv.VerticalOffset / sv.ScrollableHeight;
-            if (ratio > 0.85)
+            if (ratio <= 0.85) return;
+            if (GroupedFamilyListView?.Visibility == Visibility.Visible)
+                AppendGroupedPage();
+            else
                 AppendNextPage();
         }
 
@@ -3405,7 +2991,7 @@ namespace Famille
             {
                 var targets = GetEffectiveSelection(fam)
                     .Select(f => f.Path)
-                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Where(FamilyLibraryFiles.IsCandidate)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
@@ -3470,7 +3056,7 @@ namespace Famille
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "BIMaestro", "Formation", "NavigateurFamilles", "Sessions", Guid.NewGuid().ToString("N"), "Images");
                 _tutorialImageSessionFolder = Path.GetDirectoryName(imageRoot);
-                _bitmapCache.Clear();
+                ResetVisuals();
                 string previewSource = Path.Combine(catalogue, "Mobilier", "Bureau", "Salle de réunion");
                 string previewTarget = Path.Combine(imageRoot, "Mobilier", "Bureau", "Salle de réunion");
                 Directory.CreateDirectory(imageRoot);
@@ -3531,11 +3117,10 @@ namespace Famille
             string originalFamilies = _tutorialOriginalFamiliesFolder;
             string originalImages = _tutorialOriginalImagesFolder;
             RestoreTutorialFavorites();
-            _bitmapCache.Clear();
+            ResetVisuals();
             _tutorialCatalogActive = false;
             _tutorialOriginalFamiliesFolder = null;
             _tutorialOriginalImagesFolder = null;
-            _tutorialAwaitingPreviewClose = false;
             _tutorialRestoreWhenPreviewCompletes = false;
             if (Directory.Exists(originalFamilies) && Directory.Exists(originalImages))
                 ApplySelectedFolders(originalFamilies, originalImages,
@@ -3554,7 +3139,7 @@ namespace Famille
             {
                 Path.Combine(familiesFolder, "Mobilier", "Bureau", "Bureau commun.rfa"),
                 Path.Combine(familiesFolder, "Mobilier", "Bureau", "Salle de réunion", "Table de réunion - 01.rfa"),
-                Directory.EnumerateFiles(familiesFolder, "*.rfa", SearchOption.AllDirectories)
+                FamilyLibraryFiles.Enumerate(familiesFolder)
                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault(path => Path.GetFileNameWithoutExtension(path)
                         .IndexOf("chaise", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -3685,15 +3270,6 @@ namespace Famille
             if (action != null)
                 BIMaestro.Tutorials.DemoTourService.ReportAction(this, action);
         }
-        public class Preview3DHandler : IExternalEventHandler
-        {
-            public string FamilyPath { get; set; }
-
-            public void Execute(UIApplication app)
-                => Orbit3D.FamilyPreviewBridge.ShowPreview(app, FamilyPath);
-
-            public string GetName() => "Preview3D";
-        }
 
         private void FamilyItem_DoubleClick(object sender, MouseButtonEventArgs e)
         {
@@ -3806,35 +3382,35 @@ namespace Famille
 
         private bool TrySelectTreeItemByPath(string folderPath)
         {
-            foreach (var item in FolderTreeView.Items.OfType<TreeViewItem>())
+            string target = Path.GetFullPath(folderPath).TrimEnd(Path.DirectorySeparatorChar);
+            string root = Path.GetFullPath(rootFolderPath).TrimEnd(Path.DirectorySeparatorChar);
+            if (string.Equals(root, target, StringComparison.OrdinalIgnoreCase))
             {
-                if (TrySelectTreeItemByPath(item, folderPath))
-                    return true;
-            }
-
-            return false;
-        }
-
-        private bool TrySelectTreeItemByPath(TreeViewItem item, string folderPath)
-        {
-            if (item?.Tag is string tag &&
-                string.Equals(tag, folderPath, StringComparison.OrdinalIgnoreCase))
-            {
-                item.IsSelected = true;
-                item.BringIntoView();
+                if (FolderTreeView.SelectedItem is TreeViewItem old) old.IsSelected = false;
                 return true;
             }
+            if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return false;
 
-            foreach (var child in item.Items.OfType<TreeViewItem>())
+            // Une navigation par tuile ou fil d'Ariane n'ouvre que ses ancêtres.
+            var nodes = FolderTreeView.Items;
+            while (true)
             {
-                if (TrySelectTreeItemByPath(child, folderPath))
+                var item = nodes.OfType<TreeViewItem>().FirstOrDefault(node => node.Tag is string path &&
+                    (string.Equals(path, target, StringComparison.OrdinalIgnoreCase) ||
+                     target.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)));
+                if (item == null) return false;
+                if (string.Equals((string)item.Tag, target, StringComparison.OrdinalIgnoreCase))
                 {
-                    item.IsExpanded = true;
+                    item.IsSelected = true;
+                    item.BringIntoView();
                     return true;
                 }
-            }
 
-            return false;
+                PopulateDirectoryNode(item);
+                item.IsExpanded = true;
+                nodes = item.Items;
+            }
         }
 
         private void FamilyItem_RightClickSelect(object sender, MouseButtonEventArgs e)
@@ -3868,6 +3444,11 @@ namespace Famille
             {
                 if (item is MenuItem menuItem)
                 {
+                    if (Equals(menuItem.Tag, "PreviewAngle"))
+                    {
+                        PrepareAngleMenu(menuItem, contextFamily, hasMultipleSelection);
+                        continue;
+                    }
                     var header = menuItem.Header?.ToString();
                     // Le menu peut déjà avoir été traduit : comparer au texte français et à sa traduction.
                     bool Is(string french) =>
@@ -3886,6 +3467,7 @@ namespace Famille
                         bool keepVisible =
                             Is("Ajouter à la collection active") ||
                             Is("Charger la dernière version") ||
+                            Is("Générer les aperçus HD…") ||
                             Is(keywordsHeader) ||
                             Is(suggestHeader);
                         if (Is(keywordsHeader))
@@ -3965,7 +3547,7 @@ namespace Famille
         private List<FamilyItem> GetEffectiveSelection(FamilyItem contextFamily = null)
         {
             var selected = GetSelectedFamilies();
-            if (selected.Count > 0)
+            if (selected.Count > 0 && (contextFamily == null || selected.Contains(contextFamily)))
                 return selected;
 
             if (contextFamily != null && !contextFamily.IsFolder)
@@ -3988,10 +3570,14 @@ namespace Famille
                 TryLearnPendingSearch(fam);
                 try
                 {
-                    Directory.CreateDirectory(workFolder);
-                    string fileName = Path.GetFileName(fam.Path);
-                    string targetPath = Path.Combine(workFolder, fileName);
-                    File.Copy(fam.Path, targetPath, overwrite: true);
+                    // Une nouvelle copie doit aussi conserver son éventuel catalogue de types.
+                    var session = Path.Combine(workFolder, Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(session);
+                    string targetPath = Path.Combine(session, Path.GetFileName(fam.Path));
+                    File.Copy(fam.Path, targetPath);
+                    string catalog = Path.ChangeExtension(fam.Path, ".txt");
+                    if (File.Exists(catalog))
+                        File.Copy(catalog, Path.ChangeExtension(targetPath, ".txt"));
                     Process.Start(new ProcessStartInfo(targetPath) { UseShellExecute = true });
                 }
                 catch (Exception ex)
@@ -4001,23 +3587,6 @@ namespace Famille
                         UiLanguage.Get("FamilyBrowserPlugin.xaml.Error"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
-        }
-        // ====== APERÇU 3D (bouton "3D" sur la tuile) ======
-        private void OnPreview3DClick(object sender, RoutedEventArgs e)
-        {
-            e.Handled = true;
-
-            FamilyItem fam = (sender as FrameworkElement)?.DataContext as FamilyItem;
-            if (fam == null || string.IsNullOrWhiteSpace(fam.Path) || !File.Exists(fam.Path))
-            {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.FamilyFileNotFound"), UiLanguage.Get("FamilyBrowserPlugin.xaml.3DPreview"),
-                                MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            Famille.FamilyBrowserCommand.Preview3DHandlerInstance.FamilyPath = fam.Path;
-            Famille.FamilyBrowserCommand.Preview3DEventInstance.Raise();
-            _tutorialAwaitingPreviewClose = _tutorialCatalogActive;
         }
 
         private void AllFamiliesButton_Click(object sender, RoutedEventArgs e)
@@ -4048,7 +3617,7 @@ namespace Famille
 
         private void CollectionShareMenuItem_Click(object sender, RoutedEventArgs e)
         {
-            if (_selectedCollection == null || _selectedCollection.Paths.Count == 0)
+            if (_selectedCollection?.Paths?.Any(FamilyLibraryFiles.IsCandidate) != true)
             {
                 MessageBox.Show(this,
                     UiLanguage.Get("FamilyBrowserPlugin.xaml.SelectANonEmptyCollectionBeforeSharingIt"),
@@ -4120,6 +3689,7 @@ namespace Famille
                 var sanitizedPaths = payload.Paths
                     .Where(p => !string.IsNullOrWhiteSpace(p))
                     .Select(p => p.Trim())
+                    .Where(FamilyLibraryFiles.IsCandidate)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
@@ -4192,7 +3762,7 @@ namespace Famille
                 var payload = new CollectionExportPayload
                 {
                     Name = collection.Name,
-                    Paths = collection.Paths?.ToList() ?? new List<string>()
+                    Paths = collection.Paths?.Where(FamilyLibraryFiles.IsCandidate).ToList() ?? new List<string>()
                 };
 
                 var json = JsonConvert.SerializeObject(payload, Formatting.Indented);
@@ -4208,9 +3778,10 @@ namespace Famille
 
         private void CollectionLoad_Click(object sender, RoutedEventArgs e)
         {
-            if (_selectedCollection == null || _selectedCollection.Paths.Count == 0) return;
+            var paths = _selectedCollection?.Paths?.Where(FamilyLibraryFiles.IsCandidate).ToList();
+            if (paths == null || paths.Count == 0) return;
             // Toujours en overwrite (handler dédié)
-            FamilyBrowserCommand.LoadCollectionHandlerInstance.FamilyPaths = new List<string>(_selectedCollection.Paths);
+            FamilyBrowserCommand.LoadCollectionHandlerInstance.FamilyPaths = paths;
             FamilyBrowserCommand.LoadCollectionEventInstance.Raise();
         }
 
@@ -4221,7 +3792,6 @@ namespace Famille
         private void LoadVisualsForItem(FamilyItem item)
         {
             if (item == null) return;
-            if (item.IsSearchGroupHeader) return;
 
             if (item.IsFolder)
             {
@@ -4233,258 +3803,144 @@ namespace Famille
             LoadMetadataForFamilyItem(item);
         }
 
-        private void LoadFolderPreviewForItem(FamilyItem folder)
+        private void ResetVisuals()
         {
-            if (folder == null || !folder.IsFolder || folder.IsBackNavigation || folder.HasFolderPreview)
-                return;
-
-            Task.Run(async () =>
-            {
-                await _thumbGate.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    var icons = new List<ImageSource>();
-                    foreach (var familyPath in GetFolderPreviewFamilyPaths(folder, 4))
-                    {
-                        icons.Add(LoadPreviewImageForFamilyPath(familyPath, 320));
-                    }
-
-                    while (icons.Count < 4)
-                        icons.Add(null);
-
-                    Dispatcher.Invoke(() =>
-                    {
-                        folder.FolderPreviewIcon1 = icons[0];
-                        folder.FolderPreviewIcon2 = icons[1];
-                        folder.FolderPreviewIcon3 = icons[2];
-                        folder.FolderPreviewIcon4 = icons[3];
-                        folder.HasFolderPreview = true;
-                    });
-                }
-                finally
-                {
-                    _thumbGate.Release();
-                }
-            });
+            _visualVersion++;
+            _bitmapCache.Clear();
+            _metadata.Clear();
         }
 
-        private ImageSource LoadPreviewImageForFamilyPath(string familyPath, int size)
+        private Task<(BitmapSource Image, bool FromCatalog)> PreviewAsync(string family, int size, bool folder)
         {
-            if (string.IsNullOrWhiteSpace(familyPath))
-                return null;
+            bool catalogOnly = _tutorialCatalogActive &&
+                family.IndexOf(Path.DirectorySeparatorChar + "Salle de réunion" + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            // Older configurations can request a synchronous Revit fallback. With HD
+            // enabled, only the separate render session should open RFA documents.
+            return _bitmapCache.LoadAsync(family, familiesFolder, imagesFolder, thumbCacheFolder, size,
+                useRevitPreview && !_autoPreviewEnabled && !folder, useShellThumbs, catalogOnly);
+        }
 
-            if (_bitmapCache.TryGetValue(familyPath, out var memCached))
-                return memCached;
-
-            if (TryGetCatalogImagePath(familyPath, out var plannedImagePath))
+        private async void LoadFolderPreviewForItem(FamilyItem folder, bool refresh = false)
+        {
+            if (folder == null || !folder.IsFolder || folder.IsBackNavigation ||
+                folder.FolderFamilyCount < 0 || (folder.HasFolderPreview && !refresh)) return;
+            if (folder.LoadingIcon)
             {
-                var planned = LoadBitmapImage(plannedImagePath, size);
-                if (planned != null)
+                if (refresh) folder.ReloadIconPending = true;
+                return;
+            }
+            int version = _visualVersion;
+            folder.LoadingIcon = true;
+            try
+            {
+                var icons = new ImageSource[4];
+                var samples = GetFolderPreviewFamilyPaths(folder, 4).ToArray();
+                await Task.Run(async () =>
                 {
-                    _bitmapCache[familyPath] = planned;
-                    return planned;
-                }
+                    await _thumbGate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        int i = 0;
+                        foreach (var family in samples)
+                        {
+                            if (IsClosed || version != _visualVersion || i == icons.Length) break;
+                            icons[i++] = (await PreviewAsync(family, 224, true).ConfigureAwait(false)).Image;
+                        }
+                    }
+                    finally { _thumbGate.Release(); }
+                });
+                if (IsClosed || version != _visualVersion) return;
+                folder.FolderPreviewIcon1 = icons[0] ?? folder.FolderPreviewIcon1;
+                folder.FolderPreviewIcon2 = icons[1] ?? folder.FolderPreviewIcon2;
+                folder.FolderPreviewIcon3 = icons[2] ?? folder.FolderPreviewIcon3;
+                folder.FolderPreviewIcon4 = icons[3] ?? folder.FolderPreviewIcon4;
+                folder.HasFolderPreview = true;
             }
-
-            if (ThumbnailCache.TryGet(thumbCacheFolder, familyPath, size, out var cached) && File.Exists(cached))
-            {
-                var cachedImage = LoadBitmapImage(cached, size);
-                if (cachedImage != null)
-                {
-                    _bitmapCache[familyPath] = cachedImage;
-                    return cachedImage;
-                }
-            }
-
-            if (useShellThumbs && ShellThumbnailProvider.TryGetThumbnail(familyPath, size, out var shellBmp))
-            {
-                try { ThumbnailCache.Save(thumbCacheFolder, familyPath, size, shellBmp); } catch { }
-                _bitmapCache[familyPath] = shellBmp;
-                return shellBmp;
-            }
-
-            return null;
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            finally { CompletePreviewLoad(folder, version); }
         }
 
         private IEnumerable<string> GetFolderPreviewFamilyPaths(FamilyItem folder, int max)
         {
-            var result = new List<string>();
-            if (folder == null || max <= 0)
-                return result;
-
+            if (folder == null || max <= 0 || string.IsNullOrWhiteSpace(folder.Path))
+                return Array.Empty<string>();
             if (folder.IsNewFolder)
-                return _newFamilyPaths.Where(File.Exists).Take(max).ToList();
+                return _newFamilies.Take(max).Select(e => e.Path);
             if (folder.IsUpdatedFolder)
-                return _updatedFamilyPaths.Where(File.Exists).Take(max).ToList();
-
-            string folderPath = folder.Path;
-            if (string.IsNullOrWhiteSpace(folderPath) || max <= 0 || !Directory.Exists(folderPath))
-                return result;
-
-            var pending = new Queue<string>();
-            pending.Enqueue(folderPath);
-
-            while (pending.Count > 0 && result.Count < max)
-            {
-                var current = pending.Dequeue();
-
-                try
-                {
-                    foreach (var family in Directory.EnumerateFiles(current, "*.rfa", SearchOption.TopDirectoryOnly)
-                                                    .OrderBy(p => Path.GetFileNameWithoutExtension(p), NaturalSort.Strings))
-                    {
-                        result.Add(family);
-                        if (result.Count >= max)
-                            return result;
-                    }
-                }
-                catch { }
-
-                try
-                {
-                    foreach (var sub in new DirectoryInfo(current).EnumerateDirectories().OrderBy(d => d, NaturalSort.Directories))
-                        pending.Enqueue(sub.FullName);
-                }
-                catch { }
-            }
-
-            return result;
+                return _updatedFamilies.Take(max).Select(e => e.Path);
+            return _index?.Folders?.PreviewPaths(folder.Path).Take(max) ?? Array.Empty<string>();
         }
 
-        // Affiche l’image "catalogue" si elle existe (PNG/JPG).
-        // Sinon : cache → Shell → placeholder. IMPORTANT : le Shell NE s’active PAS si une image "prévue" existe.
-        // ====== VIGNETTES (catalogue -> cache -> Revit(type) -> Shell -> placeholder) ======
-        private void LoadThumbnailForFamilyItem(FamilyItem fam)
+        private async void LoadThumbnailForFamilyItem(FamilyItem fam, bool refresh = false)
         {
-            if (fam == null || fam.IsFolder || fam.Icon != null) return;
-
-            Task.Run(async () =>
+            if (fam == null || fam.IsFolder || (fam.Icon != null && !refresh) || string.IsNullOrEmpty(fam.Path)) return;
+            if (fam.LoadingIcon)
             {
-                await _thumbGate.WaitAsync().ConfigureAwait(false);
-                try
+                if (refresh) fam.ReloadIconPending = true;
+                return;
+            }
+            int version = _visualVersion;
+            fam.LoadingIcon = true;
+            try
+            {
+                var result = await Task.Run(async () =>
                 {
-                    const int SIZE = 256;
-
-                    if (_tutorialCatalogActive && fam.Path.IndexOf(Path.DirectorySeparatorChar + "Salle de réunion" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) >= 0 && !TryGetCatalogImagePath(fam.Path, out _))
+                    await _thumbGate.WaitAsync().ConfigureAwait(false);
+                    try
                     {
-                        Dispatcher.Invoke(() => fam.Icon = CreateSolidPlaceholder(180, 180));
-                        return;
+                        if (IsClosed || version != _visualVersion) return (null, false, 0);
+                        var preview = await PreviewAsync(fam.Path, 448, false).ConfigureAwait(false);
+                        int count;
+                        try { count = FamilyTypeCatalog.ReadNames(fam.Path).Count; }
+                        catch { count = -1; }
+                        return (preview.Image, preview.FromCatalog, count);
                     }
+                    finally { _thumbGate.Release(); }
+                });
 
-                    // 0) cache mémoire
-                    if (_bitmapCache.TryGetValue(fam.Path, out var memCached))
-                    {
-                        Dispatcher.Invoke(() => fam.Icon = memCached);
-                        return;
-                    }
-
-                    // 1) image "catalogue" (PNG/JPG à côté ou miroir)
-                    if (TryGetCatalogImagePath(fam.Path, out var plannedImagePath))
-                    {
-                        var bmp = LoadBitmapImage(plannedImagePath, SIZE);
-                        if (bmp != null)
-                        {
-                            _bitmapCache[fam.Path] = bmp;
-                            Dispatcher.Invoke(() => fam.Icon = bmp);
-                        }
-                        else
-                        {
-                            Dispatcher.Invoke(() => fam.Icon = CreateSolidPlaceholder(180, 180));
-                        }
-                        return;
-                    }
-
-                    // 2) cache disque
-                    if (ThumbnailCache.TryGet(thumbCacheFolder, fam.Path, SIZE, out var cached) && File.Exists(cached))
-                    {
-                        var bmp = LoadBitmapImage(cached, SIZE);
-                        if (bmp != null)
-                        {
-                            _bitmapCache[fam.Path] = bmp;
-                            Dispatcher.Invoke(() => fam.Icon = bmp);
-                            return;
-                        }
-                    }
-
-                    // 3) *** Revit : Type Image -> preview de type ***
-                    //    NB: FamilyThumbnailProvider bloque l'ouverture si upgrade nécessaire
-                    if (useRevitPreview)
-                    {
-                        var revitThumb = await FamilyThumbnailProvider
-                                            .RequestFromFamilyFileAsync(fam.Path, SIZE)
-                                            .ConfigureAwait(false);
-
-                        if (revitThumb != null)
-                        {
-                            try { ThumbnailCache.Save(thumbCacheFolder, fam.Path, SIZE, revitThumb); } catch { }
-                            _bitmapCache[fam.Path] = revitThumb;
-                            Dispatcher.Invoke(() => fam.Icon = revitThumb);
-                            return;
-                        }
-                    }
-
-                    // 4) Shell (3D) en dernier recours uniquement
-                    if (useShellThumbs && ShellThumbnailProvider.TryGetThumbnail(fam.Path, SIZE, out var shellBmp))
-                    {
-                        try { ThumbnailCache.Save(thumbCacheFolder, fam.Path, SIZE, shellBmp); } catch { }
-                        _bitmapCache[fam.Path] = shellBmp;
-                        Dispatcher.Invoke(() => fam.Icon = shellBmp);
-                        return;
-                    }
-
-                    // 5) placeholder
-                    Dispatcher.Invoke(() => fam.Icon = CreateSolidPlaceholder(180, 180));
-                }
-                finally
-                {
-                    _thumbGate.Release();
-                }
-            });
+                if (IsClosed || version != _visualVersion) return;
+                if (refresh && !result.Item2) return;
+                fam.Icon = result.Item1 ?? CreateSolidPlaceholder(180, 180);
+                fam.HasCatalogImage = result.Item2;
+                fam.CatalogTypeCount = result.Item3;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine(ex);
+                if (!IsClosed && version == _visualVersion && fam.Icon == null)
+                    fam.Icon = CreateSolidPlaceholder(180, 180);
+            }
+            finally { CompletePreviewLoad(fam, version); }
         }
 
-        private void LoadMetadataForFamilyItem(FamilyItem fam)
+        private async Task<FamilyPartAtomMeta> ReadMetadataAsync(string path, int version)
+        {
+            await _metadataGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (IsClosed || version != _visualVersion) return null;
+                return await FamilyMetadataProvider.RequestFastMetadataAsync(path).ConfigureAwait(false);
+            }
+            finally { _metadataGate.Release(); }
+        }
+
+        private async void LoadMetadataForFamilyItem(FamilyItem fam)
         {
             if (fam == null || fam.IsFolder || string.IsNullOrEmpty(fam.Path)) return;
+            int version = _visualVersion;
+            // Une recherche et un favori peuvent demander simultanément le même RFA.
+            // Chaque carte attend la tâche partagée, même si une autre l'a créée.
+            if (!_metadata.TryGetValue(fam.Path, out var pending))
+                _metadata[fam.Path] = pending = Task.Run(() => ReadMetadataAsync(fam.Path, version));
 
-            FamilyPartAtomMeta cached;
-            lock (_metadataLock)
-            {
-                if (_metadataCache.TryGetValue(fam.Path, out cached))
-                {
-                    UpdateMetadataBinding(fam, cached);
-                    return;
-                }
-
-                if (_metadataPending.Contains(fam.Path))
-                    return;
-
-                _metadataPending.Add(fam.Path);
-            }
-
-            Task.Run(async () =>
-            {
-                FamilyPartAtomMeta meta = null;
-                try
-                {
-                    meta = await FamilyMetadataProvider
-                                    .RequestFastMetadataAsync(fam.Path)
-                                    .ConfigureAwait(false);
-                }
-                catch
-                {
-                    meta = null;
-                }
-
-                lock (_metadataLock)
-                {
-                    _metadataPending.Remove(fam.Path);
-                    _metadataCache[fam.Path] = meta;
-                }
-
-                UpdateMetadataBinding(fam, meta);
-            });
+            FamilyPartAtomMeta meta = null;
+            try { meta = await pending; }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            if (IsClosed || version != _visualVersion) return;
+            if (meta == null) _metadata.Remove(fam.Path);
+            UpdateMetadataBinding(fam, meta);
         }
-
 
         private void UpdateMetadataBinding(FamilyItem fam, FamilyPartAtomMeta meta)
         {
@@ -4583,57 +4039,6 @@ namespace Famille
         }
 
 
-        // Détecte si une image "catalogue" est PRÉVUE (existe sur disque) — PNG ou JPG
-        private bool TryGetCatalogImagePath(string familyPath, out string imgPath)
-        {
-            imgPath = null;
-            try
-            {
-                string rel = GetRelativePath(familiesFolder, familyPath);
-                string fileNameNoExt = Path.GetFileNameWithoutExtension(familyPath);
-
-                string InImgMirror(string ext) => Path.ChangeExtension(Path.Combine(imagesFolder, rel), ext);
-                string InImgFlat(string ext) => Path.Combine(imagesFolder, fileNameNoExt + ext);
-                string NextToFamily(string ext) => Path.ChangeExtension(familyPath, ext);
-
-                string[] candidates =
-                {
-            InImgMirror(".png"), NextToFamily(".png"), InImgFlat(".png"),
-            InImgMirror(".jpg"), NextToFamily(".jpg"), InImgFlat(".jpg"),
-        };
-
-                foreach (var c in candidates)
-                    if (!string.IsNullOrEmpty(c) && File.Exists(c))
-                    { imgPath = c; return true; }
-
-                return false;
-            }
-            catch { return false; }
-        }
-
-
-        // Remplace l'ancienne version (avec FileStream) par celle-ci
-        private static ImageSource LoadBitmapImage(string path, int decodeWidth)
-        {
-            try
-            {
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.UriSource = new Uri(path, UriKind.Absolute); // ← charge par URI (plus robuste sur réseau)
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                bi.DecodePixelWidth = decodeWidth;
-                bi.EndInit();
-                bi.Freeze();
-                return bi;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-
         private static ImageSource CreateSolidPlaceholder(int w, int h)
         {
             var pixels = new byte[w * h * 4];
@@ -4661,16 +4066,17 @@ namespace Famille
 
         private bool PromptForFolders()
         {
-            MessageBox.Show(this,
-                UiLanguage.Get("FamilyBrowserPlugin.xaml.TheDefaultFolderWasNotFound1First"),
-                UiLanguage.Get("FamilyBrowserPlugin.xaml.PathsNotFound"),
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            if (!string.IsNullOrWhiteSpace(familiesFolder))
+                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.TheSpecifiedFamilyFolderDoesNotExist"),
+                    UiLanguage.Get("FamilyBrowserPlugin.xaml.PathsNotFound"), MessageBoxButton.OK, MessageBoxImage.Information);
 
             if (!TrySelectFolders(out var selectedFamilies, out var selectedImages))
                 return false;
 
-            ApplySelectedFolders(selectedFamilies, selectedImages, showSuccessMessage: true);
+            // Le constructeur créera l'index une seule fois après le choix des dossiers.
+            familiesFolder = rootFolderPath = selectedFamilies;
+            imagesFolder = selectedImages;
+            SavePaths();
             return true;
         }
 
@@ -4700,44 +4106,11 @@ namespace Famille
             }
             else
             {
-                MessageBox.Show(this,
-                    UiLanguage.Get("FamilyBrowserPlugin.xaml.NoImageFolderWasSelectedThumbnailsWillNot"),
-                    UiLanguage.Get("FamilyBrowserPlugin.xaml.Information"), MessageBoxButton.OK, MessageBoxImage.Information);
                 selectedImages = selectedFamilies;
             }
 
             return true;
         }
-        private bool TrySelectPreviewFolders(out string selectedFamilies, out string selectedImages)
-        {
-            selectedFamilies = null;
-            selectedImages = null;
-
-            var dialogOwner = new PreviewFolderDialogOwner(new System.Windows.Interop.WindowInteropHelper(this).Handle);
-
-            var famDialog = new WinForms.FolderBrowserDialog
-            {
-                Description = UiLanguage.Get("FamilyBrowserPlugin.xaml.SelectTheFolderContainingTheRfaFamiliesTo"),
-                SelectedPath = Directory.Exists(previewSourceFolder) ? previewSourceFolder : familiesFolder
-            };
-            if (famDialog.ShowDialog(dialogOwner) != WinForms.DialogResult.OK)
-                return false;
-
-            selectedFamilies = famDialog.SelectedPath;
-
-            var imgDialog = new WinForms.FolderBrowserDialog
-            {
-                Description = UiLanguage.Get("FamilyBrowserPlugin.xaml.SelectTheMirrorFolderForTheGeneratedPNG"),
-                SelectedPath = Directory.Exists(previewTargetFolder) ? previewTargetFolder : selectedFamilies
-            };
-
-            if (imgDialog.ShowDialog(dialogOwner) != WinForms.DialogResult.OK)
-                return false;
-
-            selectedImages = imgDialog.SelectedPath;
-            return true;
-        }
-
         private sealed class PreviewFolderDialogOwner : WinForms.IWin32Window
         {
             public PreviewFolderDialogOwner(IntPtr handle) => Handle = handle;
@@ -4762,6 +4135,7 @@ namespace Famille
         private void ApplySelectedFolders(string newFamiliesFolder, string newImagesFolder,
             bool showSuccessMessage, bool persist = true)
         {
+            StopAutoPreviews();
             familiesFolder = newFamiliesFolder;
             imagesFolder = newImagesFolder;
             rootFolderPath = familiesFolder;
@@ -4777,8 +4151,7 @@ namespace Famille
             SetPreviewFolders(familiesFolder, imagesFolder);
 
             CatalogImageResolver.Initialize(familiesFolder, imagesFolder);
-            ImageResolver.ClearCaches();
-            _bitmapCache.Clear();
+            ResetVisuals();
 
             if (_index != null)
             {
@@ -4790,11 +4163,17 @@ namespace Famille
             _ = _index.StartAsync();
 
             LoadFolderTree();
-            _globalSearchMode = false;
+            SetSearchScope(global: false, refresh: false);
             if (SearchBox != null) SearchBox.Text = string.Empty;
+            RefreshCollectionContent();
             if (PlaceholderText != null) PlaceholderText.Visibility = Visibility.Visible;
+            StartAutoPreviews();
 
-            if (showSuccessMessage)
+            // The HD status line already confirms the connection. Return to the
+            // cards immediately so their position can guide the next render.
+            if (showSuccessMessage && _autoPreviewSession != null)
+                FoldersTabItem.IsSelected = true;
+            else if (showSuccessMessage)
             {
                 MessageBox.Show(this,
                     UiLanguage.Get("FamilyBrowserPlugin.xaml.TheFoldersHaveBeenSavedYouCanChange"),
@@ -4899,6 +4278,9 @@ namespace Famille
                     else if (line.StartsWith("DetailedView=", StringComparison.OrdinalIgnoreCase)) bool.TryParse(line.Substring("DetailedView=".Length), out detailedView);
                     else if (line.StartsWith("UseShellThumbs=", StringComparison.OrdinalIgnoreCase)) bool.TryParse(line.Substring("UseShellThumbs=".Length), out useShellThumbs);
                     else if (line.StartsWith("UseRevitPreview=", StringComparison.OrdinalIgnoreCase)) bool.TryParse(line.Substring("UseRevitPreview=".Length), out useRevitPreview);
+                    else if (line.StartsWith(AutoPreviewKey, StringComparison.OrdinalIgnoreCase) &&
+                             bool.TryParse(line.Substring(AutoPreviewKey.Length), out bool automatic))
+                        _autoPreviewEnabled = automatic;
                 }
             }
 
@@ -4936,6 +4318,7 @@ namespace Famille
                 "DetailedView=" + ((DetailedViewCheckBox?.IsChecked == true) ? "true" : "false"),
                 "UseShellThumbs="  + (useShellThumbs  ? "true" : "false"),
                 "UseRevitPreview=" + (useRevitPreview ? "true" : "false"),
+                AutoPreviewKey + _autoPreviewEnabled,
             };
             Directory.CreateDirectory(Path.GetDirectoryName(configFile));
             File.WriteAllLines(configFile, lines);
@@ -5139,101 +4522,202 @@ namespace Famille
 
         private void SelectPreviewFolders_Click(object sender, RoutedEventArgs e)
         {
-            if (_isGeneratingPreviews)
+            if (_isGeneratingPreviews) return;
+            bool source = ReferenceEquals(sender, SelectPreviewSourceButton);
+            using var dialog = new WinForms.FolderBrowserDialog
             {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.PleaseWaitAnExportIsInProgress"), UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport"), MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+                Description = UiLanguage.Get(source
+                    ? "FamilyBrowserPlugin.xaml.SelectTheFolderContainingTheRfaFamiliesTo"
+                    : "FamilyBrowserPlugin.xaml.SelectTheMirrorFolderForTheGeneratedPNG"),
+                SelectedPath = source ? previewSourceFolder : previewTargetFolder
+            };
+            var owner = new PreviewFolderDialogOwner(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+            if (dialog.ShowDialog(owner) != WinForms.DialogResult.OK) return;
+            if (source)
+            {
+                // Quand le miroir de la bibliothèque est actif, conserver la même arborescence.
+                string target = previewTargetFolder;
+                if (TryMirrorFolder(previewSourceFolder, out var previous) &&
+                    string.Equals(previous, target, StringComparison.OrdinalIgnoreCase) &&
+                    TryMirrorFolder(dialog.SelectedPath, out var next))
+                    target = next;
+                SetPreviewFolders(dialog.SelectedPath, target);
             }
-
-            if (TrySelectPreviewFolders(out var selectedFamilies, out var selectedImages))
-                SetPreviewFolders(selectedFamilies, selectedImages);
+            else SetPreviewFolders(previewSourceFolder, dialog.SelectedPath);
         }
 
-        private void StartPreviewExport_Click(object sender, RoutedEventArgs e)
+        private bool TryMirrorFolder(string source, out string mirror)
         {
+            mirror = null;
+            if (string.IsNullOrWhiteSpace(source)) return false;
+            string root = Path.GetFullPath(familiesFolder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string folder = Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!folder.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return false;
+            mirror = Path.Combine(imagesFolder, folder.Substring(root.Length).TrimEnd(Path.DirectorySeparatorChar));
+            return true;
+        }
+
+        private void SelectedPreviews_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as MenuItem)?.DataContext is not FamilyItem fam || fam.IsFolder) return;
+            var selected = GetEffectiveSelection(fam).Select(f => f.Path).Where(FamilyLibraryFiles.IsCandidate)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (selected.Any(file => !TryMirrorFolder(Path.GetDirectoryName(file), out _)))
+            {
+                MessageBox.Show(this, UiLanguage.T("Choisissez des familles de la bibliothèque active.",
+                    "Choose families in the active library."));
+                return;
+            }
+            StartPreviewExport(selected);
+        }
+
+        private void StartPreviewExport_Click(object sender, RoutedEventArgs e) => StartPreviewExport(null);
+
+        private async void StartPreviewExport(List<string> selected)
+        {
+            string title = UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport");
             if (_isGeneratingPreviews)
             {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.AnExportIsAlreadyInProgress"), UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport"), MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.AnExportIsAlreadyInProgress"), title);
+                return;
+            }
+            bool quick = selected != null;
+            string source = quick ? familiesFolder : previewSourceFolder;
+            string target = quick ? imagesFolder : previewTargetFolder;
+            if (!Directory.Exists(source) || string.IsNullOrWhiteSpace(target))
+            {
+                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.TheSpecifiedFamilyFolderDoesNotExist"), title);
                 return;
             }
 
-            if (!Directory.Exists(previewSourceFolder) || !Directory.Exists(previewTargetFolder))
-            {
-                if (!TrySelectPreviewFolders(out var selectedFamilies, out var selectedImages))
-                    return;
-
-                SetPreviewFolders(selectedFamilies, selectedImages);
-            }
-
-            List<string> families;
-            try
-            {
-                families = Directory.EnumerateFiles(previewSourceFolder, "*.rfa", SearchOption.AllDirectories).ToList();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.UnableToBrowseTheFolder") + ex.Message, UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport"), MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-
-            if (families.Count == 0)
-            {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.NoRFAFileWasFoundInThisFolder"), UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport"), MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
-            if (FamilyBrowserCommand.GeneratePreviewEventInstance == null ||
-                FamilyBrowserCommand.GeneratePreviewHandlerInstance == null)
-            {
-                MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.TheRevitEventFor3DExportHasNot"), UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport"), MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-
-            _previewCts?.Dispose();
+            bool tutorial = _tutorialCatalogActive && BIMaestro.Tutorials.DemoTourService.IsActive(this);
+            bool compare = !quick && (tutorial || ComparePreviewCheckBox.IsChecked == true);
+            bool smart = !quick && !tutorial && SmartPreviewCheckBox.IsChecked == true;
             _previewCts = new CancellationTokenSource();
+            var token = _previewCts.Token;
             _isGeneratingPreviews = true;
-
-            if (PreviewProgressBar != null)
-            {
-                PreviewProgressBar.Visibility = Visibility.Visible;
-                PreviewProgressBar.Minimum = 0;
-                PreviewProgressBar.Maximum = families.Count;
-                PreviewProgressBar.Value = 0;
-            }
-
-            if (StartPreviewButton != null) StartPreviewButton.IsEnabled = false;
-            if (CancelPreviewButton != null) CancelPreviewButton.IsEnabled = true;
-            if (PreviewProgressText != null) PreviewProgressText.Text = $"0/{families.Count}";
-            PreviewLogTextBox?.Clear();
-            AppendPreviewLog(
-                UiLanguage.Get("FamilyBrowserPlugin.xaml.StartingExport") +
-                families.Count + UiLanguage.Get("FamilyBrowserPlugin.xaml.Families2"));
-
-            var entries = families.Select(f => new PreviewEntry
-            {
-                FamilyPath = f,
-                RelativePath = GetRelativePath(previewSourceFolder, f)
-            }).ToList();
-
-            var request = new PreviewGenerationRequest
-            {
-                Entries = entries,
-                TargetRoot = previewTargetFolder,
-                IsTutorial = _tutorialCatalogActive && BIMaestro.Tutorials.DemoTourService.IsActive(this),
-                CancellationToken = _previewCts.Token,
-                ProgressCallback = OnPreviewProgress,
-                LogCallback = AppendPreviewLog
-            };
+            _resumeAutoAfterManual = _autoPreviewSession != null;
+            StopAutoPreviews();
+            AutoPreviewCheckBox.IsEnabled = false;
+            StartPreviewButton.IsEnabled = DiagnosticButton.IsEnabled = ChangePathsButton.IsEnabled = RefreshLibraryButton.IsEnabled = false;
+            SelectPreviewSourceButton.IsEnabled = SelectPreviewTargetButton.IsEnabled = false;
+            ComparePreviewCheckBox.IsEnabled = SmartPreviewCheckBox.IsEnabled = false;
+            CancelPreviewButton.IsEnabled = true;
+            PreviewLogTextBox.Clear();
+            PreviewLogTextBox.Visibility = Visibility.Visible;
+            PreviewProgressText.Text = UiLanguage.T("Recherche des familles…", "Finding families…");
+            PreviewProgressBar.Visibility = Visibility.Visible;
+            PreviewProgressBar.Value = 0;
+            PreviewProgressBar.IsIndeterminate = true;
+            bool started = false;
 
             try
             {
-                FamilyBrowserCommand.GeneratePreviewHandlerInstance.Request = request;
-                FamilyBrowserCommand.GeneratePreviewEventInstance.Raise();
+                int inaccessible = 0, missing = 0, stale = 0, current = 0, preserved = 0;
+                var entries = await Task.Run(() =>
+                {
+                    var paths = (IEnumerable<string>)selected ?? FamilyLibraryFiles.Enumerate(source,
+                        cancellationToken: token, onError: _ => inaccessible++);
+                    var result = new List<PreviewEntry>();
+                    foreach (string file in paths)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var entry = new PreviewEntry { FamilyPath = file, RelativePath = GetRelativePath(source, file) };
+                        if (smart)
+                        {
+                            string png = entry.GetTargetPath(target);
+                            switch (PreviewRefresh.Assess(file, png, source, target))
+                            {
+                                case PreviewState.Current: current++; continue;
+                                case PreviewState.Protected: preserved++; continue;
+                                case PreviewState.Missing: missing++; break;
+                                case PreviewState.Stale: stale++; break;
+                            }
+                        }
+                        result.Add(entry);
+                    }
+                    return result;
+                }, token);
+                if (IsClosed || token.IsCancellationRequested) return;
+                if (inaccessible > 0) AppendPreviewLog(UiLanguage.T("Dossiers inaccessibles", "Inaccessible folders") + $" ({inaccessible})");
+                if (smart && entries.Count + current + preserved > 0)
+                {
+                    string summary = UiLanguage.T(
+                        $"À créer {missing}   ·   À actualiser {stale}   ·   À jour {current}   ·   Protégés {preserved}",
+                        $"{missing} missing, {stale} outdated, {current} current, {preserved} protected.");
+                    AppendPreviewLog(summary);
+                    if (entries.Count == 0)
+                    {
+                        FinishPreviewExport(false);
+                        PreviewProgressText.Text = UiLanguage.T("Aucun rendu nécessaire.", "No rendering required.");
+                        return;
+                    }
+
+                    string question = UiLanguage.T(
+                        $"Ouvrir {entries.Count} famille(s) dans Revit pour générer les aperçus ?",
+                        $"Open {entries.Count} family file(s) in Revit to render previews?");
+                    if (MessageBox.Show(this, summary + Environment.NewLine + Environment.NewLine + question,
+                            title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                }
+                if (entries.Count == 0)
+                {
+                    MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.NoRFAFileWasFoundInThisFolder"), title);
+                    return;
+                }
+
+                PreviewProgressBar.IsIndeterminate = false;
+                PreviewProgressBar.Maximum = entries.Count;
+                PreviewProgressBar.Value = 0;
+                PreviewProgressText.Text = $"0/{entries.Count}";
+                AppendPreviewLog(UiLanguage.Get("FamilyBrowserPlugin.xaml.StartingExport") +
+                    entries.Count + UiLanguage.Get("FamilyBrowserPlugin.xaml.Families2"));
+                AppendPreviewLog(target);
+                if (quick && entries.Count > 1)
+                {
+                    SettingsTabItem.IsSelected = true;
+                    PreviewProgressBar.BringIntoView();
+                }
+
+                var request = new PreviewGenerationRequest
+                {
+                    Entries = entries,
+                    TargetRoot = target,
+                    IsTutorial = tutorial,
+                    EnableABCompareChoice = compare,
+                    FamiliesRoot = source,
+                    SmartRefresh = smart,
+                    OverwriteMode = PreviewOverwriteMode.AskUser,
+                    CancellationToken = token,
+                    ProgressCallback = progress => OnPreviewProgress(progress, quick),
+                    LogCallback = AppendPreviewLog
+                };
+
+                QueuePreviewExport(request);
+                started = true;
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                AppendPreviewLog("Impossible de démarrer l'export : " + ex.Message);
-                FinishPreviewExport(isCanceled: true);
+                if (!IsClosed) MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                if (!started && _isGeneratingPreviews) FinishPreviewExport(true);
+            }
+        }
+
+        private void QueuePreviewExport(PreviewGenerationRequest request)
+        {
+            var handler = FamilyBrowserCommand.GeneratePreviewHandlerInstance;
+            var externalEvent = FamilyBrowserCommand.GeneratePreviewEventInstance;
+            if (handler == null || externalEvent == null)
+                throw new InvalidOperationException(UiLanguage.Get("FamilyBrowserPlugin.xaml.TheRevitEventFor3DExportHasNot"));
+            handler.Request = request;
+            if (externalEvent.Raise() != ExternalEventRequest.Accepted)
+            {
+                handler.Request = null;
+                throw new InvalidOperationException(UiLanguage.T("Revit est occupé. Relancez l’export dans un instant.",
+                    "Revit is busy. Try exporting again shortly."));
             }
         }
 
@@ -5246,9 +4730,9 @@ namespace Famille
             if (CancelPreviewButton != null) CancelPreviewButton.IsEnabled = false;
         }
 
-        private void OnPreviewProgress(PreviewGenerationProgress progress)
+        private void OnPreviewProgress(PreviewGenerationProgress progress, bool quick)
         {
-            if (progress == null)
+            if (progress == null || IsClosed)
                 return;
 
             void Apply()
@@ -5265,7 +4749,9 @@ namespace Famille
                     if (progress.IsCanceled)
                         PreviewProgressText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.Canceled");
                     else if (progress.IsCompleted)
-                        PreviewProgressText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.Completed");
+                        PreviewProgressText.Text = UiLanguage.T(
+                            $"{progress.Written} créés, {progress.Total - progress.Written - progress.Failed} ignorés, {progress.Failed} en échec",
+                            $"{progress.Written} created, {progress.Total - progress.Written - progress.Failed} skipped, {progress.Failed} failed");
                     else
                         PreviewProgressText.Text = $"{progress.Completed}/{progress.Total}";
                 }
@@ -5274,9 +4760,17 @@ namespace Famille
                 {
                     bool wasRunning = _isGeneratingPreviews;
                     FinishPreviewExport(progress.IsCanceled);
+                    if (!string.IsNullOrEmpty(progress.StopReason))
+                        PreviewProgressText.Text = progress.StopReason;
                     if (wasRunning)
                     {
-                        AppendPreviewLog(progress.IsCanceled ? "Export annulé." : "Export terminé.");
+                        AppendPreviewLog(PreviewProgressText.Text);
+                        if (progress.Written > 0) RefreshAfterExport();
+                        if (quick && (progress.Failed > 0 || !string.IsNullOrEmpty(progress.StopReason)))
+                        {
+                            SettingsTabItem.IsSelected = true;
+                            PreviewLogTextBox.BringIntoView();
+                        }
                         if (!progress.IsCanceled && _tutorialCatalogActive)
                             BIMaestro.Tutorials.DemoTourService.ReportAction(this, "preview-export-complete");
                     }
@@ -5289,6 +4783,28 @@ namespace Famille
                 Dispatcher.Invoke((Action)Apply);
         }
 
+        private void RefreshAfterExport()
+        {
+            // Conserver le dossier, la sélection et la position de défilement.
+            ResetVisuals();
+            var visible = displayedFamilies.Concat(CollectionListView.Items.OfType<FamilyItem>())
+                .Concat(_aiAllItems).Distinct().ToList();
+            foreach (var item in allFamilies.Concat(visible).Distinct())
+            {
+                if (item.IsBackNavigation || item.IsScrollTopNavigation) continue;
+                item.LoadingIcon = false;
+                item.ReloadIconPending = false;
+                item.Icon = null;
+                if (item.IsFolder) item.HasFolderPreview = false;
+            }
+            foreach (var item in visible)
+            {
+                if (item.IsFolder) LoadFolderPreviewForItem(item);
+                else LoadThumbnailForFamilyItem(item);
+            }
+            _index?.RefreshImages();
+        }
+
         private void AppendPreviewLog(string message)
         {
             void Apply()
@@ -5296,6 +4812,8 @@ namespace Famille
                 if (PreviewLogTextBox == null || string.IsNullOrWhiteSpace(message))
                     return;
 
+                if (PreviewLogTextBox.LineCount > 300)
+                    PreviewLogTextBox.Clear();
                 PreviewLogTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
                 PreviewLogTextBox.ScrollToEnd();
             }
@@ -5312,13 +4830,21 @@ namespace Famille
             _previewCts?.Dispose();
             _previewCts = null;
 
-            if (StartPreviewButton != null) StartPreviewButton.IsEnabled = true;
+            PreviewProgressBar.IsIndeterminate = false;
+            StartPreviewButton.IsEnabled = DiagnosticButton.IsEnabled = ChangePathsButton.IsEnabled = RefreshLibraryButton.IsEnabled = true;
+            SelectPreviewSourceButton.IsEnabled = SelectPreviewTargetButton.IsEnabled = true;
+            ComparePreviewCheckBox.IsEnabled = SmartPreviewCheckBox.IsEnabled = true;
+            if (isCanceled) PreviewProgressText.Text = UiLanguage.Get("FamilyBrowserPlugin.xaml.Canceled");
             if (CancelPreviewButton != null) CancelPreviewButton.IsEnabled = false;
 
             if (PreviewProgressBar != null && (isCanceled || PreviewProgressBar.Value <= 0))
                 PreviewProgressBar.Visibility = Visibility.Collapsed;
             if (_tutorialRestoreWhenPreviewCompletes)
                 EndTutorialCatalog();
+            AutoPreviewCheckBox.IsEnabled = !_tutorialCatalogActive;
+            if (_resumeAutoAfterManual && !IsClosed)
+                StartAutoPreviews();
+            _resumeAutoAfterManual = false;
         }
 
         #endregion
@@ -5478,7 +5004,7 @@ namespace Famille
             var items = new List<FamilyItem>();
             if (_selectedCollection != null)
             {
-                foreach (var p in _selectedCollection.Paths)
+                foreach (var p in _selectedCollection.Paths.Where(FamilyLibraryFiles.IsCandidate))
                     if (File.Exists(p)) items.Add(CreateFamilyItemFromPath(p));
             }
             CollectionListView.ItemsSource = items;
@@ -5653,6 +5179,7 @@ namespace Famille
         private void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!ReferenceEquals(sender, e.OriginalSource)) return;
+            QueueVisiblePreviews();
             UpdateGhostFollowMode();
             if (AiTabItem?.IsSelected == true) { RefreshAiFamilies(); ProbeAiEnginesIfStale(); }
             if (_tutorialCatalogActive && SettingsTabItem?.IsSelected == true)
@@ -5669,35 +5196,6 @@ namespace Famille
             if (AlwaysOnTopSwitch == null) return;
             bool isSettingsTabVisible = SettingsTabItem?.IsSelected == true;
             AlwaysOnTopSwitch.EyeFollowGlobal = isSettingsTabVisible;
-        }
-
-        private void OnPreviewVisibilityChanged(object sender, bool isVisible)
-        {
-            if (AlwaysOnTopSwitch == null) return;
-
-            void Apply()
-            {
-                if (!isVisible && _tutorialAwaitingPreviewClose)
-                {
-                    _tutorialAwaitingPreviewClose = false;
-                    Show();
-                    WindowState = WindowState.Normal;
-                    Activate();
-                    Topmost = true; Topmost = false;
-                    BIMaestro.Tutorials.DemoTourService.ReportAction(this, "preview-3d");
-                }
-                bool shouldSuspend = isVisible && _revitMajorVersion >= 2025;
-                AlwaysOnTopSwitch.SetTrackingSuspended(shouldSuspend);
-            }
-
-            if (!Dispatcher.CheckAccess())
-            {
-                Dispatcher.BeginInvoke(DispatcherPriority.Send, (Action)Apply);
-            }
-            else
-            {
-                Apply();
-            }
         }
 
         #endregion
@@ -5719,19 +5217,6 @@ namespace Famille
 
             var digits = version.Substring(start, i - start);
             return int.TryParse(digits, out major);
-        }
-
-        private long? TryGetFileSize(string path)
-        {
-            try
-            {
-                var info = new FileInfo(path);
-                return info.Exists ? info.Length : (long?)null;
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         private static string MakeSafeFileName(string name, string fallback)
@@ -5757,7 +5242,7 @@ namespace Famille
         private FamilyItem CreateFamilyItemFromPath(string path)
         {
             var name = System.IO.Path.GetFileNameWithoutExtension(path);
-            var size = TryGetFileSize(path);
+            long? size = null;
             DateTime? createdUtc = null;
             DateTime? modifiedUtc = null;
             try
@@ -5765,13 +5250,13 @@ namespace Famille
                 var info = new FileInfo(path);
                 if (info.Exists)
                 {
+                    size = info.Length;
                     createdUtc = info.CreationTimeUtc;
                     modifiedUtc = info.LastWriteTimeUtc;
                 }
             }
             catch { }
 
-            var hasCatalogImage = TryGetCatalogImagePath(path, out _);
             return new FamilyItem
             {
                 Name = name,
@@ -5783,7 +5268,6 @@ namespace Famille
                 CreatedUtc = createdUtc,
                 LastModifiedUtc = modifiedUtc,
                 LastUpdatedUtc = modifiedUtc,
-                HasCatalogImage = hasCatalogImage,
                 DocumentationAvailable = HasDocumentationFile(path)
             };
         }
@@ -5799,7 +5283,7 @@ namespace Famille
                 IsFolder = true,
                 NormalizedName = StripDiacritics(name).ToLowerInvariant(),
                 Category = "Dossier",
-                FolderFamilyCount = CountFamiliesInFolder(path),
+                FolderFamilyCount = _index?.Folders?.Count(path) ?? -1,
                 DocumentationAvailable = false
             };
         }
@@ -5819,29 +5303,6 @@ namespace Famille
                 FolderFamilyCount = familyCount,
                 DocumentationAvailable = false
             };
-        }
-
-        private static int CountFamiliesInFolder(string folderPath)
-        {
-            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
-                return 0;
-
-            try
-            {
-                int count = 0;
-                foreach (var _ in Directory.EnumerateFiles(folderPath, "*.rfa", SearchOption.AllDirectories))
-                {
-                    count++;
-                    if (count >= 9999)
-                        return count;
-                }
-
-                return count;
-            }
-            catch
-            {
-                return 0;
-            }
         }
 
         private FamilyItem CreateBackFolderItem(string parentPath)
@@ -5883,45 +5344,11 @@ namespace Famille
         public Visibility SeparatorVisibility { get; set; }
     }
 
-    public class FamilyItemTemplateSelector : DataTemplateSelector
-    {
-        public DataTemplate ItemTemplate { get; set; }
-        public DataTemplate HeaderTemplate { get; set; }
-
-        public override DataTemplate SelectTemplate(object item, DependencyObject container)
-        {
-            if (item is FamilyItem familyItem && familyItem.IsSearchGroupHeader)
-                return HeaderTemplate ?? ItemTemplate;
-
-            return ItemTemplate ?? base.SelectTemplate(item, container);
-        }
-    }
-
-    public class FamilySearchGroup : INotifyPropertyChanged
+    public class FamilySearchGroup
     {
         public string Title { get; set; }
-        private string _countText;
-        public string CountText
-        {
-            get => _countText;
-            set
-            {
-                if (_countText == value) return;
-                _countText = value;
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CountText)));
-            }
-        }
-
-        public ObservableCollection<FamilyItem> Families { get; set; } = new ObservableCollection<FamilyItem>();
-
-        public void RefreshCountText()
-        {
-            CountText = Families.Count == 1
-                ? UiLanguage.Get("FamilyBrowserPlugin.xaml.1Family")
-                : Families.Count + " " + UiLanguage.Get("FamilyBrowserPlugin.xaml.Families");
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
+        public string CountText { get; set; }
+        public ObservableCollection<FamilyItem> Families { get; } = new();
     }
 
     // ======================= FamilyItem =======================
@@ -5943,9 +5370,6 @@ namespace Famille
             set { if (_category != value) { _category = value; OnPropertyChanged(nameof(Category)); } }
         }
         public string NormalizedName { get; set; }
-        public bool IsSearchGroupHeader { get; set; }
-        public string SearchGroupTitle { get; set; }
-        public string SearchGroupCountText { get; set; }
         public bool IsInCurrentFolder { get; set; }
         public string SearchLocationLabel { get; set; }
         public string SearchFolderPath { get; set; }
@@ -6113,6 +5537,7 @@ namespace Famille
                 if (IsScrollTopNavigation)
                     return UiLanguage.Get("FamilyBrowserPlugin.xaml.TOP");
 
+                if (FolderFamilyCount < 0) return "…";
                 return FolderFamilyCount == 1
                     ? UiLanguage.Get("FamilyBrowserPlugin.xaml.1Family")
                     : FolderFamilyCount + " " + UiLanguage.Get("FamilyBrowserPlugin.xaml.Families");
@@ -6211,6 +5636,8 @@ namespace Famille
         }
 
         private ImageSource _icon;
+        internal bool LoadingIcon { get; set; }
+        internal bool ReloadIconPending { get; set; }
         public ImageSource Icon
         {
             get => _icon;
@@ -6293,6 +5720,24 @@ namespace Famille
             }
         }
 
+        private int _catalogTypeCount;
+        public int CatalogTypeCount
+        {
+            get => _catalogTypeCount;
+            set
+            {
+                if (_catalogTypeCount == value) return;
+                _catalogTypeCount = value;
+                OnPropertyChanged(nameof(CatalogTypeCount));
+                OnPropertyChanged(nameof(CatalogLabel));
+            }
+        }
+
+        public string CatalogLabel => CatalogTypeCount < 0
+            ? UiLanguage.T("Catalogue à vérifier", "Check catalog")
+            : CatalogTypeCount == 0 ? null
+            : CatalogTypeCount == 1 ? "1 type" : CatalogTypeCount + " types";
+
         private bool _hasCatalogImage;
         public bool HasCatalogImage
         {
@@ -6302,6 +5747,12 @@ namespace Famille
 
         // Badges d'après l'empreinte du contenu (voir FamilyFreshnessTracker),
         // et non d'après les dates Windows, que les recopies remettent à zéro.
+        internal void RefreshFreshnessBadges()
+        {
+            OnPropertyChanged(nameof(IsNew));
+            OnPropertyChanged(nameof(IsUpdated));
+        }
+
         public bool IsNew => !IsFolder && FamilyFreshnessTracker.IsNew(Path);
 
         public bool IsUpdated => !IsFolder && FamilyFreshnessTracker.IsUpdated(Path);
