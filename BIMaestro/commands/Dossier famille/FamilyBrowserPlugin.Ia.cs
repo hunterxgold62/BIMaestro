@@ -280,16 +280,6 @@ namespace Famille
             MarkAiSeen(item.Path);
         }
 
-        private void AiFamilyReveal_Click(object sender, RoutedEventArgs e)
-        {
-            var item = AiItemOf(sender);
-            if (item == null || !File.Exists(item.Path)) return;
-            try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.Path + "\"") { UseShellExecute = false }); }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Onglet IA", MessageBoxButton.OK, MessageBoxImage.Warning); }
-        }
-
-        private void AiFamilyAddToCollection_Click(object sender, RoutedEventArgs e) => AddToActiveCollection_Click(sender, e);
-
         private void AiFamilyCopyPrompt_Click(object sender, RoutedEventArgs e)
         {
             var item = AiItemOf(sender);

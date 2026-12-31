@@ -33,6 +33,7 @@ internal static class Program
             Pipeline();
             PreviewRefreshTests.Run(Root, Check);
             AutoPreviewQueueTests.Run(Root, Check);
+            SchedulingTests.Run(Root, Check);
             Console.WriteLine("OK - {0} checks", _checks);
             return 0;
         }

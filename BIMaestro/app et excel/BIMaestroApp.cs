@@ -205,6 +205,7 @@ public class BIMaestroApp : IExternalApplication
     public Result OnShutdown(UIControlledApplication application)
     {
         if (Famille.PreviewWorkerFiles.WorkerDirectory != null) return Result.Succeeded;
+        Famille.FamilyBrowserWindow.ShutdownPreviews();
         _selectionChangedSubscription?.Dispose();
         _selectionChangedSubscription = null;
         BIMaestro.ModelLoading.ModelOpeningService.Shutdown(application);

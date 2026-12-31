@@ -18,35 +18,72 @@ namespace Famille
         private bool _autoPreviewEnabled = true;
         private bool _autoPreviewPaused;
         private bool _resumeAutoAfterManual;
+        // One interactive browser per Revit process. The session can outlive that
+        // window, but must never keep it alive via a delegate during background work.
+        private static AutoPreviewSession _runningPreviews;
         private AutoPreviewSession _autoPreviewSession;
+
+        internal static void ShutdownPreviews()
+        {
+            Interlocked.Exchange(ref _runningPreviews, null)?.Dispose();
+        }
+
+        private void ClosePreviewWindow()
+        {
+            var session = _autoPreviewSession;
+            if (session != null && session.Launched && !_autoPreviewPaused)
+            {
+                _autoPreviewSession = null;
+                session.SetReporter(null);
+                session.SetVisible(Array.Empty<string>());
+            }
+            StopAutoPreviews();
+        }
         private string _lastPreviewMessage;
         private readonly HashSet<FrameworkElement> _previewCards = new();
         private DispatcherTimer _visiblePreviewTimer;
 
-        private void PrepareAngleMenu(MenuItem menu, FamilyItem item, bool multiple)
+        private async void PrepareAngleMenu(ContextMenu parent, MenuItem menu, FamilyItem item)
         {
-            menu.Items.Clear();
-            if (item == null || item.IsFolder || item.IsBackNavigation || multiple ||
-                _tutorialCatalogActive || !_autoPreviewEnabled || _isGeneratingPreviews)
+            if (_tutorialCatalogActive || !_autoPreviewEnabled || _isGeneratingPreviews || !item.HasCatalogImage) return;
+            string source = familiesFolder, target = imagesFolder;
+            PreviewAngle? current;
+            try
             {
-                menu.Visibility = Visibility.Collapsed;
-                return;
+                current = await Task.Run<PreviewAngle?>(() =>
+                {
+                    var relative = PreviewWorkerFiles.Relative(PreviewWorkerFiles.RootPath(source), item.Path);
+                    if (relative == null) return null;
+                    string png = Path.Combine(target, Path.ChangeExtension(relative, ".png"));
+                    if (PreviewRefresh.Assess(item.Path, png, source, target) != PreviewState.Current) return null;
+                    return PreviewRefresh.ReadAngle(item.Path, png);
+                });
+            }
+            catch (Exception ex) { Debug.WriteLine(ex); return; }
+
+            // Une carte peut être réutilisée pendant la lecture du dossier réseau.
+            if (IsClosed || !current.HasValue || source != familiesFolder || target != imagesFolder ||
+                !parent.Items.Contains(menu) || _isGeneratingPreviews || !_autoPreviewEnabled) return;
+            AddCardDivider(menu);
+            void Choice(PreviewAngle angle, string label, string icon)
+            {
+                var choice = AddCardAction(menu, item, label, icon, (s, e) =>
+                {
+                    if (current != angle) ChangePreviewAngle(item.Path, angle);
+                });
+                choice.IsChecked = current == angle;
             }
 
-            menu.Visibility = Visibility.Visible;
-            menu.Header = UiLanguage.T("Angle de l’aperçu HD", "HD preview angle");
-            void Choice(PreviewAngle angle, string label)
-            {
-                var choice = new MenuItem { Header = label };
-                choice.Click += (s, e) => ChangePreviewAngle(item.Path, angle);
-                menu.Items.Add(choice);
-            }
-            Choice(PreviewAngle.Auto, UiLanguage.T("Automatique", "Automatic"));
-            Choice(PreviewAngle.Saved, UiLanguage.T("Vue 3D du fichier", "Saved 3D view"));
-            Choice(PreviewAngle.Standard, UiLanguage.T("Vue standard", "Standard view"));
-            Choice(PreviewAngle.Turn90, UiLanguage.T("Standard + 90°", "Standard + 90°"));
-            Choice(PreviewAngle.Turn180, UiLanguage.T("Standard + 180°", "Standard + 180°"));
-            Choice(PreviewAngle.Turn270, UiLanguage.T("Standard + 270°", "Standard + 270°"));
+            Choice(PreviewAngle.Auto, UiLanguage.T("Angle automatique", "Automatic angle"),
+                "M2,15 L12,5 M10,3 L14,7 M4,2 V6 M2,4 H6 M13,11 V15 M11,13 H15");
+            Choice(PreviewAngle.Saved, UiLanguage.T("Vue 3D du fichier", "Saved 3D view"),
+                "M2,5 L9,1.5 L16,5 V13 L9,16.5 L2,13 Z M2,5 L9,9 L16,5 M9,9 V16");
+            Choice(PreviewAngle.Standard, UiLanguage.T("Vue standard", "Standard view"),
+                "M2,5 H16 V15 H2 Z M6,5 L7,3 H11 L12,5 M12,10 A3,3 0 1 1 6,10 A3,3 0 1 1 12,10");
+            const string rotate = "M3,7 A6.4,6.4 0 1 1 3,12 M3,2 V7 H8";
+            Choice(PreviewAngle.Turn90, UiLanguage.T("Standard + 90°", "Standard + 90°"), rotate);
+            Choice(PreviewAngle.Turn180, UiLanguage.T("Standard + 180°", "Standard + 180°"), rotate);
+            Choice(PreviewAngle.Turn270, UiLanguage.T("Standard + 270°", "Standard + 270°"), rotate);
         }
 
         private async void ChangePreviewAngle(string file, PreviewAngle angle)
@@ -99,8 +136,8 @@ namespace Famille
                         $"HD previews · A second Revit window will open in {seconds} s");
                     DisplayCountdown();
                     PreviewLaunchHelp.Text = UiLanguage.T(
-                        "BIMaestro va la réduire pour créer les images. Laissez-la ouverte, elle se fermera à la fin.",
-                        "BIMaestro will minimize it to render the images. Leave it open. It will close when finished.");
+                        "Laissez Revit HD ouvert. Le rendu continue si vous fermez le navigateur. En cas de plantage, une relance est possible.",
+                        "Leave Revit HD open. Rendering continues when you close the browser. The worker may restart once after a crash.");
                     PreviewLaunchNow.Content = UiLanguage.T("Démarrer", "Start now");
                     PreviewLaunchLater.Content = UiLanguage.T("Plus tard", "Later");
                     AutoPreviewPanel.Visibility = Visibility.Collapsed;
@@ -155,18 +192,20 @@ namespace Famille
                 "HD previews postponed. No window opened.");
         }
 
-        private void StartAutoPreviews()
+        private void StartAutoPreviews() => ConnectAutoPreviews(false);
+
+        private void ConnectAutoPreviews(bool retryFailures)
         {
             if (IsClosed || !IsLoaded) return;
             StopAutoPreviews();
             AutoPreviewCheckBox.IsChecked = _autoPreviewEnabled;
             AutoPreviewCheckBox.IsEnabled = !_tutorialCatalogActive && !_isGeneratingPreviews;
             AutoPreviewCheckBox.Content = UiLanguage.T(
-                "Générer les aperçus HD automatiquement à la connexion de la bibliothèque",
-                "Generate HD previews automatically when connecting the library");
+                "Générer les aperçus HD automatiquement",
+                "Generate HD previews automatically");
             AutoPreviewHint.Text = UiLanguage.T(
-                "Si nécessaire, une deuxième fenêtre Revit s’ouvre après un avertissement. Laissez-la ouverte pendant le rendu. Les familles visibles sont prioritaires et vos photos restent protégées.",
-                "If needed, a second Revit window opens after a notice. Leave it open during rendering. Visible families are processed first and your photos are protected.");
+                "Une seconde fenêtre Revit traite les familles visibles en priorité et préserve vos photos. Vous pouvez fermer le navigateur pendant le rendu. Laissez les deux fenêtres Revit ouvertes.",
+                "A second Revit window prioritizes visible families and preserves your photos. You can close the browser during rendering. Keep both Revit windows open.");
             if (!_autoPreviewEnabled || _tutorialCatalogActive || _isGeneratingPreviews ||
                 FamilyBrowserCommand.uiapp == null || string.IsNullOrWhiteSpace(familiesFolder) ||
                 string.IsNullOrWhiteSpace(imagesFolder)) return;
@@ -176,8 +215,20 @@ namespace Famille
             _lastPreviewMessage = UiLanguage.T("Vérification des aperçus HD…", "Checking HD previews…");
             try
             {
-                AutoPreviewSession session = null;
-                session = new AutoPreviewSession(familiesFolder, imagesFolder, status =>
+                var session = Volatile.Read(ref _runningPreviews);
+                if (session != null && (session.Completion.IsCompleted || !session.Matches(familiesFolder, imagesFolder)))
+                {
+                    ShutdownPreviews();
+                    session = null;
+                }
+                bool resume = session != null;
+                if (!resume)
+                {
+                    session = new AutoPreviewSession(familiesFolder, imagesFolder, null) { RetryFailures = retryFailures };
+                    session.BeforeLaunch = token => AnnouncePreviewLaunch(session, token);
+                }
+                _autoPreviewSession = session;
+                session.SetReporter(status =>
                 {
                     if (Dispatcher.HasShutdownStarted) return;
                     Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
@@ -186,11 +237,16 @@ namespace Famille
                             ApplyAutoPreviewStatus(status);
                     }));
                 });
-                session.BeforeLaunch = token => AnnouncePreviewLaunch(session, token);
-                _autoPreviewSession = session;
                 DisplayAutoPreviewProgress();
                 if (_autoPreviewPaused) session.SetPaused(true);
-                session.Start();
+                if (!resume)
+                {
+                    Volatile.Write(ref _runningPreviews, session);
+                    session.Start();
+                    _ = session.Completion.ContinueWith(static (_, owner) =>
+                        Interlocked.CompareExchange(ref _runningPreviews, null, (AutoPreviewSession)owner),
+                        session, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
                 QueueVisiblePreviews();
             }
             catch (Exception ex)
@@ -205,7 +261,12 @@ namespace Famille
             _visiblePreviewTimer?.Stop();
             var old = _autoPreviewSession;
             _autoPreviewSession = null;
-            old?.Dispose();
+            if (old != null)
+            {
+                Interlocked.CompareExchange(ref _runningPreviews, null, old);
+                old.SetReporter(null);
+                old.Dispose();
+            }
             HideLaunchNotice();
             AutoPreviewActivity.Value = 0;
             AutoPreviewActivity.Visibility = Visibility.Collapsed;
@@ -263,8 +324,9 @@ namespace Famille
         {
             if (_autoPreviewSession == null)
             {
+                bool retry = !_autoPreviewPaused;
                 _autoPreviewPaused = false;
-                StartAutoPreviews();
+                ConnectAutoPreviews(retry);
                 return;
             }
             _autoPreviewPaused = !_autoPreviewPaused;

@@ -70,13 +70,31 @@ namespace Famille
         }
     }
 
-    internal sealed class PreviewWorkerClient : IDisposable
+    internal interface IPreviewWorker : IDisposable
+    {
+        bool TryAcquire();
+        Task StartAsync(CancellationToken token);
+        Task<string> RenderAsync(string path, CancellationToken token);
+    }
+
+    internal sealed class PreviewInterruption : Exception
+    {
+        internal readonly bool Exited, InFlight;
+        internal PreviewInterruption(string message, bool exited, bool inFlight) : base(message)
+        {
+            Exited = exited;
+            InFlight = inFlight;
+        }
+    }
+
+    internal sealed class PreviewWorkerClient : IPreviewWorker
     {
         private readonly string _families, _images;
         private readonly string _key = Guid.NewGuid().ToString("N");
         private readonly string _dir;
         private Process _child;
         private FileStream _lease;
+        private bool _timedOut;
 
         internal PreviewWorkerClient(string families, string images)
         {
@@ -103,7 +121,7 @@ namespace Famille
 
         // FileMode.CreateNew keeps an unrelated file intact. Windows removes our
         // lease when the stream closes, including on an unexpected process exit.
-        internal bool TryAcquire()
+        public bool TryAcquire()
         {
             if (_lease != null) return true;
             Directory.CreateDirectory(_images);
@@ -124,7 +142,7 @@ namespace Famille
             }
         }
 
-        internal async Task StartAsync(CancellationToken token)
+        public async Task StartAsync(CancellationToken token)
         {
             using var host = Process.GetCurrentProcess();
             string exe = host.MainModule.FileName;
@@ -164,13 +182,30 @@ namespace Famille
             await WaitForAsync("ready", TimeSpan.FromMinutes(4), token).ConfigureAwait(false);
         }
 
-        internal Task<string> RenderAsync(string path, CancellationToken token)
+        public async Task<string> RenderAsync(string path, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             string relative = PreviewWorkerFiles.Relative(_families, path);
             if (relative == null) throw new InvalidDataException(path);
             PreviewWorkerFiles.Send(_dir, "request", relative);
-            return WaitForAsync("result", TimeSpan.FromMinutes(5), token);
+            try
+            {
+                return await WaitForAsync("result", TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // A modal dialog can outlive the timeout. Ask only our worker to stop.
+                // Never start a replacement while the first process might still publish.
+                File.WriteAllText(Path.Combine(_dir, "stop"), "");
+                var grace = Stopwatch.StartNew();
+                while (!_child.HasExited && grace.Elapsed < TimeSpan.FromSeconds(15))
+                    await Task.Delay(250, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                throw new PreviewInterruption(UiLanguage.T(
+                    "Délai de rendu dépassé. Vérifiez la fenêtre BIMaestro-HD.",
+                    "Rendering timed out. Check the BIMaestro-HD window."), _child.HasExited,
+                    !File.Exists(Path.Combine(_dir, "request")));
+            }
         }
 
         private async Task<string> WaitForAsync(string name, TimeSpan limit, CancellationToken token)
@@ -183,10 +218,15 @@ namespace Famille
                 if (error != null) throw new InvalidOperationException(error);
                 string result = PreviewWorkerFiles.Receive(_dir, name);
                 if (result != null) return result;
+                if (_child.HasExited && name == "result" && _child.ExitCode != 0 &&
+                    !File.Exists(Path.Combine(_dir, "closed")))
+                    throw new PreviewInterruption(UiLanguage.T("Arrêt inattendu du rendu HD.", "Unexpected HD worker exit."),
+                        true, !File.Exists(Path.Combine(_dir, "request")));
                 if (_child.HasExited) throw new InvalidOperationException(
                     UiLanguage.T("La fenêtre de rendu a été fermée. Les images créées sont conservées. Cliquez sur Réessayer pour continuer.", "The rendering window was closed. Saved images are kept. Click Retry to continue."));
                 await Task.Delay(150, token).ConfigureAwait(false);
             }
+            _timedOut = true;
             throw new TimeoutException(UiLanguage.T(
                 "La session de rendu Revit ne répond pas. Vérifiez ses fenêtres puis relancez avec F5.",
                 "The Revit rendering session is not responding. Check its windows and retry with F5."));
@@ -201,18 +241,25 @@ namespace Famille
             catch (Exception ex) { Debug.WriteLine(ex); }
             finally
             {
-                _lease?.Dispose();
+                if (!_timedOut) _lease?.Dispose();
                 _ = Task.Run(Cleanup);
             }
         }
 
-        private void Cleanup()
+        private async Task Cleanup()
         {
             try
             {
                 using var process = _child;
                 // A user could have interacted with the child. Never kill a Revit process.
-                if (process != null && !process.WaitForExit(90000)) return;
+                if (_timedOut)
+                {
+                    // A blocked modal window can outlive the session. Keep the writer
+                    // lease until that specific child exits, even across a manual Retry.
+                    while (process != null && !process.HasExited)
+                        await Task.Delay(1500).ConfigureAwait(false);
+                }
+                else if (process != null && !process.WaitForExit(90000)) return;
                 if (!Directory.Exists(_dir)) return;
                 foreach (string file in Directory.EnumerateFiles(_dir))
                 {
@@ -220,12 +267,13 @@ namespace Famille
                     if (name.StartsWith("journal.", StringComparison.OrdinalIgnoreCase) ||
                         name == PreviewWorkerFiles.Manifest || name == PreviewWorkerFiles.Journal ||
                         name == "BIMaestro-HD.rfa" || name == "stop" || name == "error" ||
-                        name == "result" || name == "request" || name == "ready")
+                        name == "result" || name == "request" || name == "ready" || name == "closed")
                         File.Delete(file);
                 }
                 Directory.Delete(_dir, false);
             }
             catch (Exception ex) { Debug.WriteLine(ex); }
+            finally { if (_timedOut) _lease?.Dispose(); }
         }
     }
 }

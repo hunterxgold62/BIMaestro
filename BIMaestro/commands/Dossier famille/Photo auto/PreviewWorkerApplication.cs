@@ -192,6 +192,12 @@ namespace Famille
         public string GetName() => "BIMaestro HD";
         public Result OnShutdown(UIControlledApplication app)
         {
+            // An orderly shutdown, including a user closing the child, must never trigger a restart.
+            if (_dir != null)
+            {
+                try { File.WriteAllText(Path.Combine(_dir, "closed"), ""); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+            }
             if (_timer != null) { _timer.Stop(); _timer.Tick -= Tick; }
             _event?.Dispose();
             _parent?.Dispose();

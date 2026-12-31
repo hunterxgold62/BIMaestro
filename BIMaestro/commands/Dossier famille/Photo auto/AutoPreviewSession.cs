@@ -25,7 +25,30 @@ namespace Famille
     {
         private readonly string _families;
         private readonly string _images;
-        private readonly Action<AutoPreviewStatus> _report;
+        private Action<AutoPreviewStatus> _report;
+        private AutoPreviewStatus _latest;
+        private readonly object _reportGate = new();
+        private readonly PreviewTiming _timing = new();
+        internal Func<IPreviewWorker> CreateWorker { get; set; }
+        internal Func<bool, PreviewPressure> Pressure { get; set; }
+        internal PreviewFailures Failures { get; set; }
+        internal bool RetryFailures { get; set; }
+        internal volatile bool Launched;
+        private int _deferred;
+        private string _lastDeferred;
+
+        internal bool Matches(string families, string images) =>
+            string.Equals(_families, PreviewWorkerFiles.RootPath(families), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_images, PreviewWorkerFiles.RootPath(images), StringComparison.OrdinalIgnoreCase);
+
+        internal void SetReporter(Action<AutoPreviewStatus> report)
+        {
+            lock (_reportGate)
+            {
+                _report = report;
+                if (_latest != null) report?.Invoke(_latest);
+            }
+        }
         private readonly CancellationTokenSource _stop = new();
         private readonly AutoPreviewQueue _queue = new();
         private string[] _priority;
@@ -52,6 +75,10 @@ namespace Famille
             _families = PreviewWorkerFiles.RootPath(familiesRoot);
             _images = PreviewWorkerFiles.RootPath(imagesRoot);
             _report = report;
+            CreateWorker = () => new PreviewWorkerClient(_families, _images);
+            Pressure = new PreviewResources().Sample;
+            Failures = new PreviewFailures(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BIMaestro", "PreviewFailures"), _images, PreviewRefresh.Renderer + "/" + AppDomain.CurrentDomain.BaseDirectory);
         }
 
         internal Func<CancellationToken, Task> BeforeLaunch { get; set; }
@@ -77,11 +104,16 @@ namespace Famille
         private void Report(string message, string file = null, bool finished = false)
         {
             if (_stop.IsCancellationRequested) return;
-            _report?.Invoke(new AutoPreviewStatus
+            var status = new AutoPreviewStatus
             {
                 Message = message, PublishedPath = file, Finished = finished, Written = _written, Failed = _failed,
                 Completed = _completed, Total = _total
-            });
+            };
+            lock (_reportGate)
+            {
+                if (message != null) _latest = status;
+                _report?.Invoke(status);
+            }
         }
 
         private PreviewState Assess(string file)
@@ -127,7 +159,9 @@ namespace Famille
             var token = _stop.Token;
             using var scanStop = CancellationTokenSource.CreateLinkedTokenSource(token);
             Task scan = Task.CompletedTask;
-            PreviewWorkerClient client = null;
+            IPreviewWorker client = null;
+            bool restarted = false;
+            var pressure = PreviewPressure.Normal;
             bool ready = false, waiting = false, announced = false;
             try
             {
@@ -181,10 +215,29 @@ namespace Famille
                         _queue.ReturnPending(path);
                         continue;
                     }
+                    if (!RetryFailures && Failures.Deferred(path, DateTime.UtcNow))
+                    {
+                        _deferred++;
+                        _lastDeferred = Path.GetFileNameWithoutExtension(path);
+                        continue;
+                    }
+                    var load = Pressure(!ready);
+                    if (load != PreviewPressure.Normal)
+                    {
+                        _queue.ReturnPending(path);
+                        if (pressure != load)
+                            Report(load == PreviewPressure.Memory
+                                ? UiLanguage.T("HD en attente de mémoire disponible. Reprise automatique.", "HD waiting for free memory. Resumes automatically.")
+                                : UiLanguage.T("HD en attente du processeur. Reprise automatique.", "HD waiting for CPU capacity. Resumes automatically."));
+                        pressure = load;
+                        await Task.Delay(2500, token).ConfigureAwait(false);
+                        continue;
+                    }
+                    pressure = load;
                     if (!ready)
                     {
                         _queue.ReturnPending(path);
-                        client ??= new PreviewWorkerClient(_families, _images);
+                        client ??= CreateWorker();
                         if (!client.TryAcquire())
                         {
                             if (!waiting)
@@ -211,6 +264,7 @@ namespace Famille
                         if (!announced && BeforeLaunch != null)
                         {
                             await BeforeLaunch(token).ConfigureAwait(false);
+                            BeforeLaunch = null;
                             token.ThrowIfCancellationRequested();
                             announced = true;
                             // Le dossier peut avoir changé pendant le compte à rebours.
@@ -220,6 +274,7 @@ namespace Famille
                         if (_paused) continue;
                         Report(UiLanguage.T("Aperçus HD · Laissez la deuxième fenêtre Revit ouverte. Démarrage…",
                             "HD previews · Leave the second Revit window open. Starting…"));
+                        Launched = true;
                         await client.StartAsync(token).ConfigureAwait(false);
                         ready = true;
                         // Startup can take a while. Select the next card only after the handshake.
@@ -228,12 +283,57 @@ namespace Famille
                     string name = Path.GetFileNameWithoutExtension(path);
                     if (scan.IsCompleted) _total = _completed + _queue.Count + 1;
                     string step = _total > 0 ? $"{_completed + 1}/{_total}" : $"{_completed + 1}";
-                    Report(UiLanguage.T($"HD · {step} · Laissez la deuxième fenêtre Revit ouverte · {name}",
-                        $"HD · {step} · Leave the second Revit window open · {name}"));
-                    string result = await client.RenderAsync(path, token).ConfigureAwait(false);
+                    int minutes = _timing.Minutes(_total - _completed);
+                    string eta = minutes == 1 ? UiLanguage.T(" · ≈ 1 min restante", " · ≈ 1 min left")
+                        : minutes > 1 ? UiLanguage.T($" · ≈ {minutes} min restantes", $" · ≈ {minutes} min left") : "";
+                    Report(UiLanguage.T($"HD · {step}{eta} · {name} · Laissez Revit HD ouvert",
+                        $"HD · {step}{eta} · {name} · Leave Revit HD open"));
+                    string stamp = null;
+                    try { stamp = PreviewRefresh.Stamp(path); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        _failed++;
+                        _completed++;
+                        _lastError = name + " — " + ex.Message;
+                        continue;
+                    }
+
+                    var elapsed = Stopwatch.StartNew();
+                    string result;
+                    try
+                    {
+                        result = await client.RenderAsync(path, token).ConfigureAwait(false);
+                    }
+                    catch (PreviewInterruption ex)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (ex.InFlight)
+                        {
+                            Failures.Remember(path, stamp, DateTime.UtcNow);
+                            _lastError = name + " — " + ex.Message;
+                            _completed++;
+                        }
+                        else _queue.ReturnPending(path);
+                        if (!ex.Exited || restarted)
+                            throw new InvalidOperationException(name + " — " + ex.Message, ex);
+                        if (ex.InFlight) _failed++;
+                        client.Dispose();
+                        client = null;
+                        ready = false;
+                        restarted = true;
+                        if (_queue.Count != 0 || !scan.IsCompleted)
+                        {
+                            Report(UiLanguage.T($"HD interrompu sur {name}. Nouvelle session dans 10 s.",
+                                $"HD interrupted on {name}. Restarting in 10 s."));
+                            await Task.Delay(10000, token).ConfigureAwait(false);
+                        }
+                        continue;
+                    }
                     _completed++;
                     if (result == PreviewWorkerFiles.Written)
                     {
+                        _timing.Add(elapsed.Elapsed);
+                        Failures.Clear(path);
                         _written++;
                         Report(null, path);
                     }
@@ -244,6 +344,7 @@ namespace Famille
                     else
                     {
                         _failed++;
+                        Failures.Remember(path, stamp, DateTime.UtcNow);
                         _lastError = name + " — " + result;
                         Debug.WriteLine(_lastError);
                     }
@@ -256,6 +357,12 @@ namespace Famille
                     _ => UiLanguage.T($"{_written} aperçus HD créés.", $"{_written} HD previews created.")
                 };
                 if (_failed > 0) final += UiLanguage.T($" {_failed} en échec. ", $" {_failed} failed. ") + _lastError;
+                if (_deferred > 0)
+                {
+                    _failed += _deferred;
+                    final += UiLanguage.T($" {_deferred} en attente après échec (24 h maximum). Dernier échec sur {_lastDeferred}.",
+                        $" {_deferred} deferred after failure (up to 24 h). Last failure on {_lastDeferred}.");
+                }
                 if (_skippedFolders > 0)
                 {
                     _failed += _skippedFolders;

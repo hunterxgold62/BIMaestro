@@ -21,6 +21,9 @@
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Thème -->
+            <SolidColorBrush x:Key="SettingsSurface" Color="#FFFFFF"/>
+            <SolidColorBrush x:Key="SettingsRail" Color="#F5F7F9"/>
+            <SolidColorBrush x:Key="SettingsMuted" Color="#465668"/>
             <SolidColorBrush x:Key="PrimaryText" Color="#0F172A"/>
             <SolidColorBrush x:Key="TabInactiveForeground" Color="#64748B"/>
             <SolidColorBrush x:Key="TabActiveForeground" Color="#0F172A"/>
@@ -37,6 +40,104 @@
             <SolidColorBrush x:Key="ItemsBackground"    Color="Transparent"/>
             <SolidColorBrush x:Key="TabBackground"      Color="Transparent"/>
             <SolidColorBrush x:Key="ImageBackground"    Color="Transparent"/>
+
+            <!-- Menu des cartes. Les mêmes lignes servent aux vignettes et à la vue détaillée. -->
+            <Style x:Key="FamilyActionMenu" TargetType="ContextMenu">
+                <Setter Property="FontFamily" Value="Segoe UI"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="FontWeight" Value="Normal"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ContextMenu">
+                            <Border Background="{DynamicResource SettingsSurface}" BorderBrush="{DynamicResource SearchBoxBorder}"
+                                    BorderThickness="1" CornerRadius="8" Padding="5" Width="310">
+                                <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel>
+                                        <TextBlock Text="{TemplateBinding Tag}" Foreground="{DynamicResource SettingsMuted}"
+                                                   TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="12"
+                                                   ToolTip="{TemplateBinding Tag}" Margin="11,7,10,9"/>
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="FamilyActionDivider" TargetType="Separator">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Separator">
+                            <Border Background="{DynamicResource SearchBoxBorder}" Height="1" Margin="9,5"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="FamilyAction" TargetType="MenuItem">
+                <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuItem">
+                            <Border x:Name="Row" Background="{TemplateBinding Background}" CornerRadius="5" Padding="10,7" MinHeight="34">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="27"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="12"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Path x:Name="ActionIcon" Data="{Binding Icon, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                          Stroke="{DynamicResource CardActionInk}" StrokeThickness="1.55" StrokeLineJoin="Round"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="Detail" Text="{TemplateBinding Tag}" TextWrapping="Wrap" FontSize="12"
+                                                   Margin="0,2,0,1" Foreground="{DynamicResource SettingsMuted}" />
+                                    </StackPanel>
+                                    <Path x:Name="Current" Grid.Column="2" Data="M0,5 L4,9 L11,1"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8" StrokeLineJoin="Round"
+                                          VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <Path x:Name="Arrow" Grid.Column="2" Data="M 2,1 L 7,6 L 2,11" Stroke="{TemplateBinding Foreground}"
+                                          StrokeThickness="1.6" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="2" VerticalOffset="-5"
+                                           IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                           AllowsTransparency="True" Focusable="False">
+                                        <Border Background="{DynamicResource SettingsSurface}" BorderBrush="{DynamicResource SearchBoxBorder}"
+                                                BorderThickness="1" Padding="5" CornerRadius="8" Width="294">
+                                            <ScrollViewer Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                            </ScrollViewer>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="Tag" Value="{x:Null}">
+                                    <Setter TargetName="Detail" Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Current" Property="Visibility" Value="Visible"/>
+                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                </Trigger>
+                                <Trigger Property="HasItems" Value="True">
+                                    <Setter TargetName="Arrow" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <Trigger Property="IsHighlighted" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Brand}"/>
+                                    <Setter Property="Foreground" Value="White"/>
+                                    <Setter TargetName="ActionIcon" Property="Stroke" Value="White"/>
+                                    <Setter TargetName="Detail" Property="Foreground" Value="White"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Row" Property="Opacity" Value="0.55"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
             <ItemsPanelTemplate x:Key="FamilyListWrapPanel">
                 <WrapPanel IsItemsHost="True"/>
@@ -206,36 +307,7 @@
                         </Style>
                     </Border.Style>
                     <Border.ContextMenu>
-                        <ContextMenu>
-                            <MenuItem Header="Ouvrir le dossier"
-                                  Click="OpenFolderItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <Separator/>
-                            <MenuItem Header="Documentation"
-                                  Click="DocumentationMenuItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Mots-clés de recherche…"
-                                  Click="SearchMetadataMenuItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <Separator/>
-                            <MenuItem Header="Rentrer dans la famille"
-                                  Click="OpenFamilyFile_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Tag="PreviewAngle"/>
-                            <MenuItem Header="Générer les aperçus HD…"
-                                  Click="SelectedPreviews_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Charger la dernière version"
-                                  Click="ReloadFamily_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-
-                            <Separator/>
-
-                            <!-- Ajout express dans la collection active -->
-                            <MenuItem Header="Ajouter à la collection active"
-                                  Click="AddToActiveCollection_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        </ContextMenu>
+                        <ContextMenu/>
                     </Border.ContextMenu>
 
                     <Grid Margin="6">
@@ -453,35 +525,7 @@
                         </Style>
                     </Border.Style>
                     <Border.ContextMenu>
-                        <ContextMenu>
-                            <MenuItem Header="Ouvrir le dossier"
-                                  Click="OpenFolderItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <Separator/>
-                            <MenuItem Header="Documentation"
-                                  Click="DocumentationMenuItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Mots-clés de recherche…"
-                                  Click="SearchMetadataMenuItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <Separator/>
-                            <MenuItem Header="Rentrer dans la famille"
-                                  Click="OpenFamilyFile_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Tag="PreviewAngle"/>
-                            <MenuItem Header="Générer les aperçus HD…"
-                                  Click="SelectedPreviews_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Charger la dernière version"
-                                  Click="ReloadFamily_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-
-                            <Separator/>
-
-                            <MenuItem Header="Ajouter à la collection active"
-                                  Click="AddToActiveCollection_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        </ContextMenu>
+                        <ContextMenu/>
                     </Border.ContextMenu>
 
                     <Grid Margin="10">
@@ -847,22 +891,10 @@
                     Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
                     Background="{DynamicResource PanelBackground}"
                     CornerRadius="5"
-                    MouseLeftButtonDown="FamilyItem_DoubleClick">
+                    MouseLeftButtonDown="FamilyItem_DoubleClick"
+                        ContextMenuOpening="FamilyItem_ContextMenuOpening">
                     <Border.ContextMenu>
-                        <ContextMenu>
-                            <MenuItem Header="Rentrer dans la famille"
-                                  Click="OpenFamilyFile_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Générer les aperçus HD…"
-                                  Click="SelectedPreviews_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Charger la dernière version"
-                                  Click="ReloadFamily_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                            <MenuItem Header="Mots-clés de recherche…"
-                                  Click="SearchMetadataMenuItem_Click"
-                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        </ContextMenu>
+                        <ContextMenu/>
                     </Border.ContextMenu>
 
                     <Grid Margin="5">
@@ -1483,20 +1515,10 @@
                                     Width="{Binding DataContext.TileCardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
                                     Background="{DynamicResource PanelBackground}" CornerRadius="5"
                                     ToolTip="{Binding AiTooltip}"
-                                    MouseLeftButtonDown="AiFamilyItem_MouseLeftButtonDown">
+                                    MouseLeftButtonDown="AiFamilyItem_MouseLeftButtonDown"
+                                    ContextMenuOpening="FamilyItem_ContextMenuOpening">
                                 <Border.ContextMenu>
-                                    <ContextMenu>
-                                        <MenuItem Header="Charger dans le projet" Click="AiFamilyLoad_Click"
-                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                        <MenuItem Header="Rentrer dans la famille" Click="AiFamilyOpen_Click"
-                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                        <MenuItem Header="Ouvrir l'emplacement" Click="AiFamilyReveal_Click"
-                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                        <MenuItem Header="Ajouter à la collection active" Click="AiFamilyAddToCollection_Click"
-                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                        <MenuItem Header="Copier la demande d'origine" Click="AiFamilyCopyPrompt_Click"
-                                                  DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                    </ContextMenu>
+                                    <ContextMenu/>
                                 </Border.ContextMenu>
                                 <Grid Margin="5">
                                     <Grid.RowDefinitions>
@@ -1620,362 +1642,296 @@
             </TabItem>
 
             <!-- Onglet Paramètres -->
-            <TabItem x:Name="SettingsTabItem"
-                     Header="Paramètres"
-                     Background="{DynamicResource TabBackground}">
-                <ScrollViewer VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled"
-                              Padding="0"
-                              Focusable="False">
-                    <Grid x:Name="SettingsPanelRoot" Margin="12,10,8,10" Background="Transparent">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-
+            <TabItem x:Name="SettingsTabItem" Header="Paramètres" Background="{DynamicResource TabBackground}">
+                <Grid x:Name="SettingsPanelRoot" Background="{DynamicResource SettingsSurface}">
                     <Grid.Resources>
+                        <BooleanToVisibilityConverter x:Key="ShowSetting"/>
+                        <Style x:Key="SettingsLink" TargetType="RadioButton">
+                            <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="FontSize" Value="13"/>
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="Margin" Value="0,0,0,4"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="RadioButton">
+                                        <Border Background="{TemplateBinding Background}" CornerRadius="5" Padding="12,11">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="18" Height="18"/>
+                                                <ContentPresenter VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="Background" Value="#16878E9B"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter Property="Foreground" Value="White"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                                <Setter Property="Background" Value="{DynamicResource Brand}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
                         <Style x:Key="SettingLabelStyle" TargetType="TextBlock">
                             <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="TextWrapping" Value="Wrap"/>
                             <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
-                            <Setter Property="FontSize" Value="12"/>
-                            <Setter Property="Margin" Value="0,0,16,0"/>
+                            <Setter Property="FontSize" Value="13"/>
+                            <Setter Property="Margin" Value="0,0,12,0"/>
                         </Style>
-                        <Style x:Key="SettingSectionTitleStyle" TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
-                            <Setter Property="FontSize" Value="14"/>
+                        <Style x:Key="SettingsHeading" TargetType="TextBlock" BasedOn="{StaticResource SettingLabelStyle}">
+                            <Setter Property="FontSize" Value="19"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
-                            <Setter Property="Margin" Value="0,0,0,10"/>
+                            <Setter Property="Margin" Value="0,0,0,16"/>
                         </Style>
-                        <Style x:Key="SettingSectionBorderStyle" TargetType="Border">
-                            <Setter Property="Background" Value="#19FFFFFF"/>
-                            <Setter Property="BorderBrush" Value="#22000000"/>
-                            <Setter Property="BorderThickness" Value="1"/>
-                            <Setter Property="CornerRadius" Value="6"/>
-                            <Setter Property="Padding" Value="14"/>
-                            <Setter Property="Margin" Value="0,0,0,12"/>
+                        <Style x:Key="SettingsCaption" TargetType="TextBlock" BasedOn="{StaticResource SettingLabelStyle}">
+                            <Setter Property="Foreground" Value="{DynamicResource SettingsMuted}"/>
+                            <Setter Property="Margin" Value="0,4,0,0"/>
+                            <Setter Property="LineHeight" Value="19"/>
+                        </Style>
+                        <Style x:Key="SettingsRule" TargetType="Border">
+                            <Setter Property="Margin" Value="0,18"/>
+                            <Setter Property="Height" Value="1"/>
+                            <Setter Property="Background" Value="{DynamicResource SearchBoxBorder}"/>
+                        </Style>
+                        <Style x:Key="SettingsPage" TargetType="ScrollViewer">
+                            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+                            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+                            <Setter Property="Padding" Value="24,20,24,24"/>
+                            <Setter Property="Focusable" Value="False"/>
+                        </Style>
+                        <Style x:Key="SettingsButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                            <Setter Property="Height" Value="32"/>
+                            <Setter Property="MinWidth" Value="88"/>
+                            <Setter Property="Padding" Value="12,0"/>
                         </Style>
                     </Grid.Resources>
-
-                    <DockPanel Grid.Row="0" Margin="0,0,0,10">
-                        <Button x:Name="ChangePathsButton" DockPanel.Dock="Right" Content="Modifier les chemins…"
-                                Padding="14,5" Click="ChangePaths_Click"/>
-                        <Button x:Name="DiagnosticButton" DockPanel.Dock="Right" Content="Diagnostic de la bibliothèque"
-                                Margin="0,0,8,0" Padding="14,5" Click="LibraryDiagnostic_Click"/>
-                        <TextBlock Text="Export d'aperçus 3D" VerticalAlignment="Center"
-                                   Style="{StaticResource SettingSectionTitleStyle}" Margin="0"/>
-                    </DockPanel>
-
-                    <Border Grid.Row="1"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-
-                            <StackPanel Grid.Row="0" Grid.ColumnSpan="3">
-                                <CheckBox x:Name="AutoPreviewCheckBox" IsChecked="True" Margin="0,0,0,4"
-                                          Click="AutoPreviewCheckBox_Click" Foreground="{DynamicResource PrimaryText}"/>
-                                <TextBlock x:Name="AutoPreviewHint" TextWrapping="Wrap" FontSize="12"
-                                           Foreground="{DynamicResource PrimaryText}" Margin="0,0,0,12"/>
-                                <TextBlock Text="Rendu ombré sans arêtes. Les PNG sont centrés automatiquement. Les familles Revit restent inchangées."
-                                           TextWrapping="Wrap" Foreground="{DynamicResource PrimaryText}"
-                                           Margin="0,0,0,12"/>
-                            </StackPanel>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0"
-                                       Text="Dossier familles"
-                                       Style="{StaticResource SettingLabelStyle}"/>
-                            <TextBox Grid.Row="1" Grid.Column="1"
-                                     x:Name="PreviewSourceTextBox"
-                                     IsReadOnly="True"
-                                     Margin="0,0,8,6"/>
-                            <Button Grid.Row="1" Grid.Column="2" x:Name="SelectPreviewSourceButton"
-                                    Content="Choisir…"
-                                    Width="100"
-                                    Click="SelectPreviewFolders_Click"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="0"
-                                       Text="Dossier miroir"
-                                       Style="{StaticResource SettingLabelStyle}"/>
-                            <TextBox Grid.Row="2" Grid.Column="1"
-                                     x:Name="PreviewTargetTextBox"
-                                     IsReadOnly="True"
-                                     Margin="0,0,8,6"/>
-                            <Button Grid.Row="2" Grid.Column="2" x:Name="SelectPreviewTargetButton"
-                                    Content="Choisir…"
-                                    Width="100"
-                                    Click="SelectPreviewFolders_Click"/>
-
-                            <StackPanel Grid.Row="3" Grid.ColumnSpan="3">
-                                <WrapPanel Margin="0,8,0,2">
-                                    <CheckBox x:Name="SmartPreviewCheckBox" Content="Actualisation intelligente"
-                                              ToolTip="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées."
-                                              IsChecked="True" Foreground="{DynamicResource PrimaryText}" Margin="0,0,20,4"/>
-                                    <CheckBox x:Name="ComparePreviewCheckBox" Content="Comparer deux vues avant d’enregistrer"
-                                              Foreground="{DynamicResource PrimaryText}" Margin="0,0,0,4"/>
-                                </WrapPanel>
-                                <TextBlock Text="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées." FontSize="12" TextWrapping="Wrap" Margin="0,1,0,4"
-                                           Foreground="{DynamicResource PrimaryText}">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsChecked, ElementName=SmartPreviewCheckBox}" Value="False">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                <WrapPanel Margin="0,6,0,6">
-                                    <Button x:Name="StartPreviewButton" MinHeight="30"
-                                            Content="Lancer l'export 3D"
-                                            Width="170"
-                                            Click="StartPreviewExport_Click"
-                                            Margin="0,0,12,0"/>
-                                    <Button x:Name="CancelPreviewButton" MinHeight="30"
-                                            Content="Annuler"
-                                            Width="120"
-                                            IsEnabled="False"
-                                            Click="CancelPreviewExport_Click"/>
-                                    <TextBlock x:Name="PreviewProgressText"
-                                               Foreground="{DynamicResource PrimaryText}"
-                                               VerticalAlignment="Center"
-                                               Margin="16,0,0,0"/>
-                                </WrapPanel>
-                            </StackPanel>
-
-                            <StackPanel Grid.Row="4" Grid.ColumnSpan="3">
-                                <ProgressBar x:Name="PreviewProgressBar"
-                                             Height="16"
-                                             Minimum="0"
-                                             Maximum="1"
-                                             Visibility="Collapsed"/>
-                                <TextBox x:Name="PreviewLogTextBox"
-                                         Margin="0,10,0,0"
-                                         Height="108" Visibility="Collapsed"
-                                         TextWrapping="Wrap"
-                                         IsReadOnly="True"
-                                         VerticalScrollBarVisibility="Auto"/>
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <TextBlock Grid.Row="2"
-                               Text="Paramètres d'apparence"
-                               Style="{StaticResource SettingSectionTitleStyle}"/>
-
-                    <Border Grid.Row="3"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid Grid.IsSharedSizeScope="True">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="SettingLabel"/>
-                                <ColumnDefinition Width="180"/>
-                                <ColumnDefinition Width="32"/>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="SettingLabel"/>
-                                <ColumnDefinition Width="180"/>
-                            </Grid.ColumnDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Couleur du haut" Style="{StaticResource SettingLabelStyle}"/>
-                            <ui:SimpleColorPicker Grid.Row="0" Grid.Column="1"
-                                              x:Name="TopColorPicker"
-                                              Height="26"
-                                              SelectedColor="#FFF2F2F2"/>
-
-                            <TextBlock Grid.Row="0" Grid.Column="3" Text="Couleur du bas" Style="{StaticResource SettingLabelStyle}"/>
-                            <ui:SimpleColorPicker Grid.Row="0" Grid.Column="4"
-                                              x:Name="BottomColorPicker"
-                                              Height="26"
-                                              SelectedColor="#FFFFFFFF"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Arrière-plan des familles" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ui:SimpleColorPicker Grid.Row="1" Grid.Column="1"
-                                              Margin="0,12,0,0"
-                                              x:Name="PanelBackgroundPicker"
-                                              Height="26"
-                                              SelectedColor="#F0F0F0"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="3" Text="Arrière-plan de l'arborescence" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ui:SimpleColorPicker Grid.Row="1" Grid.Column="4"
-                                              Margin="0,12,0,0"
-                                              x:Name="TreeViewBackgroundPicker"
-                                              Height="26"
-                                              SelectedColor="#F0F0F0"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Arrière-plan des panneaux" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ui:SimpleColorPicker Grid.Row="2" Grid.Column="1"
-                                              Margin="0,12,0,0"
-                                              x:Name="ContentPanelBackgroundPicker"
-                                              Height="26"
-                                              SelectedColor="#F0F0F0"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="3" Text="Taille des vignettes" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ComboBox Grid.Row="2" Grid.Column="4"
-                                      Margin="0,12,0,0"
-                                      x:Name="TileSizeCombo"
-                                      Height="26"
-                                      SelectedValuePath="Tag"
-                                      SelectionChanged="TileSizeCombo_SelectionChanged">
-                                <ComboBoxItem Content="Compact" Tag="Compact"/>
-                                <ComboBoxItem Content="Normal" Tag="Normal" IsSelected="True"/>
-                                <ComboBoxItem Content="Large" Tag="Large"/>
-                            </ComboBox>
-                        </Grid>
-                    </Border>
-
-                    <TextBlock Grid.Row="4"
-                               Text="Couleurs secondaires"
-                               Style="{StaticResource SettingSectionTitleStyle}"/>
-
-                    <Border Grid.Row="5"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid Grid.IsSharedSizeScope="True">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="SettingLabel"/>
-                                <ColumnDefinition Width="180"/>
-                            </Grid.ColumnDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Fond des résultats" Style="{StaticResource SettingLabelStyle}"/>
-                            <ui:SimpleColorPicker Grid.Row="0" Grid.Column="1"
-                                              x:Name="ItemsBackgroundPicker"
-                                              Height="26"
-                                              SelectedColor="Transparent"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Arrière-plan général" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ui:SimpleColorPicker Grid.Row="1" Grid.Column="1"
-                                              Margin="0,12,0,0"
-                                              x:Name="TabBackgroundPicker"
-                                              Height="26"
-                                              SelectedColor="Transparent"/>
-                        </Grid>
-                    </Border>
-
-                    <TextBlock Grid.Row="6"
-                               Text="Comportement"
-                               Style="{StaticResource SettingSectionTitleStyle}"/>
-
-                    <Border Grid.Row="7"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid Grid.IsSharedSizeScope="True">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="SettingLabel"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Mode sombre" Style="{StaticResource SettingLabelStyle}"/>
-                            <ui:EyeToggleSwitch Grid.Row="0" Grid.Column="1"
-                                                x:Name="DarkModeSwitch"
-                                                Width="200"
-                                                BaseSize="18"
-                                                TransitionMs="420"
-                                                VerticalAlignment="Center"
-                                                Toggled="DarkModeSwitch_Toggled"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Toujours au-dessus" Style="{StaticResource SettingLabelStyle}" Margin="0,12,16,0"/>
-                            <ui:GhostSwitch Grid.Row="1" Grid.Column="1"
-                                            Margin="0,12,0,0"
-                                            x:Name="AlwaysOnTopSwitch"
-                                            Width="160"
-                                            Height="46"
-                                            EyeFollowGlobal="False"
-                                            AutoPauseWhenHidden="True"
-                                            Toggled="AlwaysOnTopSwitch_Toggled"/>
-                        </Grid>
-                    </Border>
-
-                    <Grid Grid.Row="8" Margin="0,8,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Trois boutons à droite -->
-                        <StackPanel Orientation="Horizontal"
-                Grid.Column="1"
-                HorizontalAlignment="Right">
-
-                            <Button Content="Appliquer" 
-                Width="120" 
-                Margin="0,0,8,0" 
-                Click="ApplyColors_Click"/>
-
-                            <Button Content="Enregistrer" 
-                Width="120" 
-                Margin="0,0,8,0" 
-                Click="SaveConfig_Click"/>
-
-                            <Button Content="Réinitialiser" 
-                Width="120" 
-                Click="ResetConfig_Click"/>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="188"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Background="{DynamicResource SettingsRail}" Padding="10,18" BorderThickness="0,0,1,0"
+                            BorderBrush="{DynamicResource SearchBoxBorder}">
+                        <StackPanel>
+                            <RadioButton x:Name="LibrarySettings" Content="Bibliothèque" Style="{StaticResource SettingsLink}"
+                                         IsChecked="True" Tag="M1,4 L1,15 L17,15 L17,6 L9,6 L7,3 L1,3 Z M2,8 L16,8"/>
+                            <RadioButton x:Name="ExportSettings" Content="Export manuel" Style="{StaticResource SettingsLink}"
+                                         Tag="M9,12 L9,2 M4,7 L9,2 L14,7 M2,11 L2,16 L16,16 L16,11"/>
+                            <RadioButton x:Name="AppearanceSettings" Content="Apparence" Style="{StaticResource SettingsLink}"
+                                         Tag="M2,5 H6 M10,5 H16 M6,5 A2,2 0 1 1 10,5 A2,2 0 1 1 6,5 M2,13 H9 M13,13 H16 M9,13 A2,2 0 1 1 13,13 A2,2 0 1 1 9,13"/>
                         </StackPanel>
-                    </Grid>
-
-                    <TextBlock Grid.Row="9"
-                               Text="Mots-clés intelligents"
-                               Style="{StaticResource SettingSectionTitleStyle}"/>
-
-                    <Border Grid.Row="10"
-                            Style="{StaticResource SettingSectionBorderStyle}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Margin="0,0,18,0">
-                                <TextBlock Text="Enrichir toute la bibliothèque"
-                                           FontWeight="SemiBold"
-                                           Foreground="{DynamicResource PrimaryText}"/>
-                                <TextBlock Margin="0,5,0,0"
-                                           Foreground="{DynamicResource Text.Secondary}"
-                                           TextWrapping="Wrap"
-                                           Text="Affiche l’aperçu, le nom, la description et les mots-clés proposés pour chaque famille. Vous pouvez tout corriger avant l’enregistrement."/>
-                            </StackPanel>
-                            <Button x:Name="SearchMetadataAssistantButton" Grid.Column="1"
-                                    Content="Ouvrir l’assistant…"
-                                    Width="180" Height="34"
-                                    VerticalAlignment="Center"
-                                    Click="OpenSearchMetadataReview_Click"/>
-                        </Grid>
                     </Border>
-                    </Grid>
-                </ScrollViewer>
+                    <ScrollViewer Grid.Column="1" Style="{StaticResource SettingsPage}"
+                                  Visibility="{Binding IsChecked, ElementName=LibrarySettings, Converter={StaticResource ShowSetting}}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,14">
+                                <Button x:Name="ChangePathsButton" DockPanel.Dock="Right" Content="Modifier les chemins…"
+                                        Style="{StaticResource PrimaryButton}" Height="34" Click="ChangePaths_Click"/>
+                                <TextBlock Text="Bibliothèque connectée" Style="{StaticResource SettingsHeading}" Margin="0"/>
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="116"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Familles RFA" Style="{StaticResource SettingLabelStyle}"/>
+                                <TextBlock Text="Images" Grid.Row="1" Style="{StaticResource SettingLabelStyle}"/>
+                                <TextBlock x:Name="ConnectedFamilies" Grid.Column="1" Padding="0,5" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource SettingsMuted}" FontSize="13"/>
+                                <TextBlock x:Name="ConnectedImages" Grid.Row="1" Grid.Column="1" Padding="0,5" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource SettingsMuted}" FontSize="13"/>
+                            </Grid>
+                            <Border Style="{StaticResource SettingsRule}"/>
+                            <CheckBox x:Name="AutoPreviewCheckBox" IsChecked="True" Click="AutoPreviewCheckBox_Click"
+                                      FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryText}"/>
+                            <TextBlock x:Name="AutoPreviewHint" Style="{StaticResource SettingsCaption}" Margin="20,6,0,0"/>
+                            <Border Style="{StaticResource SettingsRule}"/>
+                            <DockPanel>
+                                <Button x:Name="DiagnosticButton" DockPanel.Dock="Right" Content="Diagnostic de la bibliothèque"
+                                        Style="{StaticResource SettingsButton}" MinWidth="202" Click="LibraryDiagnostic_Click" Margin="20,0,0,0"/>
+                                <TextBlock Text="Repérer les doublons, les images manquantes et les catalogues invalides."
+                                           Style="{StaticResource SettingsCaption}" Margin="0"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,14,0,0">
+                                <Button x:Name="SearchMetadataAssistantButton" DockPanel.Dock="Right" Content="Ouvrir l’assistant…"
+                                        Style="{StaticResource SettingsButton}" Width="{Binding ActualWidth, ElementName=DiagnosticButton}"
+                                        Margin="20,0,0,0" Click="OpenSearchMetadataReview_Click"/>
+                                <TextBlock Text="Enrichir les descriptions et les mots-clés pour retrouver les familles plus facilement."
+                                           Style="{StaticResource SettingsCaption}" Margin="0"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ScrollViewer Grid.Column="1" Style="{StaticResource SettingsPage}"
+                                  Visibility="{Binding IsChecked, ElementName=ExportSettings, Converter={StaticResource ShowSetting}}">
+                        <StackPanel>
+                            <TextBlock Text="Export manuel" Style="{StaticResource SettingsHeading}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Ces dossiers servent uniquement à cet export. La bibliothèque connectée reste inchangée."
+                                       Style="{StaticResource SettingsCaption}" Margin="0,0,0,18"/>
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+
+                                <TextBlock Grid.Row="1" Grid.Column="0"
+                                           Text="Dossier familles"
+                                           Style="{StaticResource SettingLabelStyle}"/>
+                                <TextBox Grid.Row="1" Grid.Column="1"
+                                         x:Name="PreviewSourceTextBox"
+                                         IsReadOnly="True"
+                                         Margin="0,0,8,6"/>
+                                <Button Grid.Row="1" Grid.Column="2" x:Name="SelectPreviewSourceButton"
+                                        Content="Choisir…" Style="{StaticResource SettingsButton}" VerticalAlignment="Top"
+                                        Click="SelectPreviewFolders_Click"/>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0"
+                                           Text="Dossier des images"
+                                           Style="{StaticResource SettingLabelStyle}"/>
+                                <TextBox Grid.Row="2" Grid.Column="1"
+                                         x:Name="PreviewTargetTextBox"
+                                         IsReadOnly="True"
+                                         Margin="0,0,8,6"/>
+                                <Button Grid.Row="2" Grid.Column="2" x:Name="SelectPreviewTargetButton"
+                                        Content="Choisir…" Style="{StaticResource SettingsButton}" VerticalAlignment="Top"
+                                        Click="SelectPreviewFolders_Click"/>
+
+                                <StackPanel Grid.Row="3" Grid.ColumnSpan="3">
+                                    <WrapPanel Margin="0,16,0,6">
+                                        <CheckBox x:Name="SmartPreviewCheckBox" Content="Actualisation intelligente"
+                                                  ToolTip="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées."
+                                                  IsChecked="True" Foreground="{DynamicResource PrimaryText}" Margin="0,0,20,4"/>
+                                        <CheckBox x:Name="ComparePreviewCheckBox" Content="Comparer deux vues avant d’enregistrer"
+                                                  Foreground="{DynamicResource PrimaryText}" Margin="0,0,0,4"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="Seuls les aperçus absents ou périmés sont régénérés. Les images personnalisées sont protégées." FontSize="12" TextWrapping="Wrap" Margin="0,1,0,4"
+                                               Foreground="{DynamicResource PrimaryText}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsChecked, ElementName=SmartPreviewCheckBox}" Value="False">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    <WrapPanel Margin="0,16,0,6">
+                                        <Button x:Name="StartPreviewButton" MinHeight="30"
+                                                Content="Lancer l'export 3D"
+                                                Style="{StaticResource PrimaryButton}" Height="34"
+                                                Click="StartPreviewExport_Click"
+                                                Margin="0,0,12,0"/>
+                                        <Button x:Name="CancelPreviewButton" MinHeight="30"
+                                                Content="Annuler"
+                                                Style="{StaticResource SettingsButton}"
+                                                IsEnabled="False"
+                                                Click="CancelPreviewExport_Click"/>
+                                        <TextBlock x:Name="PreviewProgressText"
+                                                   Foreground="{DynamicResource PrimaryText}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="16,0,0,0"/>
+                                    </WrapPanel>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="4" Grid.ColumnSpan="3">
+                                    <ProgressBar x:Name="PreviewProgressBar"
+                                                 Height="16"
+                                                 Minimum="0"
+                                                 Maximum="1"
+                                                 Visibility="Collapsed"/>
+                                    <TextBox x:Name="PreviewLogTextBox"
+                                             Margin="0,10,0,0"
+                                             Height="108" Visibility="Collapsed"
+                                             TextWrapping="Wrap"
+                                             IsReadOnly="True"
+                                             VerticalScrollBarVisibility="Auto"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ScrollViewer Grid.Column="1" Style="{StaticResource SettingsPage}"
+                                  Visibility="{Binding IsChecked, ElementName=AppearanceSettings, Converter={StaticResource ShowSetting}}">
+                        <StackPanel>
+                            <TextBlock Text="Apparence" Style="{StaticResource SettingsHeading}"/>
+                            <WrapPanel>
+                                <TextBlock Text="Mode sombre" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:EyeToggleSwitch x:Name="DarkModeSwitch" Width="140" BaseSize="18" TransitionMs="420"
+                                                    VerticalAlignment="Center" Toggled="DarkModeSwitch_Toggled"/>
+                                <TextBlock Text="Toujours au-dessus" Style="{StaticResource SettingLabelStyle}" Margin="32,0,12,0"/>
+                                <ui:GhostSwitch x:Name="AlwaysOnTopSwitch" Width="130" Height="44" EyeFollowGlobal="False"
+                                                AutoPauseWhenHidden="True" Toggled="AlwaysOnTopSwitch_Toggled"/>
+                            </WrapPanel>
+                            <Border Style="{StaticResource SettingsRule}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="26"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="136"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Taille des vignettes" Style="{StaticResource SettingLabelStyle}"/>
+                                <ComboBox Grid.Row="0" Grid.Column="1" x:Name="TileSizeCombo" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedValuePath="Tag" SelectionChanged="TileSizeCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Compact" Tag="Compact"/>
+                                    <ComboBoxItem Content="Normal" Tag="Normal" IsSelected="True"/>
+                                    <ComboBoxItem Content="Large" Tag="Large"/>
+                                </ComboBox>
+                                <TextBlock Grid.Row="0" Grid.Column="3" Text="Arrière-plan des panneaux" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="0" Grid.Column="4" x:Name="ContentPanelBackgroundPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="#F0F0F0"/>
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Couleur du haut" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="1" Grid.Column="1" x:Name="TopColorPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="#FFF2F2F2"/>
+                                <TextBlock Grid.Row="1" Grid.Column="3" Text="Couleur du bas" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="1" Grid.Column="4" x:Name="BottomColorPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="#FFFFFFFF"/>
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Arrière-plan des familles" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="2" Grid.Column="1" x:Name="PanelBackgroundPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="#F0F0F0"/>
+                                <TextBlock Grid.Row="2" Grid.Column="3" Text="Arrière-plan de l'arborescence" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="2" Grid.Column="4" x:Name="TreeViewBackgroundPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="#F0F0F0"/>
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Fond des résultats" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="3" Grid.Column="1" x:Name="ItemsBackgroundPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="Transparent"/>
+                                <TextBlock Grid.Row="3" Grid.Column="3" Text="Arrière-plan général" Style="{StaticResource SettingLabelStyle}"/>
+                                <ui:SimpleColorPicker Grid.Row="3" Grid.Column="4" x:Name="TabBackgroundPicker" Height="28" Margin="0,6" VerticalAlignment="Center" SelectedColor="Transparent"/>
+                            </Grid>
+                            <Border Style="{StaticResource SettingsRule}"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Enregistrer" Style="{StaticResource PrimaryButton}"
+                                        Height="34" MinWidth="110" Click="SaveConfig_Click"/>
+                                <Button DockPanel.Dock="Right" Content="Appliquer" Style="{StaticResource SettingsButton}"
+                                        Margin="0,0,8,0" Click="ApplyColors_Click"/>
+                                <Button Content="Réinitialiser" HorizontalAlignment="Left" Style="{StaticResource SettingsButton}" Click="ResetConfig_Click"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </TabItem>
 
         </TabControl>
         <Border Grid.Row="1" x:Name="PreviewLaunchBanner" Visibility="Collapsed"
-                BorderBrush="{DynamicResource Brand.Hover}" BorderThickness="3,0,0,0" CornerRadius="4"
-                Padding="12,9" Margin="4,6,4,0" Background="{DynamicResource Surface.Subtle}">
+                BorderBrush="{DynamicResource SearchBoxBorder}" BorderThickness="1" CornerRadius="5"
+                Padding="12,9" Margin="4,6,4,0" Background="{DynamicResource SettingsRail}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <Button Name="PreviewLaunchLater" Click="PreviewLaunchLater_Click" Style="{StaticResource SecondaryButton}" Padding="12,5" Margin="0,0,8,0"/>
@@ -1987,12 +1943,12 @@
                 </StackPanel>
             </DockPanel>
         </Border>
-        <DockPanel Grid.Row="1" x:Name="AutoPreviewPanel" Visibility="Collapsed" Margin="6,5,4,0">
+        <DockPanel Grid.Row="1" x:Name="AutoPreviewPanel" Visibility="Collapsed" Margin="6,5,4,0" Background="{DynamicResource SettingsRail}">
             <Button x:Name="AutoPreviewPauseButton" Click="AutoPreviewPause_Click" DockPanel.Dock="Right"
-                    Padding="10,2" MinWidth="76" MinHeight="24" Margin="8,0,0,0"/>
-            <ProgressBar x:Name="AutoPreviewActivity" Width="42" Height="4"
-                         VerticalAlignment="Center" Margin="0,0,10,0"/>
-            <TextBlock x:Name="AutoPreviewMessage" Foreground="{DynamicResource PrimaryText}"
+                    Style="{StaticResource SecondaryButton}" Height="28" MinWidth="94" Margin="8,3,4,3"/>
+            <ProgressBar x:Name="AutoPreviewActivity" Width="54" Height="5"
+                         VerticalAlignment="Center" Margin="10,0,2,0"/>
+            <TextBlock x:Name="AutoPreviewMessage" Margin="8,4,0,4" Foreground="{DynamicResource PrimaryText}"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </DockPanel>

@@ -306,7 +306,7 @@ namespace Famille
         protected override void OnClosed(EventArgs e)
         {
             IsClosed = true;
-            StopAutoPreviews();
+            ClosePreviewWindow();
             _previewCards.Clear();
             if (ReferenceEquals(FamilyBrowserCommand.MainWindowRef, this))
                 FamilyBrowserCommand.MainWindowRef = null;
@@ -3181,10 +3181,18 @@ namespace Famille
                 MarkFavoritesInView(allFamilies);
                 _tutorialFavoriteExamplesPrepared = examples.Count == 2;
             }
-            if (target == "SearchMetadataAssistantButton")
+            if (target == "StartPreviewButton")
             {
                 SettingsTabItem.IsSelected = true;
-                SearchMetadataAssistantButton.BringIntoView();
+                ExportSettings.IsChecked = true;
+                StartPreviewButton.BringIntoView();
+            }
+            if (target == "ChangePathsButton" || target == "SearchMetadataAssistantButton")
+            {
+                SettingsTabItem.IsSelected = true;
+                LibrarySettings.IsChecked = true;
+                if (target == "ChangePathsButton") ChangePathsButton.BringIntoView();
+                else SearchMetadataAssistantButton.BringIntoView();
             }
             if (completionEvent == "load-bureau-commun") PrepareTutorialRosaceFavorites();
             if (completionEvent == "load-bureau-commun" ||
@@ -3315,6 +3323,11 @@ namespace Famille
             }
 
             if (e.ClickCount != 2) return;
+            PlaceFamily(fam);
+        }
+
+        private void PlaceFamily(FamilyItem fam)
+        {
             if (FamilyBrowserCommand.uiapp?.ActiveUIDocument == null)
             {
                 MessageBox.Show(this, UiLanguage.Get("FamilyBrowserPlugin.xaml.OpenARevitProjectFirstToLoadAnd"),
@@ -3428,66 +3441,178 @@ namespace Famille
 
         private void FamilyItem_ContextMenuOpening(object sender, ContextMenuEventArgs e)
         {
-            if (sender is not Border border || border.ContextMenu == null)
-                return;
-
-            var contextFamily = border.DataContext as FamilyItem;
-            if (contextFamily?.IsScrollTopNavigation == true)
+            if (sender is not Border card || card.ContextMenu == null) return;
+            if (card.DataContext is not FamilyItem family || family.IsScrollTopNavigation)
             {
                 e.Handled = true;
                 return;
             }
+            PopulateCardMenu(card.ContextMenu, family);
+        }
 
-            bool isFolder = contextFamily?.IsFolder == true;
-            bool hasMultipleSelection = _isMultiSelectionEnabled && GetSelectedFamilies().Count > 1;
-            foreach (var item in border.ContextMenu.Items)
+        // Construire uniquement le menu demandé, sans tester les libellés traduits ni
+        // interroger le disque ou Revit pendant l’ouverture du menu.
+        private void PopulateCardMenu(ContextMenu menu, FamilyItem family)
+        {
+            menu.Items.Clear();
+            foreach (string key in new[] { "SettingsSurface", "SettingsMuted", "PrimaryText", "SearchBoxBorder", "Brand" })
+                menu.Resources[key] = FindResource(key);
+            menu.Resources["CardActionInk"] = DarkModeSwitch?.IsOn == true
+                ? new SolidColorBrush(Color.FromRgb(146, 220, 187)) : FindResource("Brand");
+            menu.Style = (Style)FindResource("FamilyActionMenu");
+            bool ai = family is AiFamilyItem;
+            bool folder = family.IsFolder;
+            int count = folder || ai || !_isMultiSelectionEnabled ? 1 : GetEffectiveSelection(family).Count;
+            bool group = count > 1;
+            menu.Tag = group ? UiLanguage.T($"{count} familles sélectionnées", $"{count} families selected") : family.Name;
+            System.Windows.Automation.AutomationProperties.SetName(menu, menu.Tag?.ToString() ?? "");
+
+            MenuItem Add(string title, string icon, RoutedEventHandler action, string detail = null) =>
+                AddCardAction(menu, family, title, icon, action, detail);
+
+            const string directory = "M1,4 H7 L9,6 H17 V15 H1 Z M1,8 H17";
+            if (folder)
             {
-                if (item is MenuItem menuItem)
+                Add(family.IsBackNavigation ? UiLanguage.T("Revenir au dossier parent", "Go to parent folder")
+                    : UiLanguage.T("Ouvrir le dossier", "Open folder"), directory, OpenFolderItem_Click);
+                return;
+            }
+
+            if (!group)
+            {
+                Add(UiLanguage.T("Placer dans le projet", "Place in project"),
+                    "M2,2 L15,8 L10,10 L8,15 Z M10,10 L16,16", ai ? AiFamilyLoad_Click : PlaceFromMenu_Click);
+                Add(UiLanguage.T("Ouvrir une copie de travail", "Open a working copy"),
+                    "M5,5 V2 H16 V13 H13 M2,5 H13 V16 H2 Z", ai ? AiFamilyOpen_Click : OpenFamilyFile_Click,
+                    UiLanguage.T("Le fichier d’origine reste intact", "The original file stays unchanged"));
+            }
+            if (!ai)
+            {
+                Add(group ? UiLanguage.T("Recharger la sélection", "Reload selection")
+                        : UiLanguage.T("Recharger depuis la bibliothèque", "Reload from library"),
+                    "M15,7 A6.4,6.4 0 1 0 15,12 M15,2 V7 H10", ReloadFamily_Click,
+                    UiLanguage.T("Remplace les valeurs des types existants", "Replaces existing type values"));
+                AddCardDivider(menu);
+                const string image = "M2,3 H16 V15 H2 Z M2,13 L7,8 L11,12 L13,10 L16,13 M12,6 A1,1 0 1 0 12,8 A1,1 0 1 0 12,6";
+                if (group)
                 {
-                    if (Equals(menuItem.Tag, "PreviewAngle"))
-                    {
-                        PrepareAngleMenu(menuItem, contextFamily, hasMultipleSelection);
-                        continue;
-                    }
-                    var header = menuItem.Header?.ToString();
-                    // Le menu peut déjà avoir été traduit : comparer au texte français et à sa traduction.
-                    bool Is(string french) =>
-                        string.Equals(header, french, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(header, UiLanguage.T(french), StringComparison.OrdinalIgnoreCase);
-                    const string keywordsHeader = "Mots-clés de recherche…";
-                    const string suggestHeader = "Proposer des mots-clés IA pour la sélection…";
-                    if (isFolder)
-                    {
-                        menuItem.Visibility = Is("Ouvrir le dossier")
-                            ? Visibility.Visible
-                            : Visibility.Collapsed;
-                    }
-                    else if (hasMultipleSelection)
-                    {
-                        bool keepVisible =
-                            Is("Ajouter à la collection active") ||
-                            Is("Charger la dernière version") ||
-                            Is("Générer les aperçus HD…") ||
-                            Is(keywordsHeader) ||
-                            Is(suggestHeader);
-                        if (Is(keywordsHeader))
-                            menuItem.Header = UiLanguage.T(suggestHeader);
-                        menuItem.Visibility = keepVisible ? Visibility.Visible : Visibility.Collapsed;
-                    }
-                    else
-                    {
-                        if (Is(suggestHeader))
-                            menuItem.Header = UiLanguage.T(keywordsHeader);
-                        menuItem.Visibility = Is("Ouvrir le dossier")
-                            ? Visibility.Collapsed
-                            : Visibility.Visible;
-                    }
+                    Add(UiLanguage.T("Générer les aperçus HD…", "Generate HD previews…"),
+                        image, SelectedPreviews_Click).IsEnabled = !_isGeneratingPreviews;
                 }
-                else if (item is Separator separator)
+                else
                 {
-                    separator.Visibility = (isFolder || hasMultipleSelection) ? Visibility.Collapsed : Visibility.Visible;
+                    var previews = Add(UiLanguage.T("Aperçu HD", "HD preview"), image, null);
+                    AddCardAction(previews, family, UiLanguage.T("Générer l’aperçu HD…", "Generate HD preview…"),
+                        image, SelectedPreviews_Click).IsEnabled = !_isGeneratingPreviews;
+                    AddCardAction(previews, family, UiLanguage.T("Comparer deux vues…", "Compare two views…"),
+                        "M2,3 H7 V15 H2 Z M11,3 H16 V15 H11 Z", CompareCardViews_Click,
+                        UiLanguage.T("Vue du fichier et vue standard", "Saved view and standard view")).IsEnabled = !_isGeneratingPreviews;
+                    if (family.HasCatalogImage)
+                        AddCardAction(previews, family, UiLanguage.T("Enregistrer l’image sous…", "Save image as…"),
+                            "M9,2 V12 M5,8 L9,12 L13,8 M2,12 V16 H16 V12", SaveCardImage_Click);
+                    PrepareAngleMenu(menu, previews, family);
                 }
             }
+
+            if (!group)
+            {
+                Add(UiLanguage.T("Afficher dans l’Explorateur", "Show in File Explorer"), directory, RevealFamily_Click);
+                if (!ai)
+                    Add(UiLanguage.T("Gérer les documents…", "Manage documents…"),
+                        "M3,1.5 H10 L15,6.5 V16.5 H3 Z M10,2 V7 H15 M6,10 H12 M6,13 H11", DocumentationMenuItem_Click);
+            }
+            if (ai)
+                Add(UiLanguage.T("Copier la demande d’origine", "Copy original prompt"),
+                    "M2,2 H16 V13 H8 L4,16 V13 H2 Z M5,6 H13 M5,9 H10", AiFamilyCopyPrompt_Click);
+            else
+                Add(group ? UiLanguage.T("Suggérer des mots-clés avec l’IA…", "Suggest keywords with AI…")
+                    : UiLanguage.T("Modifier les mots-clés…", "Edit keywords…"),
+                    "M2,2 H9 L16,9 L9,16 L2,9 Z M5,5 H6 V6 H5 Z", SearchMetadataMenuItem_Click);
+
+            // La carte d’une collection y appartient déjà.
+            if (FavoritesTabItem?.IsSelected != true)
+            {
+                AddCardDivider(menu);
+                string name = _selectedCollection?.Name;
+                string label = string.IsNullOrWhiteSpace(name) || _selectedCollection?.Id == FavoritesCollectionId
+                    ? UiLanguage.T("Ajouter aux favoris", "Add to favorites")
+                    : UiLanguage.T($"Ajouter à « {name} »", $"Add to “{name}”");
+                var add = Add(label, "M9,2 L11,7 L16.5,7 L12.5,10.5 L14,16 L9,13 L4,16 L5.5,10.5 L1.5,7 L7,7 Z",
+                    AddToActiveCollection_Click);
+                if (!group && _selectedCollection?.Paths?.Contains(family.Path, StringComparer.OrdinalIgnoreCase) == true)
+                {
+                    add.Header = _selectedCollection.Id == FavoritesCollectionId
+                        ? UiLanguage.T("Déjà dans les favoris", "Already in favorites")
+                        : UiLanguage.T($"Déjà dans « {name} »", $"Already in “{name}”");
+                    add.IsEnabled = false;
+                }
+                add.ToolTip = add.Header;
+            }
+        }
+
+        private MenuItem AddCardAction(ItemsControl parent, FamilyItem family, string title,
+            string drawing, RoutedEventHandler click, string detail = null)
+        {
+            var icon = Geometry.Parse(drawing);
+            icon.Freeze();
+            var action = new MenuItem
+            {
+                Header = title, Icon = icon, DataContext = family, Tag = detail,
+                Style = (Style)FindResource("FamilyAction")
+            };
+            if (detail != null) System.Windows.Automation.AutomationProperties.SetHelpText(action, detail);
+            if (click != null) action.Click += click;
+            parent.Items.Add(action);
+            return action;
+        }
+
+        private void AddCardDivider(ItemsControl parent) =>
+            parent.Items.Add(new Separator { Style = (Style)FindResource("FamilyActionDivider") });
+
+        private void RevealFamily_Click(object sender, RoutedEventArgs e)
+        {
+            var item = (sender as MenuItem)?.DataContext as FamilyItem;
+            if (item == null || !File.Exists(item.Path)) return;
+            try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.Path + "\"") { UseShellExecute = false }); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, UiLanguage.T("Famille", "Family"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+        }
+
+        private void PlaceFromMenu_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is MenuItem action && action.DataContext is FamilyItem family) PlaceFamily(family);
+        }
+
+        private async void SaveCardImage_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not MenuItem action || action.DataContext is not FamilyItem family) return;
+            try
+            {
+                string source = familiesFolder, target = imagesFolder;
+                string file = await Task.Run(() => ImageResolver.Resolve(source, target, family.Path));
+                if (IsClosed) return;
+                if (file == null)
+                {
+                    MessageBox.Show(this, UiLanguage.T("Image introuvable. Actualisez la bibliothèque avec F5.",
+                        "Image not found. Refresh the library with F5."));
+                    return;
+                }
+                string ext = Path.GetExtension(file);
+                var dialog = new SaveFileDialog
+                {
+                    FileName = Path.GetFileName(file), DefaultExt = ext, AddExtension = true,
+                    Filter = $"Image (*{ext})|*{ext}", OverwritePrompt = true
+                };
+                if (dialog.ShowDialog(this) != true) return;
+                string destination = dialog.FileName;
+                if (string.Equals(file, destination, StringComparison.OrdinalIgnoreCase)) return;
+                if (!string.Equals(Path.GetExtension(destination), ext, StringComparison.OrdinalIgnoreCase))
+                {
+                    MessageBox.Show(this, UiLanguage.T($"Conservez l’extension {ext} de l’image.", $"Keep the {ext} image extension."));
+                    return;
+                }
+                await Task.Run(() => File.Copy(file, destination, true));
+            }
+            catch (Exception ex) { if (!IsClosed) MessageBox.Show(this, ex.Message); }
         }
 
         private void MultiSelectCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -4126,6 +4251,8 @@ namespace Famille
 
         private void UpdatePreviewFolderDisplay()
         {
+            ConnectedFamilies.Text = familiesFolder;
+            ConnectedImages.Text = imagesFolder;
             if (PreviewSourceTextBox != null)
                 PreviewSourceTextBox.Text = previewSourceFolder ?? familiesFolder;
             if (PreviewTargetTextBox != null)
@@ -4322,7 +4449,8 @@ namespace Famille
             };
             Directory.CreateDirectory(Path.GetDirectoryName(configFile));
             File.WriteAllLines(configFile, lines);
-            MessageBox.Show(UiLanguage.Get("FamilyBrowserPlugin.xaml.ConfigurationSavedRestartToApplyIt"));
+            ApplyColors_Click(s, e);
+            MessageBox.Show(UiLanguage.T("Préférences enregistrées.", "Preferences saved."));
         }
 
         private void ResetConfig_Click(object s, RoutedEventArgs e)
@@ -4469,6 +4597,9 @@ namespace Famille
         private void UpdateTheme()
         {
             bool isDark = (DarkModeSwitch?.IsOn == true);
+            Resources["SettingsSurface"] = new SolidColorBrush(isDark ? Color.FromRgb(45, 48, 53) : Colors.White);
+            Resources["SettingsRail"] = new SolidColorBrush(isDark ? Color.FromRgb(36, 39, 43) : Color.FromRgb(245, 247, 249));
+            Resources["SettingsMuted"] = new SolidColorBrush(isDark ? Color.FromRgb(202, 212, 225) : Color.FromRgb(70, 86, 104));
 
             if (isDark)
             {
@@ -4557,7 +4688,11 @@ namespace Famille
             return true;
         }
 
-        private void SelectedPreviews_Click(object sender, RoutedEventArgs e)
+        private void SelectedPreviews_Click(object sender, RoutedEventArgs e) => RunCardPreview(sender, false);
+
+        private void CompareCardViews_Click(object sender, RoutedEventArgs e) => RunCardPreview(sender, true);
+
+        private void RunCardPreview(object sender, bool compare)
         {
             if ((sender as MenuItem)?.DataContext is not FamilyItem fam || fam.IsFolder) return;
             var selected = GetEffectiveSelection(fam).Select(f => f.Path).Where(FamilyLibraryFiles.IsCandidate)
@@ -4568,12 +4703,12 @@ namespace Famille
                     "Choose families in the active library."));
                 return;
             }
-            StartPreviewExport(selected);
+            if (selected.Count > 0) StartPreviewExport(selected, compare);
         }
 
         private void StartPreviewExport_Click(object sender, RoutedEventArgs e) => StartPreviewExport(null);
 
-        private async void StartPreviewExport(List<string> selected)
+        private async void StartPreviewExport(List<string> selected, bool compareCard = false)
         {
             string title = UiLanguage.Get("FamilyBrowserPlugin.xaml.3DExport");
             if (_isGeneratingPreviews)
@@ -4591,7 +4726,7 @@ namespace Famille
             }
 
             bool tutorial = _tutorialCatalogActive && BIMaestro.Tutorials.DemoTourService.IsActive(this);
-            bool compare = !quick && (tutorial || ComparePreviewCheckBox.IsChecked == true);
+            bool compare = quick ? compareCard : tutorial || ComparePreviewCheckBox.IsChecked == true;
             bool smart = !quick && !tutorial && SmartPreviewCheckBox.IsChecked == true;
             _previewCts = new CancellationTokenSource();
             var token = _previewCts.Token;
@@ -4675,6 +4810,7 @@ namespace Famille
                 if (quick && entries.Count > 1)
                 {
                     SettingsTabItem.IsSelected = true;
+                    ExportSettings.IsChecked = true;
                     PreviewProgressBar.BringIntoView();
                 }
 
@@ -4769,6 +4905,7 @@ namespace Famille
                         if (quick && (progress.Failed > 0 || !string.IsNullOrEmpty(progress.StopReason)))
                         {
                             SettingsTabItem.IsSelected = true;
+                            ExportSettings.IsChecked = true;
                             PreviewLogTextBox.BringIntoView();
                         }
                         if (!progress.IsCanceled && _tutorialCatalogActive)

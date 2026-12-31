@@ -15,7 +15,7 @@ namespace Famille
     internal static class PreviewRefresh
     {
         private const string Format = "BIMaestro-preview-v1";
-        private const string Renderer = "edges-fine-glass-alpha-v7";
+        internal const string Renderer = "edges-fine-glass-alpha-v7";
         private const string Suffix = ".bimaestro";
 
         internal static PreviewState Assess(string family, string targetPng, string familiesRoot, string imagesRoot)

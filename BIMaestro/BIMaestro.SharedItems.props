@@ -602,6 +602,7 @@
     <Compile Include="commands\Dossier famille\Photo auto\PreviewWorkerApplication.cs" />
     <Compile Include="commands\Dossier famille\FamilyBrowserPlugin.AutoPreviews.cs" />
     <Compile Include="commands\Dossier famille\Photo auto\AutoPreviewQueue.cs" />
+    <Compile Include="commands\Dossier famille\Photo auto\PreviewScheduling.cs" />
     <Compile Include="commands\Dossier famille\FamilyTypeCatalog.cs" />
     <Compile Include="commands\Dossier famille\BrowserFamilyLoader.cs" />
     <Compile Include="commands\Dossier famille\Photo auto\PreviewBackground.cs" />

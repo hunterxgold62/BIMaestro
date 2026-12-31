@@ -141,7 +141,7 @@ internal static class IndexTests
             using (var waiting = new System.Threading.ManualResetEventSlim())
             using (var secondReady = new System.Threading.ManualResetEventSlim())
             {
-                Check((bool)clientType.GetMethod("TryAcquire", flags).Invoke(owner, null), "Réserver le dossier pour le premier producteur");
+                Check((bool)clientType.GetMethod("TryAcquire", flags | System.Reflection.BindingFlags.Public).Invoke(owner, null), "Réserver le dossier pour le premier producteur");
                 int publications = 0;
                 final = null;
                 Action<object> receive = item =>
