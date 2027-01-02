@@ -1,0 +1,19 @@
+<aside id="ai-panel" aria-label="Reconnaissance locale">
+<div class="airow"><b>Analyse des façades</b><button id="hide-ai" aria-label="Masquer l’analyse">×</button></div>
+<p class="muted">Les 45 ouvertures du relevé initial sont conservées. Seuls les nouveaux accords sur deux vues peuvent modifier la 3D.</p>
+<div class="airow"><select id="area" aria-label="Périmètre"><option value="100">100 m · 48 vues max.</option><option value="230">Campus · 230 m · 240 vues max.</option></select><span id="elapsed"></span></div>
+<button id="launch">Analyser avec Panoramax</button>
+<p class="muted">Au clic, les secteurs de recherche sont envoyés à Panoramax. Les images sont analysées sur cet appareil.</p>
+<p role="status" id="note">Aucune recherche lancée.</p><p id="log"></p>
+<div class="airow"><button id="look" hidden>Voir une baie</button><button id="save" disabled>Rapport JSON</button></div>
+<hr><b>Essais hors connexion</b>
+<p class="muted">Recalculer les détections sans modifier le campus.</p>
+<div class="airow"><button id="gate-example">Porche de Paris</button><button id="lyon-example">Lyon · 2 vues</button></div>
+</aside>
+<dialog id="diag">
+<div class="airow"><b id="title-test"></b><button type="button" id="dismiss" aria-label="Fermer">×</button></div>
+<div class="airow"><p id="result" role="status"></p><button id="test-view" hidden>Voir le relief 3D</button></div>
+<div class="inspection"><img id="testpic" alt="Façade analysée"><svg id="boxes" aria-label="Comparaison des cadres détectés avec les repères" xmlns="http://www.w3.org/2000/svg"></svg><div id="inspect-3d" hidden></div></div>
+<p id="key" class="key"><span>▭ Concordance</span><span>▭ Écart</span><span>▭ Hors zone</span><span>┄ Référence</span></p>
+<p id="credit"></p><p class="muted">Un cadre concorde si son recouvrement avec un repère atteint 50 % de leur union. Chaque repère compte une seule fois.</p>
+</dialog>

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+<title>BIMaestro · Façades de Lyon</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#16382e;font:15px/1.45 'Segoe UI',sans-serif}
+header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{background:#102e27;padding:16px 3.4%;color:white}header b{font-size:20px;letter-spacing:-.7px}header b span{font-weight:400;color:#b6dfcf}header small{color:#b6dfcf}
+main{width:93.2%;margin:24px auto}h1{font-size:clamp(23px,2.4vw,36px);font-weight:600;letter-spacing:-.035em;margin:0}p,h2{margin:0}h2{font-size:17px;font-weight:600}
+select,button{cursor:pointer;color:inherit;border:1px solid #bbc9c1;background:#fff;border-radius:6px;padding:9px 14px;font:inherit;font-weight:600}
+select{max-width:100%;font-size:15px}button:hover{border-color:#14634d}button[aria-pressed=true]{color:white;background:#165845;border-color:#165845}
+nav{margin:16px 0}.modes{display:flex;gap:6px;flex-wrap:wrap}small{font-size:13px;color:#49635b}
+.grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(320px,1fr);background:white;border:1px solid #d6dfd9;overflow:hidden;border-radius:10px}
+#scene{position:relative;background:linear-gradient(180deg,#c8dadb,#e6e9e3 68%,#d1d9cc);min-height:510px}
+#scene canvas{position:absolute;inset:0;display:block;width:100%;height:100%;cursor:grab}
+#scene canvas:active{cursor:grabbing}
+#view{position:absolute;left:16px;top:15px;font-weight:600;pointer-events:none}
+#frame{position:absolute;bottom:15px;left:15px;font-size:13px}
+aside{padding:18px 22px;display:grid;gap:11px;align-content:start}
+#photo{display:block;width:100%;height:clamp(210px,32vh,400px);background:#253e39;object-fit:contain}
+.data{display:grid;grid-template-columns:repeat(3,1fr);border-block:1px solid #e3ebe5;gap:6px;padding:11px 0}
+.data strong{display:block;font-size:22px;letter-spacing:-.04em}
+#note{font-size:14px}footer{font-size:12px;color:#455e56;margin-top:12px}a{color:inherit;text-underline-offset:2px}
+@media(max-width:840px){.grid{grid-template-columns:1fr}#scene{min-height:460px}main{margin:14px auto}nav small{display:none}aside{padding:14px}.modes button{font-size:13px;padding:9px}}
+</style></head>
+<body><header><b>BIMaestro <span> / Site</span></b><small>Étude locale · Métropole de Lyon</small></header>
+<main><div class="row"><h1>Façades observées</h1><a style="color:inherit;font-weight:600" href="Reliefs-Revit.html">Voir les reliefs 3D et les IFC ↗</a><select id="sample" aria-label="Bâtiment"></select></div>
+<nav><div class="modes"><button data-mode="1">Volume initial</button><button data-mode="2">Photo redressée</button><button data-mode="3">Photo et baies 3D</button><button data-mode="4">Pointage manuel</button></div><small>Glisser pour tourner · Molette pour zoomer</small></nav>
+<div class="grid"><section id="scene"><span id="view"></span><button id="frame">Recentrer</button></section>
+<aside><div class="row"><h2>Deux vues fusionnées</h2><small id="date"></small></div>
+<canvas id="photo"></canvas><small id="legend">Contours retenus en vert. Les zones sombres indiquent les pixels écartés.</small>
+<div class="data"><div><strong id="count"></strong><small>baies en 3D</small></div><div><strong id="coverage"></strong><small>mur couvert</small></div><div><strong id="residual"></strong><small>écart médian</small></div></div>
+<p id="note"></p><small id="sources"></small></aside></div>
+<footer><span id="id"></span><span>© IGN · BD TOPO et LiDAR HD · Panoramax IGN · <a target="_blank" rel="noreferrer" href="https://alliance.numerique.gouv.fr/licence-ouverte-open-licence/">Licence Ouverte 2.0</a></span></footer>
+</main><script id="fixtures" type="application/json">/*MODEL*/</script><script>/*CODE*/</script></body></html>

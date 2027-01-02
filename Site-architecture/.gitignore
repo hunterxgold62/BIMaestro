@@ -1,0 +1,16 @@
+# Sorties locales de Site et données de projet
+*.bimaestro-site.json
+*.ifc
+*.rvt
+*.rfa
+*.addin
+*.dyn
+*.dll
+*.zip
+*.log
+*.bin
+*.png
+*.jpg
+*.jpeg
+*.html
+!*.in.html

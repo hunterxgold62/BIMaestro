@@ -55,7 +55,8 @@ namespace BIMaestro.VideoGames
         // Join only connected, coplanar triangles. The viewer repeats its vertices
         // per triangle. Shared edges cancel inside a patch, but remain along a
         // ridge, an eave, a courtyard or an actual break in the facade.
-        private static bool TryPlanarEnvelope(DirectShape shape, JArray vertices, XYZ anchor, double height, double tol, ElementId material)
+        private static bool TryPlanarEnvelope(DirectShape shape, JArray vertices, XYZ anchor, double height, double tol,
+            Func<char,ElementId> material, string? finishes)
         {
             try
             {
@@ -91,7 +92,7 @@ namespace BIMaestro.VideoGames
                     if(area[i/3]<tol*Math.Max(u.GetLength(),v.GetLength()))return false;
                     normals[i/3]=normal.Normalize();
                 }
-                var faces=new List<(XYZ n,XYZ origin,List<IList<XYZ>> loops)>();
+                var faces=new List<(XYZ n,XYZ origin,List<IList<XYZ>> loops,char finish)>();
                 var owner=Enumerable.Repeat(-1,normals.Length).ToArray();
                 // Start with the largest triangle to avoid estimating a plane
                 // from a sliver. Compare with that fixed plane throughout.
@@ -106,6 +107,7 @@ namespace BIMaestro.VideoGames
                         {
                             if(!edges.TryGetValue((indices[Next(k)],indices[k]),out int adj))return false;
                             if(owner[adj]>=0 || n.DotProduct(normals[adj])<0.9999)continue;
+                            if(finishes!=null && finishes[adj]!=finishes[root])continue;
                             bool planar=true;
                             for(int l=3*adj;l<3*adj+3;l++)
                                 if(Math.Abs(n.DotProduct(points[indices[l]]-origin))>0.0004)planar=false;
@@ -157,7 +159,7 @@ namespace BIMaestro.VideoGames
                             origin=start;
                         }
                     }
-                    faces.Add((n,origin,loops));
+                    faces.Add((n,origin,loops,finishes?[root] ?? '0'));
                 }
 
                 // Revit may reject a long shared edge at the final BRep check even
@@ -167,11 +169,11 @@ namespace BIMaestro.VideoGames
                 {
                     using var builder=new BRepBuilder(BRepType.Solid);
                     var shared=new Dictionary<(int,int),BRepBuilderGeometryId>();
-                    foreach(var (n,origin,loops) in faces)
+                    foreach(var (n,origin,loops,finish) in faces)
                     {
                         var plane=Plane.CreateByNormalAndOrigin(n,origin);
                         var face=builder.AddFace(BRepBuilderSurfaceGeometry.Create(plane,null),false);
-                        builder.SetFaceMaterialId(face,material);
+                        builder.SetFaceMaterialId(face,material(finish));
                         foreach(var loop in loops)
                         {
                             var loopId=builder.AddLoop(face);
@@ -212,7 +214,7 @@ namespace BIMaestro.VideoGames
                     merged.OpenConnectedFaceSet(true);
                     foreach(var patch in faces)
                     {
-                        var face=new TessellatedFace(patch.loops,material);
+                        var face=new TessellatedFace(patch.loops,material(patch.finish));
                         if(!merged.DoesFaceHaveEnoughLoopsAndVertices(face))return false;
                         merged.AddFace(face);
                     }
@@ -237,11 +239,18 @@ namespace BIMaestro.VideoGames
             }
         }
 
-        // Faces use internal Revit coordinates. Keep the whole envelope in one DirectShape.
-        private static bool ApplyEnvelope(DirectShape shape, JToken? token, XYZ anchor, double height, double tol, ElementId material)
+        // Up to 8,000 triangles for recessed openings. Coordinates are internal feet.
+        // Keep the entire envelope and all its courtyards in one DirectShape.
+        private static bool ApplyEnvelope(DirectShape shape, JToken? token, XYZ anchor, double height, double tol,
+            Func<char,ElementId> material, JToken? finishToken)
         {
-            if (!(token is JArray vertices) || vertices.Count < 12 || vertices.Count > 3600 || vertices.Count % 3 != 0) return false;
-            if(TryPlanarEnvelope(shape,vertices,anchor,height,tol,material))return true;
+            if (!(token is JArray vertices) || vertices.Count < 12 || vertices.Count > 24000 || vertices.Count % 3 != 0) return false;
+            // One ASCII code per input triangle. Ignore an invalid field as a whole,
+            // before resolving any optional material in the Revit document.
+            string? finishes=finishToken?.Type==JTokenType.String ? (string?)finishToken : null;
+            if(finishes!=null && (finishes.Length!=vertices.Count/3 || finishes.Any(c=>c<'0'||c>'2')))
+                finishes=null;
+            if(TryPlanarEnvelope(shape,vertices,anchor,height,tol,material,finishes))return true;
             try
             {
                 using(var builder = new TessellatedShapeBuilder())
@@ -256,7 +265,7 @@ namespace BIMaestro.VideoGames
                         var u=tri[1]-tri[0];
                         var v=tri[2]-tri[0];
                         if(u.CrossProduct(v).GetLength()<tol*Math.Max(u.GetLength(),v.GetLength()))continue;
-                        var face=new TessellatedFace(tri,material);
+                        var face=new TessellatedFace(tri,material(finishes?[i/3] ?? '0'));
                         if(!builder.DoesFaceHaveEnoughLoopsAndVertices(face))return false;
                         builder.AddFace(face);
                         valid++;
@@ -279,6 +288,206 @@ namespace BIMaestro.VideoGames
                 return false;
             }
         }
+        // Per import, in internal feet. A rejected relief must not invalidate the
+        // original building or create a separate, unmanaged Revit element.
+        private sealed class FacadeImport
+        {
+            private static readonly Guid TagId=new Guid("bc758fa8-cd8d-4c0d-a0e3-1a6540eaedc1");
+            private const int PerBuilding=4000, Features=300;
+            internal const int Total=12000;
+            private readonly Dictionary<string,ElementId> materials=new Dictionary<string,ElementId>();
+            private readonly Document doc;
+            private readonly double tol;
+            private Schema? schema=Schema.Lookup(TagId);
+            private int budget=Total, added, invalid, limited, fallback, missingEvidence, replaced;
+            private int openings, inferred;
+            internal FacadeImport(Document document,double tolerance){doc=document;tol=tolerance;}
+
+            internal static bool Reserve(JArray rows,ref int remaining)
+            {
+                if(rows.Count>PerBuilding||rows.Count>remaining)return false;
+                remaining-=rows.Count;
+                return true;
+            }
+            internal static bool Rejected(Exception e) => e is Autodesk.Revit.Exceptions.ApplicationException ||
+                e is Autodesk.Revit.Exceptions.ArgumentException || e is Autodesk.Revit.Exceptions.InvalidOperationException ||
+                e is ArgumentException || e is InvalidOperationException || e is OverflowException ||
+                e is FormatException || e is InvalidCastException;
+
+            private ElementId MaterialFor(string kind)
+            {
+                if(materials.TryGetValue(kind,out var id))return id;
+                var (name,tint)=kind switch {
+                    "stone"=>("Pierre",new Color(216,205,187)),
+                    "trim"=>("Modénature",new Color(239,229,210)),
+                    "sill"=>("Appui",new Color(232,221,200)),
+                    "balcony"=>("Balcon",new Color(207,191,170)),
+                    "rail"=>("Garde-corps",new Color(69,81,84)),
+                    "frame"=>("Menuiserie",new Color(224,219,204)),
+                    "glass"=>("Vitrage",new Color(101,125,136)),
+                    "door"=>("Porte",new Color(70,98,93)),
+                    "sign"=>("Enseigne",new Color(187,185,171)),
+                    "metal"=>("Métal",new Color(140,146,142)),
+                    _=>throw new InvalidOperationException("Matériau de façade inconnu.")
+                };
+                return materials[kind]=SiteMaterial(doc,"BIMaestro · Façade · "+name,tint);
+            }
+
+            private Solid? Extrude(JObject row,string kind,XYZ low,XYZ high)
+            {
+                var pts=ArrayOf(row["loop"],3,32).Select(Point).ToArray();
+                var delta=Point(row["delta"]);
+                double length=delta.GetLength();
+                if(length<=tol||length>80/.3048+.001)return null;
+                var axis=delta.Normalize();
+                // Both the loop and the displacement were rounded to 1e-5 ft.
+                // For thin glass the loop may determine a more accurate normal.
+                const double drift=.0004;
+                var origin=pts[0];
+                double Offset(XYZ p)=>(p-origin).DotProduct(axis);
+                if(pts.Any(p=>Math.Abs(Offset(p))>drift)){
+                    var u=pts.OrderByDescending(p=>p.DistanceTo(origin)).First()-origin;
+                    var n=pts.Select(p=>u.CrossProduct(p-origin)).OrderByDescending(v=>v.GetLength()).First().Normalize();
+                    if(n.DotProduct(axis)<0)n=-n;
+                    if(n.DotProduct(axis)<.999999 || (delta-n*length).GetLength()>drift)return null;
+                    axis=n;
+                    if(pts.Any(p=>Math.Abs(Offset(p))>drift))return null;
+                }
+                bool Inside(XYZ p)=>p.X>=low.X&&p.Y>=low.Y&&p.Z>=low.Z&&
+                    p.X<=high.X&&p.Y<=high.Y&&p.Z<=high.Z&&XYZ.IsWithinLengthLimits(p);
+                for(int i=0;i<pts.Length;i++){
+                    pts[i]-=axis*Offset(pts[i]);
+                    if(!Inside(pts[i])||!Inside(pts[i]+axis*length))return null;
+                    for(int j=0;j<i;j++)if(pts[j].DistanceTo(pts[i])<=tol)return null;
+                }
+                // The native extrusion kernel also rejects intersecting or
+                // self-overlapping loops. Check its volume against the profile.
+                var loop=new CurveLoop();
+                double area=0;
+                for(int i=0;i<pts.Length;i++){
+                    var a=pts[i];var b=pts[(i+1)%pts.Length];
+                    loop.Append(Line.CreateBound(a,b));
+                    area+=axis.DotProduct((a-origin).CrossProduct(b-origin))*.5;
+                }
+                if(Math.Abs(area)<tol*tol)return null;
+                var solid=GeometryCreationUtilities.CreateExtrusionGeometry(new[]{loop},axis,length,
+                    new SolidOptions(MaterialFor(kind),ElementId.InvalidElementId));
+                double expected=Math.Abs(area)*length;
+                return solid.Volume>0 && Math.Abs(solid.Volume-expected)<=Math.Max(1e-8,expected*1e-5) ? solid : null;
+            }
+
+            private void Save(DirectShape shape,string evidence,JArray accepted)
+            {
+                if(schema==null){
+                    var builder=new SchemaBuilder(TagId);
+                    builder.SetSchemaName("BIMaestroSiteFacadesV1");
+                    builder.AddSimpleField("EvidenceJson",typeof(string));
+                    builder.AddSimpleField("AcceptedSolidsJson",typeof(string));
+                    schema=builder.Finish();
+                }
+                var entity=new Entity(schema);
+                entity.Set(schema.GetField("EvidenceJson"),evidence);
+                entity.Set(schema.GetField("AcceptedSolidsJson"),accepted.ToString(Newtonsoft.Json.Formatting.None));
+                shape.SetEntity(entity);
+            }
+
+            internal bool Apply(DirectShape shape,JToken building,JArray loops,double floor,double height,bool envelope)
+            {
+                // SetShape already restored the building. A standard reimport
+                // must also retire provenance from any preceding enrichment.
+                if(schema!=null&&shape.GetEntity(schema).IsValid())shape.DeleteEntity(schema);
+                var token=building["facadeSolids"];
+                var proof=building["facadeEvidence"];
+                if(token==null&&proof==null)return false;
+                var rows=token as JArray??new JArray();
+                if(token!=null&&!(token is JArray))invalid++;
+                if(!Reserve(rows,ref budget)){limited+=rows.Count;return false;}
+                if(!envelope && building["envelope"] is JToken source && source.Type!=JTokenType.Null){fallback+=rows.Count;return false;}
+
+                string evidence="null";
+                int count=Features;
+                if(proof!=null){
+                    if(!(proof is JObject obj)||!(obj["elements"] is JArray elements)||elements.Count>Features||
+                        elements.Any(e=>!(e is JObject))||
+                        (evidence=obj.ToString(Newtonsoft.Json.Formatting.None)).Length>192*1024){
+                        missingEvidence++;invalid+=rows.Count;return false;
+                    }
+                    count=elements.Count;
+                }
+                var geometry=new List<GeometryObject>();
+                var accepted=new JArray();
+                bool joinery=false;
+                if(rows.Count>0){
+                    var footprint=ArrayOf(loops[0],3,20000).Select(Point).ToList();
+                    double roof=floor+height;
+                    if(envelope&&building["envelope"] is JArray faces)
+                        roof=Math.Max(roof,faces.Select(Point).Max(p=>p.Z));
+                    // A maximum 2.5 m projection plus the peripheral trim.
+                    var low=new XYZ(footprint.Min(p=>p.X)-10,footprint.Min(p=>p.Y)-10,floor-.5);
+                    var high=new XYZ(footprint.Max(p=>p.X)+10,footprint.Max(p=>p.Y)+10,roof+2);
+                    for(int i=0;i<rows.Count;i++){
+                        try{
+                            if(!(rows[i] is JObject row)||row["kind"]?.Type!=JTokenType.String||
+                                row["feature"]?.Type!=JTokenType.Integer){invalid++;continue;}
+                            double f=Number(row["feature"]);
+                            if(f<0||f>=count){invalid++;continue;}
+                            var kind=(string?)row["kind"]??"";
+                            var solid=Extrude(row,kind,low,high);
+                            if(solid==null){invalid++;continue;}
+                            geometry.Add(solid);
+                            accepted.Add(new JObject{["index"]=i,["feature"]=(int)f,["kind"]=kind});
+                            joinery|=kind=="glass"||kind=="frame";
+                        }
+                        catch(Exception ex) when(Rejected(ex)){invalid++;}
+                    }
+                }
+                if(geometry.Count==0&&proof==null)return false;
+                // Keep geometry and its source indices atomic. A failed
+                // AppendShape cannot leave a partial double set of panels.
+                using(var tx=new SubTransaction(doc)){
+                    try{
+                        if(tx.Start()!=TransactionStatus.Started)throw new InvalidOperationException();
+                        if(geometry.Count>0)shape.AppendShape(geometry);
+                        Save(shape,evidence,accepted);
+                        if(tx.Commit()!=TransactionStatus.Committed)throw new InvalidOperationException();
+                    }catch(Exception e) when(Rejected(e)){
+                        if(tx.GetStatus()==TransactionStatus.Started)tx.RollBack();
+                        invalid+=geometry.Count;missingEvidence++;return false;
+                    }
+                }
+                added+=geometry.Count;
+                // A window can comprise many pieces. Count its feature once,
+                // after the transaction succeeds, independently of flat panels.
+                if(proof?["elements"] is JArray features)
+                {
+                    var seen=new HashSet<int>();
+                    foreach(var piece in accepted)
+                    {
+                        string? part=(string?)piece["kind"];
+                        if(part!="glass" && part!="door")continue;
+                        int index=(int)piece["feature"]!;
+                        if(!seen.Add(index))continue;
+                        var element=features[index];
+                        string? label=element["kind"]?.ToString();
+                        if(label!="fenêtre" && label!="porte" && label!="vitrine")continue;
+                        openings++;
+                        if(element["status"]?.ToString()=="estimated")inferred++;
+                    }
+                }
+                if(joinery&&building["windows"] is JArray panels)replaced+=panels.Count;
+                return joinery;
+            }
+
+            internal string Report => added+invalid+limited+fallback+missingEvidence+replaced==0 ? "" :
+                $"\nFaçades · {added:N0} solides indicatifs ajoutés."+
+                (openings==0?"":$" {openings:N0} baies 3D dont {inferred:N0} estimées.")+
+                (replaced==0?"":$" {replaced:N0} panneaux remplacés par des menuiseries 3D.")+
+                (invalid==0?"":$" {invalid:N0} entrées invalides ou refusées.")+
+                (limited==0?"":$" {limited:N0} solides hors budget.")+
+                (fallback==0?"":$" {fallback:N0} ignorés après rejet de l’enveloppe.")+
+                (missingEvidence==0?"":$" {missingEvidence:N0} relevés non enregistrés.");
+        }
+
         // Illustrative facade panels only, never native openings or schedulable windows.
         private static bool AddFacadePanels(DirectShape shape, JArray panels, XYZ anchor, double height, ElementId glass, ElementId frame, bool centerMullion)
         {
@@ -655,10 +864,25 @@ namespace BIMaestro.VideoGames
             foreach(var tree in ArrayOf(data["trees"]??new JArray(),0,3000))ConvertPoint(tree["base"]);
             foreach(var work in ArrayOf(data["works"]??new JArray(),0,MaxWorks))
                 foreach(var beam in ArrayOf(work["beams"],1,MaxWorkSolids)){ConvertPoint(beam[0]);ConvertPoint(beam[1]);}
+            int facadeBudget=FacadeImport.Total;
             foreach(var b in ArrayOf(data["buildings"],0,1000)){
                 Loops(b["loops"]);
                 if(b["windows"] is JArray panels)foreach(var panel in panels)ConvertPoint(panel,true);
                 if(b["envelope"] is JArray vertices)foreach(var vertex in vertices)ConvertPoint(vertex);
+                if(b["facadeSolids"] is JArray rows && FacadeImport.Reserve(rows,ref facadeBudget)){
+                    foreach(var row in rows.OfType<JObject>()){
+                        try{
+                            foreach(var vertex in ArrayOf(row["loop"],3,32))ConvertPoint(vertex);
+                            // The extrusion is a vector, never translate it.
+                            var delta=ArrayOf(row["delta"],3,3);
+                            double dx=Number(delta[0]),dy=Number(delta[1]);
+                            delta[0]=c*dx+s*dy;delta[1]=c*dy-s*dx;
+                        }catch(Exception ex) when(FacadeImport.Rejected(ex)){
+                            // A partial coordinate conversion cannot be imported.
+                            row.Remove("loop");
+                        }
+                    }
+                }
             }
             if(data["orthophoto"] is JObject photo){
                 ConvertPoint(photo["corner"]);
@@ -1111,6 +1335,7 @@ namespace BIMaestro.VideoGames
             string hash;
             using(var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(photoId+(landscaping.Count==0?"":"garden-parking-v3|"+landscaping.ToString(Newtonsoft.Json.Formatting.None)+"|")+"rim-green-v6|"+terrain!.ToString(Newtonsoft.Json.Formatting.None)+roads.ToString(Newtonsoft.Json.Formatting.None)+(water.Count==0?"":"|water-v1|"+water.ToString(Newtonsoft.Json.Formatting.None))))).Replace("-","");
 
+            var facades=new FacadeImport(doc,tol);
             int detailed=0, fallback=0, importedWindows=0;
             int windowCount=buildings.Sum(b=>b["windows"]==null?0:ArrayOf(b["windows"],0,30000).Count);
             if(windowCount>30000)throw new InvalidOperationException("Trop de fenêtres indicatives.");
@@ -1160,6 +1385,7 @@ namespace BIMaestro.VideoGames
                 (photo==null?"":"Photo IGN visible en mode Réaliste. Texture enregistrée sur ce poste.\n")+
                 "Les aménagements sont indicatifs et les volumes voisins simplifiés. Vérifie le calage sur un point connu."+
                 (water.Count==0?"":" Les zones d’eau suivent le relief et ne matérialisent pas un niveau hydraulique.");
+            if(buildings.Any(b=>b["facadeSolids"]!=null))details+="\nReliefs de façade indicatifs. Les éléments validés sont intégrés aux bâtiments voisins.";
             bool woodland=trees.Any(tree=>(string?)tree["kind"]=="woodland");
             if(walks+kerbs+ramps+rampWalls>0)details+="\nLes dimensions et les pentes des accès et bordures sont estimées.";
             if(surfaces.Contains(9)||surfaces.Contains(10))details+="\nLes fonds de bassins intermittents, talus et fossés suivent le relief. Ils ne représentent pas un niveau d’eau.";
@@ -1320,6 +1546,13 @@ namespace BIMaestro.VideoGames
                         mat.UseRenderAppearanceForShading=false;
                         mat.Color=tint;
                     }
+                    ElementId? limestone=null,roofTile=null;
+                    ElementId EnvelopeMaterial(char code)
+                    {
+                        if(code=='1')return limestone??=SiteMaterial(doc,"BIMaestro · Façade · Calcaire",new Color(224,211,187));
+                        if(code=='2')return roofTile??=SiteMaterial(doc,"BIMaestro · Toiture · Tuile",new Color(161,96,72));
+                        return contextMaterial;
+                    }
                     var glass=windowCount>0?SiteMaterial(doc,"BIMaestro · Vitrage indicatif",new Color(68,89,102)):ElementId.InvalidElementId;
                     var frame=windowCount>0?SiteMaterial(doc,"BIMaestro · Cadre indicatif",new Color(130,132,129)):ElementId.InvalidElementId;
                     foreach(var b in buildings)
@@ -1346,7 +1579,8 @@ namespace BIMaestro.VideoGames
                             _=>"Bâtiment voisin"
                         };
                         shape.Name="BIMaestro · "+description;
-                        if(ApplyEnvelope(shape,b["envelope"],Point(loops[0]![0]),height,tol,contextMaterial)) detailed++;
+                        bool envelope=ApplyEnvelope(shape,b["envelope"],Point(loops[0]![0]),height,tol,EnvelopeMaterial,b["envelopeFinishes"]);
+                        if(envelope)detailed++;
                         else
                         {
                             if(b["envelope"] is JArray)fallback++;
@@ -1354,7 +1588,8 @@ namespace BIMaestro.VideoGames
                                 new SolidOptions(contextMaterial,ElementId.InvalidElementId));
                             shape.SetShape(new GeometryObject[]{solid});
                         }
-                        if(b["windows"] is JArray panels && panels.Count>0 &&
+                        bool joinery=facades.Apply(shape,b,loops,floor,height,envelope);
+                        if(!joinery && b["windows"] is JArray panels && panels.Count>0 &&
                             AddFacadePanels(shape,panels,Point(loops[0]![0]),height,glass,frame,(bool?)b["centerMullion"] ?? true))
                             importedWindows+=panels.Count;
                         Label(shape,kind==null?"BD TOPO IGN · "+id:"LiDAR HD IGN · "+description+" · "+id);
@@ -1430,10 +1665,12 @@ namespace BIMaestro.VideoGames
             if(options.Remember)RememberBuildingColour(options.Tint,report);
             int treeCount=built.Count(id=>id.StartsWith(key+"|tree|",StringComparison.Ordinal));
             if(light){
-                report("BIMaestro · Quartier",$"Contexte basique synchronisé. Terrain Revit, {landscaping.Count+roads.Count+water.Count} zones réunies en {surfaceGroups} revêtements, {treeCount} arbres et {buildingSummary}.\n{importedWindows} / {windowCount} fenêtres. Utilise « Gérer le quartier » pour les sélectionner."+(photo==null?"":"\nPhoto IGN · "+photoStatus));
+                report("BIMaestro · Quartier",$"Contexte basique synchronisé. Terrain Revit, {landscaping.Count+roads.Count+water.Count} zones réunies en {surfaceGroups} revêtements, {treeCount} arbres et {buildingSummary}."+
+                    (windowCount==0?"":$"\n{importedWindows} / {windowCount} panneaux de fenêtres. Utilise « Gérer le quartier » pour les sélectionner.")+facades.Report+(photo==null?"":"\nPhoto IGN · "+photoStatus));
                 return;
             }
-            report("BIMaestro · Site",$"Contexte détaillé synchronisé. Un solide topographique, {landscaping.Count+roads.Count+water.Count-skipped.Count} sous-divisions ({skipped.Count} ignorées, {retried.Count} reprises, hauteur 10 mm) et {buildingSummary} et {treeCount} arbres.\n{detailed} toitures ajustées importées · {fallback} remplacées par un volume simple.\n{importedWindows} / {windowCount} fenêtres indicatives importées."+(photo==null?"":"\nPhoto IGN · "+photoStatus+" · vérifie le calage en vue Réaliste."));
+            report("BIMaestro · Site",$"Contexte détaillé synchronisé. Un solide topographique, {landscaping.Count+roads.Count+water.Count-skipped.Count} sous-divisions ({skipped.Count} ignorées, {retried.Count} reprises, hauteur 10 mm) et {buildingSummary} et {treeCount} arbres.\n{detailed} toitures ajustées importées · {fallback} remplacées par un volume simple."+
+                (windowCount==0?"":$"\n{importedWindows} / {windowCount} panneaux de fenêtres importés.")+facades.Report+(photo==null?"":"\nPhoto IGN · "+photoStatus+" · vérifie le calage en vue Réaliste."));
         }
     }
 

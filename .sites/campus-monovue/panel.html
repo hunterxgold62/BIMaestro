@@ -1,0 +1,42 @@
+<style>
+#mv9,#wait9{font:14px/1.35 "Segoe UI",sans-serif;color:#f6faf8}
+#mv9{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:21000;max-width:96vw;min-width:min(565px,94vw);background:#14342eef;border:1px solid #ffffff36;box-shadow:0 12px 42px #11292425;border-radius:17px;padding:12px 16px}
+#mv9 header,#mv9 nav{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#mv9 nav{margin-top:9px}
+#mv9 button,#mv9 label,#wait9 button{border:1px solid #ffffff30;background:#ffffff0b;border-radius:8px;padding:7px 10px;color:#fff;cursor:pointer;font:inherit}
+#mv9 button:hover,#mv9 label:hover,#wait9 button:hover{background:#ffffff20}
+#mv9 button[aria-pressed=true]{background:#99e6c6;color:#12382d;font-weight:600}
+#mv9 button[disabled]{opacity:.55;cursor:default}
+#mv9 p,#wait9 p{color:#c6ddd6;margin:4px 0 0;font-size:13px}
+#mv9 summary{color:#a6e2ce;cursor:pointer;white-space:nowrap;list-style:none;padding:6px}
+#mv9 details{max-width:520px}
+#mv9 details[open] summary{font-weight:600}
+#mv9 input{display:none}
+#mv9 b{font-size:15px}
+#mv9[data-collapse=true]{min-width:auto;padding:6px 12px}
+#mv9[data-collapse=true]>*:not(header){display:none}
+#wait9{position:fixed;z-index:20990;inset:0;background:#112722;display:grid;place-content:center;justify-items:center;gap:9px;text-align:center;padding:18px}
+#wait9 img{max-width:min(1120px,93vw);max-height:58vh;object-fit:contain;border-radius:10px}
+#wait9 h1{font-size:clamp(18px,2.2vw,30px);margin:0;color:white}
+#wait9[hidden],#mv9[hidden]{display:none}
+@media(max-height:620px){#mv9{bottom:4px;padding:6px 10px}#mv9 p{font-size:12px}#mv9 nav{margin-top:4px}}
+</style>
+<section id="wait9">
+<h1>Arts et Métiers · L’entrée de cour</h1>
+<img alt="Aperçu du calcul 3D local" id="proof9" src="@@after@@">
+<p id="progress9">Aperçu du calcul hors ligne · Ouverture de Site sur 100 m…</p>
+<div><button id="static8">Avant</button> <button id="static9">Après</button> <button id="dismiss9">Voir le chargement</button></div>
+</section>
+<section id="mv9" hidden>
+<header><b>Arts et Métiers · 100 m</b><span id="summary9"></span><button id="fold9" title="Réduire le volet">−</button></header>
+<nav>
+<button id="base9">V8</button><button id="photo9">Photo + LiDAR</button>
+<button id="front9">Façade</button><button id="porch9">Porche</button><button id="grille9" title="Afficher ou masquer la grille estimée">Grille</button><button id="zone9">Quartier</button>
+</nav>
+<p id="detail9" role="status"></p>
+<details><summary>Origine des données · Tester un cliché · IFC</summary>
+<p>Une photo fournie pour ce mur. Le LiDAR situe le porche. Les ouvertures sont déduites de l’image, la grille, le remplissage sombre, les profondeurs et les matériaux sont estimés. Les autres bâtiments restent en V8.</p>
+<p>Choisis une vue de face de cette même aile, avec le bandeau de brique et le porche entiers. Le calcul se fait dans cet onglet. Une image incompatible est refusée.</p>
+<nav><label for="picture9">Analyser une vue<input type="file" id="picture9" accept="image/png,image/jpeg,image/webp"></label><button id="initial9">Essai initial</button><button id="save9">IFC de l’aile</button></nav>
+<p>Seul le bouton IFC de l’aile inclut cet essai. Repère local en mètres. L’export habituel de Site reste inchangé.</p>
+</details></section>

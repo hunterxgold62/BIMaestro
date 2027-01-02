@@ -1,0 +1,2631 @@
+diff --git a/app/globals.css b/app/globals.css
+--- a/app/globals.css	
++++ b/app/globals.css	
+@@ -691,6 +691,16 @@
+ .cover-key span{display:inline-flex;align-items:center;gap:5px}
+ .cover-key i{width:11px;height:11px;border-radius:3px;box-shadow:inset 0 0 0 1px #fff3}
+ 
++.geo-panel .site-architecture{display:grid;gap:8px;min-width:0;grid-template-columns:minmax(0,1fr)}
++.geo-panel .site-architecture label{display:grid;gap:5px;width:100%;grid-template-columns:minmax(0,1fr)}
++.geo-panel .site-architecture select,.geo-panel .site-architecture input{width:100%;max-width:100%;min-width:0}
++.geo-panel .site-architecture select[multiple]{height:auto;padding:5px}
++.geo-panel .site-architecture a{color:#92e7cd;text-decoration:underline}
++.geo-panel .site-architecture .site-ortho{position:relative;margin:0 auto;width:100%;background:#32483e}
++.geo-panel .site-ortho canvas{display:block;width:100%}
++.geo-panel .site-ortho button[aria-pressed]{position:absolute;min-height:0;min-width:0;padding:0;margin:0;border:1px dashed #ffbf5d;border-radius:0;background:#191c1e55}
++.geo-panel .site-ortho button[aria-pressed=true]{border:2px solid #53f2bb;background:#1adc9f26}
++.geo-panel .site-ortho button:focus-visible{outline:2px solid white;outline-offset:1px}
+ .geo-panel .street-facades select{max-width:100%;width:100%}
+ .geo-panel .street-facades a{color:#92e7cd;text-decoration:underline;text-underline-offset:2px}
+ .geo-panel .street-facades summary::before{content:"+";color:#87dabc;font-size:17px}
+diff --git a/components/mep-viewer.tsx b/components/mep-viewer.tsx
+--- a/components/mep-viewer.tsx	
++++ b/components/mep-viewer.tsx	
+@@ -306,7 +306,9 @@
+ }
+ 
+ const Versions = lazy(()=>import('./version-comparison'));
+-export function MepViewer() {
++type SitePreview = ((state:Parameters<NonNullable<SiteHost['observe']>>[0],host:SiteHost,
++  frame:(position:THREE.Vector3,target:THREE.Vector3)=>void)=>void) & {streetOptIn?:boolean;rememberFrame?:boolean;longStreetSession?:boolean|'quick'};
++export function MepViewer({observeSite}:{observeSite?:SitePreview}={}) {
+   const [comparing,setComparing]=useState(false);
+   const [unavailable, setUnavailable] = useState(false);
+   const [valid, setValid] = useState<boolean | null>(null);
+@@ -320,10 +322,10 @@
+   if (comparing) return <Suspense fallback={<main className="viewer-shell"><p className="viewer-message">Ouverture du comparateur…</p></main>}><Versions/></Suspense>;
+   if (!valid) return <main className="viewer-shell"><p role="alert" className="viewer-message">Lien de partage invalide. Demande un nouveau lien au responsable de la maquette.</p></main>;
+   if (unavailable) return <main className="viewer-shell"><button type="button" className="viewer-message error" onClick={() => location.reload()}>Ouverture impossible. Vérifie le lien et ta connexion.<small>Réessayer</small></button></main>;
+-  return <ViewerSession onUnavailable={setUnavailable} />;
++  return <ViewerSession onUnavailable={setUnavailable} observeSite={observeSite} />;
+ }
+ 
+-function ViewerSession({ onUnavailable }: { onUnavailable: (value: boolean) => void }) {
++function ViewerSession({ onUnavailable, observeSite }: { onUnavailable: (value: boolean) => void; observeSite?:SitePreview }) {
+   const [comparisonOpen,setComparisonOpen]=useState(false);
+   const [lensOn,setLensOn]=useState(false);
+   const ring=useRef<HTMLDivElement>(null);
+@@ -559,7 +561,7 @@
+     const base: Scenario = scenario ?? { revision: 0, state: {}, updated_by: '', updated_at: '' };
+     return { ...base, state: { ...base.state, valves: { ...base.state.valves, ...localValves } } };
+   }, [scenario, localValves]);
+-  const { graph, calculating, calculationError } = useMepCalculation(viewerPackage?.replay.graph, calculationScenario);
++  const { graph, calculating, calculationError } = useMepCalculation(viewerPackage?.preview?undefined:viewerPackage?.replay.graph, calculationScenario);
+   const [maneuverUi, setManeuverUi] = useState<ManeuverUi | null>(null);
+   const maneuverCommitRef = useRef<((elementKey: string, closed: boolean) => void) | null>(null);
+   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+@@ -1228,7 +1230,12 @@
+     // Poste de manœuvre : seuls sols, escaliers, rampes et terrain portent l'opérateur (règle de Revit).
+     const doors = new Map<string, VisitDoor>();
+     let nextAutomaticDoorCheck = 0;
++    let siteHome:{position:THREE.Vector3;target:THREE.Vector3}|undefined;
+     const frameModel = () => {
++      if(siteHome){
++        camera.up.set(0,1,0);camera.position.copy(siteHome.position);
++        controls.target.copy(siteHome.target);camera.lookAt(siteHome.target);controls.update();return;
++      }
+       const orbit=orbitStartRef.current;
+       const start=orbit&&viewerPackage&&resolved&&meetingStartCamera(orbit,resolved.publication.revision,viewerPackage.manifest,viewerPackage.properties);
+       if(start){
+@@ -1360,6 +1367,25 @@
+       applyFlowFocus(flowsVisibleRef.current, true);
+     };
+     siteHost.current={scene,camera,bounds:sectionBounds,sun,canvas:renderer.domElement,pickables,reset:()=>{placeModelLights();applyAppearance()}};
++    if(viewerPackage?.preview&&observeSite){
++      const previewHost=siteHost.current;
++      previewHost.streetOptIn=observeSite.streetOptIn===true;
++      previewHost.longStreetSession=!!viewerPackage.preview&&(observeSite.longStreetSession==='quick'?'quick':observeSite.longStreetSession===true);
++      previewHost.capture=()=>new Promise<Blob>((resolve,reject)=>{
++        renderer.render(scene,camera);
++        renderer.domElement.toBlob(blob=>blob?resolve(blob):reject(new Error('Capture indisponible.')),'image/png');
++      });
++      previewHost.observe=state=>observeSite(state,previewHost,(position,target)=>{
++        // A standalone address has a reference point, not a model to fit.
++        if(!siteHome&&observeSite.rememberFrame&&viewerPackage?.preview)
++          siteHome={position:position.clone(),target:target.clone()};
++        cancelTravel();
++        controls.target.copy(target);
++        camera.position.copy(position);
++        camera.lookAt(target);
++        controls.update();
++      });
++    }
+     const updateMepState = (nextGraph: MepGraph | null, nextHiddenSystems: Set<string>) => {
+       if (!nextGraph) return;
+       const hiddenKeys = new Set(nextGraph.elements.filter(element => nextHiddenSystems.has(element.systemKey)).map(element => element.key));
+diff --git a/components/site-context.tsx b/components/site-context.tsx
+--- a/components/site-context.tsx	
++++ b/components/site-context.tsx	
+@@ -3,6 +3,8 @@
+ import {RegistrationDialog} from './site-registration';
+ import {fit,proposal,registered,restore,type Place,type Registration} from '../lib/site-registration';
+ import {useStreetFacades} from './site-street';
++import {useArchitecture} from './site-architecture';
++import {isOpening} from '../lib/site-architecture';
+ import {readSurvey,type Survey} from '../lib/site-bays';
+ import {parkingMap} from '../lib/site-parking';
+ import {siteFilename} from '../lib/site-filename';
+@@ -27,6 +29,11 @@
+ const LocalAtelier=lazy(()=>import('./atelier').then(m=>({default:m.AtelierButton})));
+ 
+ export type SiteHost = {
++  // Session opt-in for the reader, never for a fully offline archive.
++  streetOptIn?: boolean;
++  longStreetSession?: boolean|'quick';
++  capture?:()=>Promise<Blob>;
++  observe?: (state: {phase:string;result:Result|null;pending:boolean;error:string;decorate:boolean;setDecorate:(v:boolean)=>void})=>void;
+   walk?: ReturnType<typeof siteWalk>;
+   sun: T.DirectionalLight;
+   canvas: HTMLCanvasElement;
+@@ -109,7 +116,7 @@
+   const ign = !site.usa;
+   const buildings = ign && (site.blocks.length > 0 || !!site.works?.length);
+   const windows =
+-    buildings && !!site.windows && (site.surveyed > 0 || illustrative);
++    buildings && ((!!site.windows && (site.surveyed > 0 || illustrative)) || (!!site.infill && illustrative));
+   const snapshot = snapshotSite(
+     site,
+     manifest,
+@@ -124,6 +131,7 @@
+     windows,
+     ign ? land : undefined,
+     ign && !!site.parking?.length,
++    illustrative,
+   );
+   if (!relief) {
+     // Restore the fitted elevations on a copy. Mutating the displayed mesh
+@@ -256,7 +264,7 @@
+   const [survey,setSurvey]=useState<Survey[]>([]);
+   const [surveyError,setSurveyError]=useState('');
+   const surveyFile=useRef<HTMLInputElement>(null);
+-  const [decorate,setDecorate]=useState(true);
++  const [decorate,setDecorate]=useState(false);
+   const [exportMessage,setExportMessage]=useState('');
+   const [includePhoto,setIncludePhoto]=useState(false);
+   const [writing,setWriting]=useState(false);
+@@ -269,6 +277,17 @@
+   const [meshes,setMeshes]=useState<T.Object3D[]>([]);
+   const [phase,setPhase]=useState<'loading'|'terrain'|'volumes'|'roofs'|'complete'>('loading');
+   const [query,setQuery]=useState<{crs:string;r:number}|null>(null);
++  // Only react to an actual opening of Site. A change of radius, a failed
++  // load, Cancel or Remove must never start another background request.
++  const enteredSite=useRef(false);
++  useEffect(()=>{
++    if(!open){enteredSite.current=false;return}
++    if(enteredSite.current)return;
++    enteredSite.current=true;
++    if(query||editing||!supported||usa||unavailable||!host.current)return;
++    if(!registration&&!source.sharedCoordinates?.crs)return;
++    setQuery({crs,r:radius});
++  },[open,query,editing,supported,usa,unavailable,host,registration,source,crs,radius]);
+   // Bind an atelier request to one generation. A different radius, a new
+   // registration or a cancelled load must never open the previous site.
+   const workshopLoad = useRef<typeof query>(null);
+@@ -276,9 +295,11 @@
+   const changed=query&&(query.crs!==crs||query.r!==radius);
+   const [result,setResult]=useState<Result|null>(null);
+   const [baseScene,setBaseScene]=useState<Result|null>(null);
++  const estimatedOpenings=useMemo(()=>result?.blocks.reduce((n,block)=>n+
++    (block.architecture?.elements.filter(f=>f.status==='estimated'&&isOpening(f.kind)).length??0),0)??0,[result?.blocks]);
+   function updateFacades(rows:Survey[],mullions:boolean){
+     if(!result)return 0;
+-    const updated=result.adjustFacades(rows,mullions);
++    const updated=result.adjustFacades(rows,mullions,false);
+     facadeSettings.current={survey:rows,mullions};
+     setSurvey(rows);
+     setResult(prev=>prev && prev.group===result.group?{...prev,...updated}:prev);
+@@ -344,10 +365,10 @@
+       if(disposed){disposeSite(data.group);return}
+       setPhase(stage);initial=undefined;
+       if(loaded?.group===data.group){
+-        loaded={...data,neighbors:loaded.neighbors,windows:loaded.windows,blocks:loaded.blocks,surveyed:loaded.surveyed,mullions:loaded.mullions};setBaseScene(loaded);setResult(loaded);return;
++        loaded={...data,neighbors:loaded.neighbors,windows:loaded.windows,infill:loaded.infill,blocks:loaded.blocks,surveyed:loaded.surveyed,mullions:loaded.mullions};setBaseScene(loaded);setResult(loaded);return;
+       }
+       const settings=facadeSettings.current;
+-      if(settings.survey.length||!settings.mullions)data={...data,...data.adjustFacades(settings.survey,settings.mullions)};
++      if(settings.survey.length||!settings.mullions)data={...data,...data.adjustFacades(settings.survey,settings.mullions,false)};
+       if(loaded){
+         loaded.terrain.material.map=loaded.map;
+         disposeSite(loaded.group);
+@@ -387,10 +408,19 @@
+     }
+     if(neighbors){
+       neighbors.visible=build&&relief;
++      for(const child of neighbors.children)if(child.userData.architecture){
++        child.traverse(o=>{
++          if(o instanceof T.Mesh){
++            o.material.opacity=opacity/100;
++            o.material.transparent=opacity<100;
++          }
++        });
++      }
+       neighbors.material.vertexColors=real;neighbors.material.needsUpdate=true;
+     }
+     if(result.windows)result.windows.visible=result.surveyed>0||(decorate&&real);
+-    for(const obj of [terrain,neighbors,result.windows])if(obj){
++    if(result.infill)result.infill.mesh.visible=decorate&&real;
++    for(const obj of [terrain,neighbors,result.windows,result.infill?.mesh])if(obj){
+       const seeThrough=underground&&obj===terrain;
+       obj.material.opacity=seeThrough?Math.min(.18,opacity/100):opacity/100;
+       obj.material.transparent=obj.material.opacity<1;
+@@ -475,11 +505,33 @@
+     setBaseScene(next);
+     setResult(prev=>prev&&prev.group===next.group?{...prev,coverage:next.coverage,trees:next.trees,parking:next.parking,rejectedParking:next.rejectedParking}:prev);
+   },writing);
+-  const facadeRun=useStreetFacades({
+-    site:!refining && baseScene && !baseScene.usa ? baseScene : null, rows:survey,
++  const architecture=useArchitecture({
++    simulateLayout:decorate,
++    offline:!!host.current?.observe&&!host.current.streetOptIn,
++    longSession:host.current?.longStreetSession,
++    site:!refining && baseScene && !baseScene.usa ? baseScene : null,
+     disabled:writing || !build || !relief || !open,
++    projectKey:host.current?.observe?undefined:source.sourceDocumentId || (publication?.id ? "publication:"+publication.id : undefined),
++    sessionKey:source,
++    apply:(rows,automatic=false)=>{
++      if(!result)return [];
++      const original=facadeSettings.current;
++      // A loaded survey takes precedence over any inferred details.
++      if(automatic && original.survey.length) {
++        const ids = new Set(original.survey.map(s=>s.buildingId));
++        rows = [...rows.filter(s=>!ids.has(s.buildingId)),...original.survey];
++      }
++      const updated=result.adjustFacades(rows.length ? rows : original.survey, rows.length ? false : original.mullions,automatic,automatic&&decorate);
++      setResult(prev=>prev && prev.group===result.group?{...prev,...updated}:prev);
++      return updated.blocks;
++    }
++  });
++  const traditional=useStreetFacades({
++    site:!refining && baseScene && !baseScene.usa ? baseScene : null, rows:survey,
++    disabled:writing || !build || !relief || !open || architecture.level!==1,
+     apply:rows=>{setSurveyError('');return updateFacades(rows,facadeSettings.current.mullions)}
+   });
++  const facadeRun=architecture.level===1?traditional:architecture;
+ 
+   const land=garden.layer;
+   useEffect(()=>{
+@@ -558,6 +610,9 @@
+     return ()=>job.current?.abort();
+   },[changed,result,civil,sidewalk,ramps,basins,boundaryMode,relief,siteRadius,includePhoto,axes,waterMask,land,density,height,decorate,cut,maskTopo,band,faces,outline]);
+   const waitingForExport=facadeRun.busy||refining||garden.waiting||(!result?.usa&&(loadingRoads||loadingWater));
++  useEffect(()=>{
++    if(open)host.current?.observe?.({phase,result,pending:waitingForExport,error,decorate,setDecorate});
++  },[host,open,phase,result,waitingForExport,error,decorate]);
+   function exportSite(ifc=false){
+     if(!result||!publication||!query||changed||waitingForExport||job.current)return;
+     const ctrl=new AbortController();
+@@ -691,11 +746,13 @@
+             <span><b>{result.volumes}</b>Bâtiments</span>
+             <span><b>{phase==='volumes'&&refining?'…':result.roofs}</b>Toits LiDAR</span>
+             <span><b>{refining?'…':treeCount}</b>Arbres</span>
+-            <span title={result.surveyed?'Ouvertures sur relevé':'Fenêtres indicatives, estimées sans photo de façade'}>
+-              <b>{(result.surveyed || (decorate ? result.windows?.count ?? 0 : 0)).toLocaleString('fr-FR')}</b>Fenêtres
++            <span title={estimatedOpenings?estimatedOpenings+' ouvertures estimées. Les formes et leur emplacement sont indicatifs.':result.surveyed?'Ouvertures sur relevé':'Fenêtres indicatives, estimées sans photo de façade'}>
++              <b>{(result.surveyed || (decorate ? result.windows?.count ?? 0 : 0)).toLocaleString('fr-FR')}</b>{estimatedOpenings?'Baies':'Fenêtres'}
+             </span>
+           </div>
+         </section>}
++        {!result.usa && build && relief && result.blocks.some(b=>!b.lidarKind&&!b.light&&b.id.startsWith('BATIMENT')) &&
++          architecture.automaticControls}
+         <details className="geo-layer-menu">
+           <summary><Layers3/>Couches visibles<ChevronDown/></summary>
+           <div className="geo-layers">
+@@ -726,10 +783,12 @@
+                 {relief&&<label>Arbres isolés · {refining?"LiDAR…":result.trees.children.reduce((n,m)=>n+(m instanceof T.InstancedMesh&&m.userData.canopy&&m.userData.isolated?m.instanceMatrix.count:0),0)}<input type="checkbox" checked={isolated} onChange={e=>setIsolated(e.target.checked)}/></label>}
+                 {green&&relief&&result.trees.children.length>0&&<label>Densité forêt · {density} %<input type="range" min="5" max="100" step="5" value={density} onChange={e=>setDensity(+e.target.value)}/></label>}
+               </div></details>
+-              {build&&relief&&<details className="geo-sub"><summary>Façades<i>{facadeRun.busy?'Analyse…':result.surveyed?'Sur relevé':real&&decorate&&result.windows?'Fenêtres simples':null}</i><ChevronDown/></summary><div>
+-                {real&&build&&relief&&result.surveyed===0&&result.windows&&<label title="Ouvertures simulées sur les façades dégagées selon l’usage et les étages connus. Export vers Revit et IFC.">Fenêtres simples<input type="checkbox" checked={decorate} onChange={e=>setDecorate(e.target.checked)}/></label>}
++              {build&&relief&&<details className="geo-sub"><summary>Façades<i>{facadeRun.busy?'Analyse…':architecture.level===0?(refining?'LiDAR…':'Auto · '+result.blocks.filter(b=>b.architecture).length+' bât.'):architecture.level>1?'Architecture':result.surveyed?'Sur relevé':real&&decorate&&result.windows?'Fenêtres simples':null}</i><ChevronDown/></summary><div>
++                {architecture.controls}
++                {real&&build&&relief&&architecture.level===0&&<label title="Génère des fenêtres fictives suivant l’usage et les étages. Ces ouvertures peuvent être exportées.">Simuler des fenêtres sans relevé<input type="checkbox" checked={decorate} disabled={writing||refining||facadeRun.busy} onChange={e=>setDecorate(e.target.checked)}/></label>}
++                {architecture.level===1&&<>
+                 {build&&relief&&(result.surveyed>0||(real&&decorate&&!!result.windows))&&<label title="Sépare chaque baie en deux vitrages. Désactive cette option pour conserver un seul vitrage et le cadre extérieur.">Montants centraux<input type="checkbox" checked={result.mullions} disabled={writing||refining||facadeRun.busy} onChange={e=>updateFacades(survey,e.target.checked)}/></label>}
+-                {!usa && !refining && facadeRun.controls}
++                {!usa && !refining && traditional.controls}
+                 {!usa&&build&&relief&&<details>
+                   <summary>Baies sur relevé{result.surveyed>0?' · '+result.surveyed:''}</summary>
+                   <small>Relevé BIMaestro JSON en Lambert 93. Dimensions en mètres. Retrait de 14 cm et montants estimés. Les baies incompatibles avec le toit sont écartées.</small>
+@@ -746,6 +805,7 @@
+                   {!!survey.length&&<><small><output>{result.surveyed} sur {survey.reduce((n,r)=>n+r.openings.length,0)} baies du relevé intégrées. Les murs absents ou incompatibles sont ignorés.</output></small><button disabled={writing||refining||facadeRun.busy} onClick={()=>{updateFacades([],result.mullions);setSurveyError('')}}>Retirer le relevé</button></>}
+                   {surveyError&&<small role="alert">{surveyError}</small>}
+                 </details>}
++                </>}
+               </div></details>}
+             </>}
+               <details className="geo-sub"><summary>Relief et transparence<ChevronDown/></summary><div>
+@@ -808,7 +868,7 @@
+               <label>Photo IGN · Revit uniquement<input type="checkbox" checked={includePhoto} disabled={writing} onChange={e=>setIncludePhoto(e.target.checked)}/></label>
+               {includePhoto&&<small>Vue Réaliste dans Revit · texture locale. Vérifie le calage sur les pentes. Les subdivisions colorées peuvent recouvrir la photo.</small>}
+               {registration&&source.sourceDocumentId&&source.sourceOrigin&&!navis&&<small>Revit applique le calage avant d’importer le quartier.</small>}
+-              <small>Les couches masquées sont incluses. {result.surveyed?'Fenêtres sur relevé incluses.':decorate&&result.windows?'Fenêtres simples incluses.':'Aucune fenêtre exportée.'}</small>
++              <small>Les couches masquées sont incluses. {estimatedOpenings?estimatedOpenings+' ouvertures estimées incluses. Formes et emplacements indicatifs.':result.surveyed?'Fenêtres sur relevé incluses.':decorate&&result.windows?'Fenêtres simples incluses.':'Aucune fenêtre exportée.'}</small>
+               {roadLayer.failed&&<small><output>Routes IGN indisponibles · export sans voirie.</output></small>}
+               {waterLayer.failed&&<small><output>Hydrographie indisponible · export sans eau.</output></small>}
+               {!refining&&result.parking==null&&<small><output>Parkings IGN indisponibles.</output></small>}
+diff --git a/components/site-street.tsx b/components/site-street.tsx
+--- a/components/site-street.tsx	
++++ b/components/site-street.tsx	
+@@ -17,7 +17,12 @@
+   disabled: boolean;
+   apply: (survey: Survey[]) => number;
+ };
+-function analyze(site: Site, target: Target, signal: AbortSignal) {
++export function analyze(
++  site: Site,
++  target: Target,
++  signal: AbortSignal,
++  level = 1,
++) {
+   return new Promise<Analysis>((resolve, reject) => {
+     signal.throwIfAborted();
+     const worker = new Worker(
+@@ -43,7 +48,11 @@
+       else resolve(data);
+     };
+     try {
+-      worker.postMessage({ target, surface: surroundings(site, target) });
++      worker.postMessage({
++        target,
++        surface: surroundings(site, target),
++        level,
++      });
+     } catch {
+       cancel();
+     }
+diff --git a/lib/site-bays.ts b/lib/site-bays.ts
+--- a/lib/site-bays.ts	
++++ b/lib/site-bays.ts	
+@@ -1,13 +1,14 @@
+ import * as T from 'three';
+ import cdt from 'cdt2d';
+ 
+-export type Bay = { cx: number; cy: number; width: number; height: number };
++export type Bay = { depth?: number; cx: number; cy: number; width: number; height: number };
+ export type Survey = {
+   buildingId: string;
+   originL93: number[];
+   axisL93: number[];
+   wallWidth: number;
+   openings: Bay[];
++  architecture?: import('./site-architecture').Architecture;
+ };
+ export type WallDetail = {
+   x: number;
+@@ -237,10 +238,12 @@
+     );
+   for (const [index, ring] of holes.entries()) {
+     const front = ring.map((i) => verts[i]);
++    const depth = bays[index].depth ?? inset;
++    if (!(depth >= .1 && depth <= .36)) return;
+     if (!profiled) {
+       const back = front.map(([u, v, z]) => [
+-        u - dy * inset,
+-        v + dx * inset,
++        u - dy * depth,
++        v + dx * depth,
+         z,
+       ]);
+       sides(front, back);
+@@ -286,7 +289,7 @@
+       return;
+     }
+     for (const pane of panes) {
+-      const back = pane.map(map(inset));
++      const back = pane.map(map(depth));
+       sides(pane.map(map(0.072)), back);
+       cap(back);
+     }
+diff --git a/lib/site-cloud-index.ts b/lib/site-cloud-index.ts
+--- a/lib/site-cloud-index.ts	
++++ b/lib/site-cloud-index.ts	
+@@ -77,7 +77,7 @@
+       }
+     return weight ? sum / weight : undefined;
+   }
+-  return { count, sample, visit };
++  return { count, sample, visit, xyz:xyz.subarray(0,count*3) };
+ }
+ 
+ export async function cloudIndex(
+diff --git a/lib/site-context.ts b/lib/site-context.ts
+--- a/lib/site-context.ts	
++++ b/lib/site-context.ts	
+@@ -10,6 +10,8 @@
+ import {paCode,paProjection,paLocation,usgs} from './site-usgs';
+ import {measuredGround} from './site-ground';
+ import {cloudIndex} from './site-cloud-index';
++import {observedGround} from './site-ground';
++import {detectAccess,type Access} from './site-facade-access';
+ import {facadeInfo} from './site-windows';
+ import {type Survey,type WallDetail} from './site-bays';
+ import {preferProfile} from './site-point-roof';
+@@ -20,6 +22,7 @@
+ import * as T from 'three';
+ import proj4 from 'proj4';
+ import {facadeLayer,type OriginalWall} from './site-facades';
++import {scanFacades,type Scan} from './site-facade-auto';
+ import type {ViewerPackage} from './mep-contract';
+ 
+ type Manifest=ViewerPackage['manifest'];
+@@ -82,7 +85,7 @@
+   group.traverse(o=>{if(o instanceof T.Mesh){if(o instanceof T.InstancedMesh)o.dispose();o.geometry.dispose();o.material.map?.dispose();o.material.dispose()}});
+ }
+ 
+-export async function loadSite(m:Manifest,crs:string,r:number,bounds:T.Box3,signal:AbortSignal,hd=false,points=false,modelMeshes:T.Object3D[]=[],cache=new Map<string,Promise<Response>>(),lots?:Promise<Parking[]|null>,earlyCloud?:Promise<Awaited<ReturnType<typeof cloudIndex>>|null>,earlyCover?:Promise<Coverage|null>,survey:Survey[]=[],deferGround=false,onTerrain?:(terrain:T.Group)=>void){
++export async function loadSite(m:Manifest,crs:string,r:number,bounds:T.Box3,signal:AbortSignal,hd=false,points=false,modelMeshes:T.Object3D[]=[],cache=new Map<string,Promise<Blob>>(),lots?:Promise<Parking[]|null>,earlyCloud?:Promise<Awaited<ReturnType<typeof cloudIndex>>|null>,earlyCover?:Promise<Coverage|null>,survey:Survey[]=[],deferGround=false,onTerrain?:(terrain:T.Group)=>void){
+   const {east,north,alt,a,b}=reference(m,crs);
+   const usa=crs===paCode,n=usa?128:32;
+   const bbox=[east-r,north-r,east+r,north+r].join(',');
+@@ -94,14 +97,20 @@
+   }
+   async function get(url:string,body?:object){
+     const key=url+JSON.stringify(body);
+-    if(!cache.has(key))cache.set(key,geoFetch(base+url,{signal,referrerPolicy:'no-referrer',...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}));
+-    const res=(await cache.get(key)!).clone();
+-    if(!res.ok)throw Error('IGN indisponible ('+res.status+'). Réessaie dans un instant.');
+-    return res;
++    // Both loading stages read the same inputs. Cache immutable bytes, never
++    // a one-shot decompression stream that a previous reader can lock.
++    if(!cache.has(key))cache.set(key,geoFetch(base+url,{signal,referrerPolicy:'no-referrer',...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}).then(res=>{
++      if(!res.ok)throw Error('IGN indisponible ('+res.status+'). Réessaie dans un instant.');
++      return res.blob();
++    }));
++    const bytes=await cache.get(key)!;
++    signal.throwIfAborted();
++    return new Response(bytes);
+   }
+   const photos:{r:number;size:number;blob:Blob}[]=[];
+   async function orthophoto(box:string){
+-    for(const size of [2048,1024,512]){
++    // At 75 m the local IGN extract is a native 960 px square.
++    for(const size of (r===75?[960,1024,512]:[2048,1024,512])){
+       signal.throwIfAborted();
+       try{
+         const res=await get(orthoPath(box,size));
+@@ -129,7 +138,7 @@
+     orthophoto(bbox),null,null,
+     r>200&&(!deferGround||hd)?orthophoto([east-inner,north-inner,east+inner,north+inner].join(',')):null,
+     // Keep a roof margin for halls crossing the 100 m terrain boundary.
+-    hd?lidar(east,north,signal,Math.min(250,Math.max(180,r))).catch(()=>null):null
++    hd?lidar(east,north,signal,r<100?r:Math.min(250,Math.max(180,r))).catch(()=>null):null
+   ]);
+   const cloud=await pendingCloud;
+   const h=data.elevations;
+@@ -312,7 +321,38 @@
+   }
+   const retainingCount=additions.filter(t=>t.part.kind==='retaining').length;
+   const roofDetails=additions.length-retainingCount;
+-  const adjustFacades=facadeLayer(blocks,parts,originals,east,north,a,b,foot,group);
++  const rebuild=facadeLayer(blocks,parts,originals,east,north,a,b,foot,group,groundAt);
++  let accesses=new Map<string,Access>();
++  if(cloud?.ground?.count&&cloud.count){
++    try { accesses=detectAccess(blocks,east,north,observedGround(cloud.ground),cloud.xyz) }
++    catch(e){ console.warn("Analyse des accès couverts indisponible",e) }
++  }
++  // Reuse the raw IGN index before releasing it. Scan only once, after
++  // roof fitting. The first volume preview never waits for this stage.
++  let auto:Scan={rows:[],walls:0,returns:0,truncated:false};
++  let scanFailed=false;
++  if(cloud?.count){
++    try {auto=await scanFacades({blocks,east,north,alt,r},cloud,signal)}
++    catch {
++      if(signal.aborted){disposeSite(group);parts.forEach(p=>p.dispose());signal.throwIfAborted()}
++      scanFailed=true;
++    }
++  }
++  const adjustFacades=(rows:Survey[],mullions=true,automatic=true,simulateLayout=false)=>{
++    const explicit=new Set(rows.map(s=>s.buildingId));
++    const merged=automatic?[...auto.rows.filter(s=>!explicit.has(s.buildingId)),...rows]:rows;
++    const candidates=automatic?accesses:undefined;
++    let result=rebuild(merged,mullions,candidates,alt,simulateLayout);
++    // A plausible photographed opening can still fail the topology check.
++    // Restore the measured reliefs for this building only.
++    if(automatic&&rows.length){
++      const applied=new Set(result.blocks.filter(b=>b.architecture).map(b=>b.id));
++      const retry=rows.filter(s=>s.architecture?.proof.automatic&&!applied.has(s.buildingId));
++      const restore=auto.rows.filter(s=>retry.some(p=>p.buildingId===s.buildingId));
++      if(restore.length)result=rebuild([...merged.filter(s=>!retry.includes(s)),...restore],mullions,candidates,alt,simulateLayout);
++    }
++    return {...result,autoScan:{...auto,accesses,failed:scanFailed,enabled:automatic}};
++  };
+   const facade=adjustFacades(survey);
+   const emptyGround={parking:null,sourceParking:null,rejectedParking:0,coverage:null,trees:new T.Group() as ReturnType<typeof woodland>};
+   const buildGround=(sourceParking:Parking[]|null,coverage:Coverage|null)=>{
+@@ -336,7 +376,7 @@
+ type SiteResult=Awaited<ReturnType<typeof loadSite>>;
+ export async function progressiveSite(m:Manifest,crs:string,r:number,bounds:T.Box3,signal:AbortSignal,
+   hd:boolean,objects:T.Object3D[],display:(site:SiteResult,stage:'volumes'|'roofs'|'complete')=>void,survey:Survey[]=[],onTerrain?:(terrain:T.Group)=>void){
+-  const cache=new Map<string,Promise<Response>>();
++  const cache=new Map<string,Promise<Blob>>();
+   const {east,north}=reference(m,crs);
+   const stop=new AbortController();
+   const earlyCover=crs!==paCode?loadCover(east,north,r,signal).catch(()=>null):undefined;
+diff --git a/lib/site-exchange.test.ts b/lib/site-exchange.test.ts
+--- a/lib/site-exchange.test.ts	
++++ b/lib/site-exchange.test.ts	
+@@ -39,6 +39,21 @@
+     ],
+   } as unknown as Awaited<ReturnType<typeof loadSite>>;
+ }
++it('keeps both jambs on the ground without moving the sill, lintel or roof of a passage',()=>{
++  const site=fixture();
++  site.alt=54;
++  const b=site.blocks[0];
++  b.base=5;
++  b.envelope=[[1,2,0],[1,2,7],[5,4,23]];
++  b.architecture={estimatedAccess:{status:'estimated',ground:54}} as typeof b.architecture;
++  const result=buildExchange(snapshotSite(site,manifest,pub,50,[],true,'L93'));
++  const wing=result.buildings[0];
++  expect(wing.loops[0].every(p=>p[2]===42)).toBe(true);
++  expect(wing.envelope).toEqual([[16,17,42],[16,17,54],[22,5,70]]);
++  expect(wing.height).toBe(28);
++  expect(b.base).toBe(5);
++  expect(b.envelope[0][2]).toBe(0);
++});
+ it('sends a cloneable snapshot without the live viewer or its textures',()=>{
+  const site=fixture();
+  const batch=snapshotSite(site,manifest,pub,50,[],true,'CC44',[],false,undefined,false,{mask:new Uint8Array(64*64).fill(1),r:100});
+diff --git a/lib/site-exchange.ts b/lib/site-exchange.ts
+--- a/lib/site-exchange.ts	
++++ b/lib/site-exchange.ts	
+@@ -1,3 +1,5 @@
++import { photoFacade } from './site-facade-export';
++import { revitSolids } from './site-facade-solids';
+ import {gradeWorks} from './site-grade';
+ import {adaptiveGround} from './site-adaptive';
+ import C from 'clipper-lib';
+@@ -316,14 +318,34 @@
+   includeBuildings: boolean,
+   crs: string,
+   surface:T.Triangle[]=[],includeTrees=true,waterMask?:Uint8Array,includeWindows=false,land?:import('./site-landscape').Landscape,includeParking=true,
++  includeInfill=includeWindows,
+ ) {
+   const {geometry:g,material}=site.terrain;
++  let blocks = includeBuildings ? site.blocks : [];
++  let windows = includeWindows ? site.windows?.instanceMatrix.array : undefined;
++  const infillStart = site.infill && includeInfill ? site.windows?.count ?? 0 : undefined;
++  if (includeBuildings && includeWindows && includeInfill && site.infill) {
++    // Revit uses either facade solids or indicative panels per building.
++    // Keep mixed façades intact and never mutate the live ranges.
++    const {mesh, ranges} = site.infill;
++    const offset = site.windows?.count ?? 0;
++    const matrices = new Float32Array((offset + mesh.count) * 16);
++    if (windows) matrices.set(windows.subarray(0, offset * 16));
++    matrices.set(mesh.instanceMatrix.array.subarray(0, mesh.count * 16), offset * 16);
++    windows = matrices;
++    blocks = blocks.map((block, i) => {
++      const range = ranges[i];
++      if (!range || block.windowRange || block.architecture || block.photoShell) return block;
++      const windowRange: [number, number] = [range[0] + offset, range[1] + offset];
++      return {...block, windowRange};
++    });
++  }
+   return {
+     site:{mullions:site.mullions,a:site.a,b:site.b,r:site.r,east:site.east,north:site.north,usa:site.usa,hd:site.hd,groundReturns:site.groundReturns??0,measuredNodes:site.measuredNodes??0,
+       parking:includeParking?site.parking??[]:[],
+-      blocks:includeBuildings?site.blocks:[],
++      blocks,
+       alt:site.alt,dry:site.dry?{mask:site.dry.mask,r:site.dry.r}:undefined,approachPoints:includeBuildings?site.approachPoints:undefined,works:includeBuildings?site.works??[]:[],
+-      windows:includeWindows?site.windows?.instanceMatrix.array:undefined,
++      windows, infillStart,
+       trees:includeTrees?site.trees?.children.flatMap(mesh=>mesh instanceof T.InstancedMesh&&mesh.userData.canopy?[{instances:mesh.instanceMatrix.array.subarray(0,mesh.count*16),isolated:!!mesh.userData.isolated}]:[]):undefined},
+     manifest:{sourceOrigin:manifest.sourceOrigin,sourceDocumentId:manifest.sourceDocumentId,sharedCoordinates:manifest.sharedCoordinates},
+     segments:g.parameters.widthSegments,positions:g.attributes.position.array,uvs:g.attributes.uv.array,
+@@ -336,6 +358,21 @@
+  return buildExchange(snapshotSite(...args));
+ }
+ 
++// One character per triangle, in Revit's existing palette. Keep flat
++// surfaces, bottoms and the reveals beneath the eaves out of the roof tint.
++export function masonryFinishes(envelope:number[][],eave:number){
++  let codes='';
++  for(let i=0;i<envelope.length;i+=3){
++    const [x,y,z]=envelope[i], [a,b,c]=envelope[i+1], [u,v,w]=envelope[i+2];
++    const nx=(b-y)*(w-z)-(c-z)*(v-y);
++    const ny=(c-z)*(u-x)-(a-x)*(w-z);
++    const nz=(a-x)*(v-y)-(b-y)*(u-x);
++    const slope=nz/Math.hypot(nx,ny,nz);
++    codes+=Math.abs(slope)<.08?'1':slope>.18&&slope<.98&&(z+c+w)*.3048/3>eave*.83?'2':'0';
++  }
++  return codes;
++}
++
+ export function buildExchange(snapshot:ReturnType<typeof snapshotSite>,report:(phase:string)=>void=()=>{}){
+   const {site,manifest,publication,radius,axes,includeBuildings,crs,surface,includeTrees,waterMask,includeWindows,land,cut,height}=snapshot;
+   report('Terrain et découpe');
+@@ -566,6 +603,21 @@
+   };
+   report("Bâtiments et toitures");
+   const exportedParents = new Set<string>();
++  // The viewer already extrudes a 2 m buried plinth. Do not lose the
++  // jambs of an inferred underpass when the recorded building base floats
++  // above the pavement. Move only floor vertices, never the lintel or trim.
++  function shellBase(f:(typeof site.blocks)[number]){
++    const access=f.architecture?.estimatedAccess;
++    if(!access||!f.envelope?.length||!Number.isFinite(access.ground+site.alt))return f.base;
++    const floor=Math.min(f.base,(access.ground-site.alt)/.3048);
++    if(floor===f.base)return f.base;
++    let bottom=floor;
++    for(const [x,y] of f.rings[0]){
++      const z=zAt(x,y);
++      if(Number.isFinite(z))bottom=Math.min(bottom,z);
++    }
++    return Math.max(f.base-2/.3048,bottom);
++  }
+   const buildings = includeBuildings
+     ? site.blocks
+         .filter((f) =>
+@@ -573,14 +625,25 @@
+             ([x, y]) => Math.max(Math.abs(x), Math.abs(y)) <= half,
+           ),
+         )
+-        .map((f) => ({
++        .map((f) => {
++          const base=shellBase(f);
++          return {
+           id: f.id,
+           lidarKind:f.lidarKind,
+           parentId:f.parentId,
+-          height: f.height,
++          ...(f.architecture ? {
++            facadeEvidence:f.architecture,
++            facadeSolids:f.architecture.solidView
++              ? revitSolids(f.architecture,site.east,site.north,f.base,rev)
++              : undefined,
++          } : {}),
++          height: f.height+(f.base-base),
+           windows: panels(f.windowRange),
+-          centerMullion: includeWindows && f.windowRange && site.mullions===false ? false : undefined,
+-          envelope: f.envelope?.map(([x,y,h])=>rev(x,y,f.base+h)),
++          centerMullion: includeWindows && f.windowRange && site.mullions===false &&
++            (site.infillStart === undefined || f.windowRange[0] < site.infillStart) ? false : undefined,
++          envelope: f.envelope?.map(([x,y,h])=>rev(x,y,h===0?base:f.base+h)),
++          ...(f.envelope?.length&&f.architecture?.appearance?.material==='calcaire et tuile'?
++            {envelopeFinishes:masonryFinishes(f.envelope,f.architecture.wall.height)}:{}),
+           loops: f.rings
+             .map((loop) =>
+               C.Clipper.CleanPolygon(
+@@ -590,9 +653,10 @@
+             )
+             .filter((loop) => loop.length > 2)
+             .map((loop) =>
+-              loop.map((p) => rev(p.X / 1000, p.Y / 1000, f.base)),
++              loop.map((p) => rev(p.X / 1000, p.Y / 1000, base)),
+             ),
+-        }))
++          };
++        })
+         .filter((f) => {
+           if (!f.loops.length) return false;
+           // Main shells precede their roof components. Never leave an
+@@ -604,6 +668,21 @@
+     : [];
+   if (buildings.length > 1000 || roads.length > 500 || water.length>500)
+     throw Error('Zone dense. Choisis un rayon plus petit.');
++  // Reserve all existing solids before upgrading any photographic opening.
++  // Importer limits apply to the entire file as well as each building.
++  if (buildings.length) {
++    const source = new Map(site.blocks.filter(f => f.photoShell).map(f => [f.id, f]));
++    let available = 12000 - buildings.reduce((sum,b)=>sum+(b.facadeSolids?.length??0),0);
++    for (const building of buildings) {
++      const block = source.get(building.id);
++      if (!block?.photoShell) continue;
++      const budget = available + (building.facadeSolids?.length ?? 0);
++      const detailed = photoFacade(block.photoShell, block, site, rev, includeWindows, budget);
++      if (!detailed) continue;
++      available = budget - detailed.facadeSolids.length;
++      Object.assign(building, detailed, { windows: undefined, centerMullion: undefined });
++    }
++  }
+   const loops = profile.map((loop) => loop.map(local));
+   report('Vérification des contours');
+   checkProfile(loops, 'Terrain');
+diff --git a/lib/site-facades.ts b/lib/site-facades.ts
+--- a/lib/site-facades.ts	
++++ b/lib/site-facades.ts	
+@@ -2,17 +2,127 @@
+ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+ import { recessWall, type Survey } from './site-bays';
+ import { facadeWindows } from './site-windows';
++import { architectureMesh, releaseArchitecture } from './site-facade-map';
++import type { Proof } from './site-architecture';
++import { isOpening, isPassage } from './site-architecture';
++import { cutOpenings } from './site-facade-cut-openings';
++import { cutArcade,cutEstimatedAccess } from './site-facade-passage';
++import type { Access } from './site-facade-access';
++import { photoShell, type PhotoShell } from './site-facade-export';
+ import { paintBuilding } from './site-detail';
+ 
+-type Block = Parameters<typeof facadeWindows>[0][number] & { id: string; lidarKind?:import('./site-surroundings').Form;parentId?:string };
++type Block = Parameters<typeof facadeWindows>[0][number] & {
++  id: string;
++  lidarKind?: import('./site-surroundings').Form;
++  parentId?: string;
++  architecture?: Proof;
++  photoShell?: PhotoShell;
++};
+ export type OriginalWall = {
+   positions: Float32Array;
+   props: Record<string, unknown>;
+   transform: T.Matrix4;
+ };
+ 
++// Use the original closed building for each rebuild. The clipper accepts
++// several wall frames at once and checks closure after every elevation.
++function reliefShell(original:Float32Array, block:Block, proof:Proof, east:number, north:number, foot:number,a:number,b:number) {
++  const bays=proof.elements.filter(f=>isOpening(f.kind));
++  if(!bays.length)return {proof,count:0};
++  const scale=Math.hypot(a,b),cos=a/scale,sin=b/scale;
++  const local=block.envelope??Array.from({length:original.length/3},(_,i)=>[
++    original[3*i],original[3*i+1],Math.max(0,original[3*i+2]-2)/foot,
++  ]);
++  // Snap only once, in the final project axes. A float32 GPU round trip
++  // bends long planar walls enough to trigger Revit's triangle fallback.
++  const project=([x,y,z=0]:number[])=>[(cos*x+sin*y)/foot,(cos*y-sin*x)/foot,z].map(v=>+v.toFixed(5));
++  const cut=cutOpenings({loops:block.rings.map(r=>r.map(([x,y])=>project([x,y]))),envelope:local.map(project)},
++    {origin:[east/foot,north/foot,0],xAxis:[cos,sin,0]},
++    bays.map(f=>({...f,wall:f.hostWall??proof.wall,depth:f.depth??.14})));
++  const rejected=new Set(cut.rejected.map(r=>bays[r.index]));
++  const elements=proof.elements.filter(f=>{
++    if(rejected.has(f))return false;
++    const anchor=f.fittedTo;
++    if(anchor&&[...rejected].some(b=>b.cx===anchor.cx&&b.cy===anchor.cy&&
++      (b.hostWall??proof.wall).east===(f.hostWall??proof.wall).east&&
++      (b.hostWall??proof.wall).north===(f.hostWall??proof.wall).north))return false;
++    if(f.finish==='ironwork')return bays.some(b=>b.finish==='french'&&!rejected.has(b)&&
++      b.hostWall?.east===f.hostWall?.east&&b.hostWall?.north===f.hostWall?.north);
++    return true;
++  });
++  const envelope=cut.accepted.length?cut.envelope.map(([x,y,h])=>[
++    (cos*x-sin*y)*foot,(sin*x+cos*y)*foot,h]):undefined;
++  const positions=envelope?Float32Array.from(envelope.flatMap(
++    ([x,y,h])=>[x,y,h>0?2+h*foot:0])):undefined;
++  return {proof:{...proof,elements},count:cut.accepted.length,positions,envelope};
++}
++
++// The measured lintel elevation is relative to the local threshold. The
++// building datum may be higher, in particular on sloping streets.
++function withAccess(positions:Float32Array,base:Block,proof:Proof,access:Access,east:number,north:number,alt:number,foot:number){
++  if(!proof.automatic||proof.reliefMode!=='estimated'||proof.sources.length||proof.exitEvidence||
++    proof.elements.some(f=>f.confidence==='manual'||isPassage(f.kind)))return;
++  const {wall:w,cx,width}=access;
++  const height=access.height+access.ground-(alt+base.base*foot);
++  const conflicts=(f:Proof['elements'][number])=>{
++    const v=f.hostWall??proof.wall;
++    if(Math.abs(w.ux*v.ux+w.uy*v.uy)<.995)return false;
++    const dx=v.east+v.ux*f.cx-w.east,dy=v.north+v.uy*f.cx-w.north;
++    if(Math.abs(dx*w.ux+dy*w.uy-cx)>(width+f.width)/2+.24)return false;
++    // A row guessed from the window pitch should not continue over the
++    // vehicle entrance. Keep actual observations above its lintel.
++    return (f.status==='estimated'&&isOpening(f.kind))||f.cy-f.height/2<height+.08;
++  };
++  if(proof.elements.some(f=>f.status!=='estimated'&&conflicts(f)))return;
++  const g=new T.BufferGeometry();
++  try{
++    g.setAttribute('position',new T.BufferAttribute(positions.slice(),3));
++    const cut=cutEstimatedAccess(g,w,east,north,{...access,height});
++    if(!cut)return;
++    const revised:Proof={...proof,elements:proof.elements.filter(f=>!conflicts(f)),
++      estimatedAccess:{...access,distance:cut.length,status:'estimated',method:'lidar-paired-ground'}};
++    return {positions:new Float32Array(g.attributes.position.array),proof:revised};
++  }finally{g.dispose()}
++}
++
+ // Keep immutable building shells in projected metres. Changing a facade must
+ // never fetch the terrain again, re-fit a roof or cut a previously cut wall.
++// Keep all original shells in the neighbour index, including blank walls.
++// The recut shell contains sill vertices and cannot supply an eave height.
++export function contextWindows(
++  bases: Block[], blocks: Block[], east: number, north: number,
++  a: number, b: number, limit: number, groundAt?: (x:number,y:number)=>number,
++) {
++  if (limit <= 0) return null;
++  const shells: Block[] = bases.map(base => ({ ...base, detail: undefined, windowRange: undefined }));
++  const current = new Map(shells.map((shell, i) => [shell, blocks[i]]));
++  const mesh = facadeWindows(shells, a, b, false, true, {
++    limit, groundAt,
++    bands(shell, p, q) {
++      const block = current.get(shell as Block);
++      if (!block || block.lidarKind || block.detail || block.photoShell) return false;
++      const proof = block.architecture;
++      if (!proof) return [];
++      // Protect manual work, photographs and BOTH sides of a crossing.
++      if (!proof.automatic || proof.sources.length ||
++          proof.estimatedAccess || proof.exitEvidence || proof.elements.some(e => isPassage(e.kind))) return false;
++      if (!proof.reliefMode && proof.elements.some(e=>isOpening(e.kind))) return false;
++      const length = p.distanceTo(q);
++      const dx = (q.x - p.x) / length, dy = (q.y - p.y) / length;
++      const local = proof.elements.filter(e => {
++        const w = e.hostWall ?? proof.wall;
++        const x = w.east - east - p.x, y = w.north - north - p.y;
++        return Math.abs(dx * w.ux + dy * w.uy) > .997 &&
++          Math.abs(x * dy - y * dx) < .20 &&
++          Math.abs(x * dx + y * dy - length / 2) < (length + w.width) / 2 - .02;
++      });
++      if (local.some(e => !['corniche','moulure','soubassement'].includes(e.kind))) return false;
++      return local.map(e => [e.cy - e.height / 2, e.cy + e.height / 2] as [number,number]);
++    },
++  });
++  return mesh && { mesh, ranges: shells.map(s => s.windowRange) };
++}
++
+ export function facadeLayer(
+   bases: Block[],
+   parts: T.BufferGeometry[],
+@@ -23,35 +133,106 @@
+   b: number,
+   foot: number,
+   group: T.Group,
++  groundAt?: (x:number,y:number)=>number,
+ ) {
+   let previous: T.Mesh<T.BufferGeometry, T.MeshLambertMaterial> | null = null;
+   let previousPanels: ReturnType<typeof facadeWindows> = null;
+-  return (survey: Survey[], mullions = true) => {
++  let previousInfill: ReturnType<typeof facadeWindows> = null;
++  return (survey: Survey[], mullions = true, accesses?:ReadonlyMap<string,Access>, alt=0, simulateLayout=true) => {
+     const records = new Map(survey.map((s) => [s.buildingId, s]));
+     const pieces = parts.slice();
++    const maps: NonNullable<ReturnType<typeof architectureMesh>>[] = [];
+     let surveyed = 0;
+     const blocks = bases.map((base, i) => {
+       const row = records.get(base.id);
+       if (!row) return { ...base };
+       const { positions, transform, props } = originals[i];
+       const g = new T.BufferGeometry();
+-      g.setAttribute('position', new T.BufferAttribute(positions, 3));
+-      const detail = recessWall(g, row, east, north, mullions);
+-      if (!detail) {
++      const source=row.architecture?.proof;
++      const access=accesses?.get(base.id);
++      const cut=source&&access&&!base.lidarKind?withAccess(positions,base,source,access,east,north,alt,foot):undefined;
++      const relief=source?.reliefMode==='estimated'&&!base.lidarKind
++        ?reliefShell(cut?.positions??positions,cut?{...base,envelope:undefined}:base,cut?.proof??source,east,north,foot,a,b):undefined;
++      if(relief&&!relief.proof.elements.length&&!cut)return {...base};
++      g.setAttribute('position', new T.BufferAttribute(relief?.positions??cut?.positions??positions, 3));
++      const passages = row.architecture?.proof.elements.filter((f) =>
++        isPassage(f.kind),
++      ) ?? [];
++      const passage =
++        passages.length > 0 &&
++        row.architecture &&
++        cutArcade(g, row.architecture.proof.wall, east, north, passages.map(opening=>({
++          cx: opening.cx,
++          width: opening.width,
++          height: opening.height,
++          rise: opening.rise,
++          arch: opening.kind === 'arche',
++          confirmedExit: opening.confirmedExit === true,
++        })),passages[0].courtDistance);
++      if (passages.length && !passage) {
+         g.dispose();
+         return { ...base };
+       }
++      const detail = !relief && row.openings.length
++        ? recessWall(g, row, east, north, row.architecture?.proof.solidView ? false : mullions)
++        : undefined;
++      let architecture: Proof | undefined;
++      if (row.architecture && !base.lidarKind) {
++        const { proof, texture } = row.architecture;
++        architecture = relief?.proof ?? {
++          ...proof,
++          elements: proof.elements.filter(
++            (e) => !row.openings.includes(e) || detail?.bays.includes(e),
++          ),
++        };
++        if (passage)
++          architecture.elements = architecture.elements.map((e) => !isPassage(e.kind)?e:({
++            ...e,
++            depth: passage.length,
++          }));
++        const layer = architectureMesh(
++          g.attributes.position.array,
++          transform,
++          east,
++          north,
++          { proof: architecture, texture },
++          base.id,
++        );
++        if (!layer&&!cut) {
++          g.dispose();
++          return { ...base };
++        }
++        if(layer)maps.push(layer);
++      }
++      const photo = !relief && architecture && row.architecture
++        ? photoShell(positions, row.architecture.proof, architecture)
++        : undefined;
++      if (!detail && !passage && !relief?.positions && !cut) {
++        g.dispose();
++        return architecture ? { ...base, architecture, photoShell: photo } : { ...base };
++      }
+       const p = g.attributes.position;
+-      const envelope = Array.from({ length: p.count }, (_, j) => [
++      const envelope = relief?.envelope ?? Array.from({ length: p.count }, (_, j) => [
+         p.getX(j),
+         p.getY(j),
+         Math.max(0, p.getZ(j) - 2) / foot,
+       ]);
+       g.applyMatrix4(transform);
++      if (!g.attributes.normal) g.computeVertexNormals();
++      // Extruded neighbours have UVs. Recut shells use vertex colours, but
++      // Three requires matching attribute sets even for an untextured mesh.
++      // Textured panels keep their own UVs in architectureMesh.
++      if (parts[i].hasAttribute('uv') && !g.hasAttribute('uv'))
++        g.setAttribute('uv',new T.BufferAttribute(new Float32Array(p.count*2),2));
+       paintBuilding(g, props);
+       pieces[i] = g;
+-      surveyed += detail.bays.length;
+-      return { ...base, detail, envelope };
++      surveyed += relief?.count ?? detail?.bays.length ?? 0;
++      return {
++        ...base,
++        detail,
++        envelope,
++        ...(architecture ? { architecture, photoShell: photo } : {}),
++      };
+     });
+     const combined = pieces.length ? mergeGeometries(pieces) : null;
+     pieces.forEach((g, i) => {
+@@ -63,17 +244,30 @@
+           new T.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+         )
+       : null;
+-    const windows = facadeWindows(blocks.filter(b=>!b.lidarKind), a, b, surveyed > 0, mullions);
++    const windows = facadeWindows(
++      blocks.filter((b) => !b.lidarKind && !b.architecture?.solidView),
++      a,
++      b,
++      !simulateLayout || surveyed > 0 || maps.length > 0,
++      mullions,
++    );
+     if (windows) neighbors?.add(windows);
++    const infill = simulateLayout && maps.length && blocks.some(block => block.architecture?.reliefMode === 'estimated')
++      ? contextWindows(bases, blocks, east, north, a, b, 30000 - (windows?.count ?? 0), groundAt)
++      : null;
++    if (infill) neighbors?.add(infill.mesh);
++    for (const map of maps) neighbors?.add(map);
+     if (previous) {
++      releaseArchitecture(previous);
+       previous.removeFromParent();
+       previous.geometry.dispose();
+       previous.material.dispose();
+     }
+-    if (previousPanels) {
+-      previousPanels.dispose();
+-      previousPanels.geometry.dispose();
+-      previousPanels.material.dispose();
++    for (const panels of [previousPanels, previousInfill]) {
++      if (!panels) continue;
++      panels.dispose();
++      panels.geometry.dispose();
++      panels.material.dispose();
+     }
+     if (neighbors) {
+       neighbors.castShadow = true;
+@@ -82,6 +276,7 @@
+     }
+     previous = neighbors;
+     previousPanels = windows;
+-    return { blocks, neighbors, windows, surveyed, mullions };
++    previousInfill = infill?.mesh ?? null;
++    return { blocks, neighbors, windows, infill, surveyed, mullions };
+   };
+ }
+diff --git a/lib/site-ground.ts b/lib/site-ground.ts
+--- a/lib/site-ground.ts	
++++ b/lib/site-ground.ts	
+@@ -30,6 +30,22 @@
+   return { add, finish };
+ }
+ 
++// Only occupied cells. An interpolated ground model would create spurious
++// evidence of a route underneath every roof.
++export function observedGround(grid:Ground){
++  if(grid.heights.length!==cells||!grid.count)return new Float32Array();
++  const points=new Float32Array(cells*3);
++  let end=0;
++  for(let i=0;i<cells;i++){
++    const z=grid.heights[i];
++    if(!Number.isFinite(z))continue;
++    points[end++]=(i%side-side/2+.5)/2;
++    points[end++]=(Math.floor(i/side)-side/2+.5)/2;
++    points[end++]=z;
++  }
++  return points.subarray(0,end);
++}
++
+ // Require spatial support. Reject isolated echoes, retain raster elevations in gaps.
+ export function measuredGround(
+   grid: Ground | undefined,
+diff --git a/lib/site-ifc.ts b/lib/site-ifc.ts
+--- a/lib/site-ifc.ts	
++++ b/lib/site-ifc.ts	
+@@ -5,6 +5,7 @@
+ import type {buildExchange,snapshotSite} from './site-exchange';
+ type Snap=ReturnType<typeof snapshotSite>;
+ type Data=ReturnType<typeof buildExchange>;
++import { solidFaces,finish } from './site-facade-solids';
+ type Faces=number[][][];
+ const ft=.3048;
+ function num(v:number){
+@@ -108,7 +109,7 @@
+  }
+  return zones;
+ }
+-export function siteIfc(data:Data,s:Snap){
++export function siteIfc(data:Data,s:Snap,buildingsOnly=false){
+  const shared=data.sharedCoordinates,o=s.manifest.sourceOrigin;
+  if(!shared||!o)throw Error('Repère partagé absent');
+  const [c,d]=shared.xAxis,[x,y,z]=o;
+@@ -128,7 +129,7 @@
+  const site=add('IFCSITE('+guid()+",$,'Site "+crs+"',$,$,"+placement+',$,$,.ELEMENT.,$,$,$,$,$)');
+  add('IFCRELAGGREGATES('+guid()+',$,$,$,'+project+',('+site+'))');
+  const styles=new Map<string,string>();
+- function product(name:string,parts:[string,Faces][],tableRef?:string){
++ function product(name:string,parts:[string,Faces][],tableRef?:string,closed=false){
+   const items:string[]=[];
+   for(const [color,faces] of parts){
+    const points:string[]=[],ids=tableRef?sharedIds:new Map<string,number>(),tris:string[]=[];
+@@ -142,7 +143,7 @@
+    }
+    if(!tris.length)continue;
+    const coords=tableRef||add('IFCCARTESIANPOINTLIST3D(('+points.join(',')+'))');
+-   const item=add('IFCTRIANGULATEDFACESET('+coords+',$,.F.,('+tris.join(',')+'),$)');
++   const item=add('IFCTRIANGULATEDFACESET('+coords+',$,'+(closed?'.T.':'.F.')+',('+tris.join(',')+'),$)');
+    if(!styles.has(color)){
+     const rgb=add('IFCCOLOURRGB($,'+color.match(/../g)!.map(h=>num(parseInt(h,16)/255)).join(',')+')');
+     const shading=add('IFCSURFACESTYLESHADING('+rgb+',0.)');
+@@ -157,7 +158,7 @@
+   const loc=add('IFCLOCALPLACEMENT('+placement+','+world+')');
+   objects.push(add('IFCBUILDINGELEMENTPROXY('+guid()+",$,'"+name.replace(/[^a-zA-Z0-9 ._-]/g,' ')+"',$,$,"+loc+','+shape+',$,.NOTDEFINED.)'));
+  }
+- const terrain=terrainMesh(data,s);
++ const terrain=buildingsOnly?[]:terrainMesh(data,s);
+  const sharedPoints:string[]=[],sharedIds=new Map<string,number>();
+  for(const zone of terrain)for(const face of zone.faces)for(const v of face){
+   const key=local(v).map(num).join(',');
+@@ -176,8 +177,17 @@
+     const q=loop[(i+1)%loop.length];faces.push([p,q,up(q)],[p,up(q),up(p)]);
+    });
+   }
++  const grouped=new Map<number,[string,Faces][]>();
++  for(const solid of block.facadeSolids??[]){
++   if(!grouped.has(solid.feature))grouped.set(solid.feature,[]);
++   grouped.get(solid.feature)!.push([finish[solid.kind],solidFaces(solid)]);
++  }
++  for(const [idx,parts] of grouped){
++   const type=(block.facadeEvidence?.elements[idx]?.kind??'relief').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
++   product(type+' '+(idx+1)+' - profil estime - '+block.id,parts,undefined,true);
++  }
+   const glass:Faces=[],frameFaces:Faces=[];
+-  for(const [cx,cy,cz,dx,dy,h] of block.windows??[]){
++  for(const [cx,cy,cz,dx,dy,h] of block.facadeSolids?.some(s=>s.kind==='frame')?[]:block.windows??[]){
+    const xs=block.centerMullion===false?[-1,-.875,.875,1]:[-1,-.875,-.0625,.0625,.875,1],ys=[-1,-.875,.875,1];
+    const vertex=(i:number,j:number)=>[cx+dx*xs[i],cy+dy*xs[i],cz+h*ys[j]];
+    for(let j=0;j<3;j++)for(let i=0;i<xs.length-1;i++){
+diff --git a/lib/site-local-preview.ts b/lib/site-local-preview.ts
+--- a/lib/site-local-preview.ts	
++++ b/lib/site-local-preview.ts	
+@@ -9,7 +9,8 @@
+     location.hostname !== '127.0.0.1'
+   )
+     throw Error('Aperçu réservé au serveur local.');
+-  const response = await fetch('http://127.0.0.1:3048/model.json', {
++  const replay = new URLSearchParams(location.search).get('archives-site')==='1';
++  const response = await fetch(replay?'/local/model.json':'http://127.0.0.1:3048/model.json', {
+     signal,
+     credentials: 'omit',
+     cache: 'no-store',
+@@ -17,12 +18,13 @@
+     redirect: 'error',
+   });
+   if (!response.ok) throw Error('Maquette locale introuvable.');
+-  const { title, sourceDocumentId, sourceOrigin, positions } =
++  const { title, sourceDocumentId, sourceOrigin, positions, sharedCoordinates } =
+     (await response.json()) as {
+       title: string;
+       sourceDocumentId: string;
+       sourceOrigin: [number, number, number];
+       positions: string;
++      sharedCoordinates?: ViewerPackage['manifest']['sharedCoordinates'];
+     };
+   if (
+     typeof title !== 'string' ||
+@@ -49,6 +51,7 @@
+       coordinateSystem: 'right-handed-z-up',
+       sourceOrigin,
+       sourceDocumentId,
++      ...(replay&&sharedCoordinates?{sharedCoordinates}:{}),
+       files: {},
+     },
+     modelUrl: '',
+diff --git a/lib/site-panorama-detect.ts b/lib/site-panorama-detect.ts
+--- a/lib/site-panorama-detect.ts	
++++ b/lib/site-panorama-detect.ts	
+@@ -5,7 +5,18 @@
+   type PanoramaView,
+   type PanoramaSurface,
+ } from './site-panorama-projection';
++import {
++  fusePanoramas,
++  supportedOpening,
++  type PanoramaTexture,
++} from './site-panorama-fusion';
++import { stereoDepth } from './site-facade-depth';
++import { monoDepth } from './site-facade-mono';
++import type { Stereo } from './site-architecture';
+ import { match } from './site-panorama-match';
++import {localBays,supportedRow} from './site-panorama-bays';
++import {maskView,pairedMasks,alignMasks,biasSeed,type Segment} from './site-mask';
++import type {Camera} from './site-panorama-projection';
+ import { openings, type Observation } from './site-panorama-edges';
+ export type {
+   PanoramaWall,
+@@ -13,13 +24,18 @@
+   PanoramaSurface,
+ } from './site-panorama-projection';
+ export type Survey = {
+-  openings: Observation[];
++  contours?:(Pick<Observation,'cx'|'cy'|'width'|'height'>&Partial<Segment>)[];
++  partial?:boolean;
++  localPair?:boolean;
++  openings: (Observation & { stereo?: Stereo; monoDepth?:number })[];
+   status: 'review' | 'rejected';
++  reason?: 'anchor' | 'matching' | 'coverage' | 'geometry';
+   message: string;
+   matches: number;
+   median: number | null;
+   p90: number | null;
+   viewIds: string[];
++  texture?: PanoramaTexture;
+   preview?: { pixels: Uint8ClampedArray; width: number; height: number };
+ };
+ function overlay(
+@@ -51,14 +67,54 @@
+   }
+   return { pixels, width, height };
+ }
++// A secondary route for walls with a poor global appearance match. Use
++// independently segmented openings to propose a translation, then render
++// again and verify the rectangles against the actual overlap of both views.
++// No stereo depths, arches or through passages are inferred on this route.
++function localRegistration(wall:PanoramaWall,first:Camera,second:Camera,u:PanoramaView,v:PanoramaView,
++  surface:PanoramaSurface):Survey|undefined{
++  if(!first.anchored&&!second.anchored)return;
++  const a=first.anchored?first:biasSeed(wall,second,first,v,u);
++  const b=second.anchored?second:biasSeed(wall,first,second,u,v);
++  if(!a||!b)return;
++  const pitch=Math.min(32,1200/wall.width,1150/wall.height);
++  const W=Math.round(wall.width*pitch),H=Math.round(wall.height*pitch);
++  const project=(c:Camera)=>render(c.pic,c.frame,W,H,c.d*pitch,c.c*pitch-W/2,H-c.z*pitch,false);
++  const left=maskView(wall,project(a),W,H);
++  if(!left||left.boxes.length<3)return;
++  const right=maskView(wall,project(b),W,H);
++  if(!right)return;
++  const delta=alignMasks(left,right);
++  if(!delta)return;
++  // Fixed camera when only one pose is anchored. cx increases to the
++  // right, cy increases up, both are in metres from the wall origin.
++  const t=a.anchored?(b.anchored ? .5 : 0):1;
++  const views=[{...a,c:a.c-delta.x*t,z:a.z+delta.y*t},
++    {...b,c:b.c+delta.x*(1-t),z:b.z-delta.y*(1-t)}];
++  const rgb=views.map(project);
++  const texture=fusePanoramas(wall,views,rgb,W,H,pitch,surface);
++  if(!texture)return;
++  const contours=pairedMasks(wall,rgb,texture,[],true).filter(o=>!o.pedestrian)
++    .map(o=>({...o,localPair:true}));
++  if(contours.length<3)return;
++  return {status:'review',openings:[],contours,localPair:true,partial:true,texture,
++    matches:delta.n,median:null,p90:null,viewIds:[u.id,v.id],
++    message:'Contours estimés sur deux images avec recalage local.'};
++}
++
+ export function detectPanorama(
+   wall: PanoramaWall,
+   views: PanoramaView[],
+   surface?: PanoramaSurface,
++  enrich = false,
++  advanced = false,
++  requireAnchor = false,
++  robust = false,
+ ): Survey {
+-  const reject = (message: string): Survey => ({
++  const reject = (message: string, reason:Survey['reason']='geometry'): Survey => ({
+     openings: [],
+     status: 'rejected',
++    reason,
+     message,
+     matches: 0,
+     median: null,
+@@ -87,8 +143,8 @@
+     .slice(0, 3);
+   if (shots.length < 2)
+     return reject('Deux panoramas distincts sont nécessaires.');
+-  let registered = false;
+-  const cams = shots.map((v) => camera(wall, v, surface));
++  let registered = false, anchoredPair = false;
++  const cams = shots.map((v) => camera(wall, v, surface,robust));
+   for (let i = 0; i < cams.length; i++)
+     for (let j = i + 1; j < cams.length; j++) {
+       let a = cams[i],
+@@ -106,7 +162,7 @@
+       // recording. Test the common heading and GPS bias against reciprocal
+       // patch matches; these proposals always require manual review.
+       if (
+-        a.flipped !== b.flipped &&
++        !requireAnchor && a.flipped !== b.flipped &&
+         Math.hypot(
+           shots[i].east - shots[j].east,
+           shots[i].north - shots[j].north,
+@@ -131,8 +187,38 @@
+         if (a.flipped) b = candidate;
+         else a = candidate;
+       }
+-      const pair = match(a, b, { w: Math.min(w, 36), h: Math.min(h, 28) });
+-      if (!pair) continue;
++      const local=()=>robust&&requireAnchor&&surface&&a&&b?
++        localRegistration(wall,a,b,shots[i],shots[j],surface):undefined;
++      if(requireAnchor&&(!a.anchored||!b.anchored)){
++        const rescue=local();
++        if(rescue)return rescue;
++        continue;
++      }
++      anchoredPair = true;
++      const size={ w: Math.min(w, 36), h: Math.min(h, 28) };
++      let pair = match(a, b, size, robust);
++      if(!pair&&robust&&a.anchored&&b.anchored){
++        // A wide wall seen from a narrow street contains very oblique ends,
++        // parked cars and often trees. Fit the common front-facing portion,
++        // then put the corrected poses back in the original wall frame.
++        const d=Math.min(a.d,b.d);
++        const width=Math.min(size.w,Math.max(7,1.5*d));
++        const bottom=h>9?2:0;
++        const height=Math.min(size.h-bottom,Math.max(6,1.35*d));
++        const cx=Math.max((width-w)/2,Math.min((w-width)/2,-(a.c+b.c)/2));
++        if(width*height<size.w*size.h*.78){
++          const crop=match({...a,c:a.c+cx,z:a.z-bottom},{...b,c:b.c+cx,z:b.z-bottom},
++            {w:width,h:height},true);
++          if(crop&&crop.matches>=16&&crop.median<.12&&crop.p90<.24){
++            pair={...crop,views:crop.views.map(v=>({...v,c:v.c-cx,z:v.z+bottom}))};
++          }
++        }
++      }
++      if (!pair){
++        const rescue=local();
++        if(rescue)return rescue;
++        continue;
++      }
+       registered = true;
+       const pitch = Math.min(48, 1200 / w, 1150 / h),
+         W = Math.round(w * pitch),
+@@ -149,25 +235,72 @@
+           false,
+         ),
+       );
+-      const boxes = openings({ w, h }, rgb, W, H);
+-      if (!boxes.length) continue;
++      const texture = enrich
++        ? fusePanoramas(wall, pair.views, rgb, W, H, pitch, surface)
++        : undefined;
++      if (enrich && !texture){
++        const rescue=local();
++        if(rescue)return rescue;
++        continue;
++      }
++      if (requireAnchor && (!texture?.anchored || (!robust&&texture.coverage < .45))) continue;
++      const detected = openings({ w, h }, rgb, W, H);
++      let boxes = texture
++        ? detected.filter((box) => supportedOpening(texture, wall, box))
++        : detected;
++      const partial=!!(robust&&texture&&texture.coverage<.45);
++      if(partial&&texture)boxes=supportedRow(wall,texture,boxes);
++      const contours:NonNullable<Survey['contours']>=robust&&texture?.anchored?localBays(wall,rgb,texture,boxes):[];
++      if(robust&&texture?.anchored){
++        const known=[...boxes.filter(o=>o.confidence==='strong'),...contours];
++        const candidates=pairedMasks(wall,rgb,texture,known);
++        for(const candidate of candidates)if(!partial||!candidate.pedestrian)contours.push(candidate);
++        for(const contour of contours){
++          const i=Math.abs(pair.views[0].c+contour.cx)/pair.views[0].d>
++            Math.abs(pair.views[1].c+contour.cx)/pair.views[1].d?0:1;
++          if(!contour.pedestrian)contour.monoDepth=monoDepth(wall,pair.views[i],rgb[i],W,H,contour);
++        }
++      }
++      if(partial&&boxes.length<2&&contours.length<2)continue;
++      if (!texture && !boxes.length) continue;
+       if (!a.anchored || !b.anchored)
+         for (const box of boxes) box.confidence = 'review';
++      const depthFor=(bay:Observation & {stereo?:Stereo})=>{
++        const stereo=stereoDepth(wall,pair.views,rgb,W,H,bay,pair.median);
++        const i=Math.abs(pair.views[0].c+bay.cx)/pair.views[0].d>
++          Math.abs(pair.views[1].c+bay.cx)/pair.views[1].d?0:1;
++        const estimate=robust?monoDepth(wall,pair.views[i],rgb[i],W,H,{...bay,stereo}):undefined;
++        return {...bay,stereo,...(estimate?{monoDepth:estimate}:{})};
++      };
+       return {
+-        openings: boxes,
++        ...(partial?{partial:true}:{}),
++        ...(contours.length?{contours}:{}),
++        openings:
++          advanced && texture?.anchored
++            ? boxes.map(depthFor)
++            : boxes,
+         status: 'review',
+-        message:
+-          'Baies estimées sur deux clichés. Vérifiez le positionnement et les dimensions.',
++        message: !boxes.length
++          ? 'Texture à vérifier. Aucune série de baies suffisamment documentée.'
++          : 'Baies estimées sur deux clichés. Vérifiez le positionnement et les dimensions.',
+         matches: pair.matches,
+         median: pair.median,
+         p90: pair.p90,
+         viewIds: [shots[i].id, shots[j].id],
+-        preview: overlay(rgb[0], W, H, wall, boxes),
++        ...(texture
++          ? { texture, preview: texture }
++          : { preview: overlay(rgb[0], W, H, wall, boxes) }),
+       };
+     }
++  if (enrich && registered)
++    return reject(
++      'Vues recalées, mais netteté ou couverture commune insuffisante.',
++      'coverage',
++    );
+   return reject(
+     registered
+       ? 'Vues recalées, mais aucune série de baies confirmée dans les limites du mur.'
+       : 'Recalage incertain. Essayez deux autres panoramas de cette façade.',
++    registered?'coverage':anchoredPair?'matching':'anchor',
+   );
+ }
+diff --git a/lib/site-panorama-match.ts b/lib/site-panorama-match.ts
+--- a/lib/site-panorama-match.ts	
++++ b/lib/site-panorama-match.ts	
+@@ -256,14 +256,9 @@
+ 
+ const quant = (a: number[], f = 0.5) =>
+   a.sort((u, v) => u - v)[floor(a.length * f)];
+-// Fit a similarity transform with fixed verticals. Apply half of the relative
+-// correction to each view, preserving the shared absolute reference.
+-export function match(a: Camera, b: Camera, o: Size) {
+-  const candidates = find(a, b, o),
+-    p = candidates[0];
+-  if (!p || p.corr < 0.2 || p.score - (candidates[1]?.score ?? 0) < 0.025)
+-    return null;
+-  const { points } = local(read(a, o, 30), read(b, o, 30), p);
++// Fit a similarity transform with fixed verticals using reciprocal patches.
++function verify(left: Grid, right: Grid, p: Seed) {
++  const { points } = local(left, right, p);
+   let use = points;
+   for (let k = 0; k < 4; k++) {
+     if (use.length < 12) return null;
+@@ -271,13 +266,45 @@
+       cut = max(0.09, 2.4 * quant(use.map((p) => err(p, m))));
+     use = points.filter((p) => err(p, m) < cut);
+   }
+-  if (use.length < 12 || new Set(use.map((p) => p.region)).size < 4)
+-    return null;
++  const regions = new Set(use.map((p) => p.region)).size;
++  if (use.length < 12 || regions < 4) return null;
+   const m = fit(use),
+     residuals = use.map((p) => err(p, m)),
+     median = quant(residuals),
+     p90 = quant(residuals, 0.9);
+   if (!(median < 0.17 && p90 < 0.3 && m.s > 0.69 && m.s < 1.46)) return null;
++  return { m, median, p90, regions, matches: use.length, corr: p.corr };
++}
++
++export function match(a: Camera, b: Camera, o: Size, robust = false) {
++  const candidates = find(a, b, o),
++    p = candidates[0];
++  if (!p || p.corr < 0.2 || p.score < 0.025) return null;
++  const near = candidates.filter((q) => p.score - q.score < 0.025);
++  // Repeated windows can produce several comparable global translations.
++  // Never pick one by rank alone or ignore untested alternatives.
++  if (near.length > (robust && a.anchored && b.anchored ? 3 : 1)) return null;
++  const left = read(a, o, 30),
++    right = read(b, o, 30);
++  const valid = near
++    .map((q) => verify(left, right, q))
++    .filter((v) => v !== null);
++  if (!valid.length) return null;
++  const best = valid.sort((u, v) => v.matches - u.matches)[0];
++  const { m, median, p90, matches } = best;
++  if (near.length > 1) {
++    // A competing transform that also passes the ordinary checks is still
++    // ambiguous unless the two fits agree within 10 cm over the whole crop.
++    const radius = hypot(o.w, o.h) / 2;
++    for (const { m: q } of valid) {
++      if (hypot(q.x - m.x, q.y - m.y) + abs(q.s - m.s) * radius > 0.1)
++        return null;
++    }
++    if (best.corr < 0.2 || matches < 16 || best.regions < 5 || median >= 0.12 || p90 >= 0.24)
++      return null;
++  }
++  // Apply half of the relative correction to each view, preserving the
++  // shared absolute reference.
+   function move(v: Camera, s: number, x: number, y: number) {
+     return {
+       ...v,
+@@ -293,6 +320,6 @@
+     views: [move(a, s, x, y), move(b, 1 / s, -x, -y)],
+     median,
+     p90,
+-    matches: use.length,
++    matches,
+   };
+ }
+diff --git a/lib/site-panorama-projection.ts b/lib/site-panorama-projection.ts
+--- a/lib/site-panorama-projection.ts	
++++ b/lib/site-panorama-projection.ts	
+@@ -1,5 +1,6 @@
+ export type PanoramaView = {
+   id: string;
++  sequence?: string;
+   pixels: Uint8ClampedArray;
+   width: number;
+   height: number;
+@@ -439,6 +440,7 @@
+   w: PanoramaWall,
+   v: PanoramaView,
+   surface?: PanoramaSurface,
++  robust = false,
+ ) {
+   const az = atan2(-w.uy, w.ux) / rad;
+   const pic = {
+@@ -460,15 +462,33 @@
+       ) < 16
+     )
+       return null;
+-    return frame;
++    return { frame, lines };
+   }
+-  let frame = solve();
+-  if (!frame) return null;
+-  const pose = surface ? localize(surface, v, horizon(pic, frame, az)) : null;
++  const first = solve();
++  if (!first) return null;
++  let { frame } = first;
++  let pose = surface ? localize(surface, v, horizon(pic, frame, az)) : null;
++  // A neighbouring building can dominate the vanishing lines in a junction.
++  // Keep the measured levelling and try the Lambert-corrected panorama heading
++  // only if it differs by more than the skyline loss scale. Require both the
++  // original line support and the same independent skyline checks.
++  if (robust && !pose && surface && abs(atan2(frame.f[0], frame.f[1])) > 2.5 * rad) {
++    const { up } = frame;
++    const right = unit(cross([0, 1, 0], up));
++    if (inliers(first.lines, right, 0.04).n >= 16) {
++      const nominal = { up, right, f: cross(up, right) };
++      const retry = localize(surface, v, horizon(pic, nominal, az));
++      if (retry) {
++        pose = retry;
++        frame = nominal;
++      }
++    }
++  }
+   if (pose?.reversed) {
+     pic.heading += 180;
+-    frame = solve();
+-    if (!frame) return null;
++    const flipped = solve();
++    if (!flipped) return null;
++    frame = flipped.frame;
+   }
+   const x = w.east - v.east - (pose?.dx ?? 0),
+     y = w.north - v.north - (pose?.dy ?? 0);
+diff --git a/lib/site-street.ts b/lib/site-street.ts
+--- a/lib/site-street.ts	
++++ b/lib/site-street.ts	
+@@ -15,19 +15,38 @@
+   license: string;
+   date: string;
+   sequence: string;
++  updated?: string;
++  instance?: string;
++  pixelsPerDegree?: number;
++  accuracy?: number;
+ };
++export type ArchitectureScope = {
++  buildingIds?: string[];
++  radius?: number;
++  courtyard?: boolean;
++  long?: boolean;
++  quick?: boolean;
++};
+ export type Target = {
+   buildingId: string;
+   wall: PanoramaWall;
+   base: number;
+   views: Camera[];
+   score: number;
++  alternate?: Target;
+ };
+ type Feature = {
+   id?: string;
+   collection?: string;
+   geometry?: { coordinates: number[] };
++  links?: { rel?: string; href?: string; instance_name?: string }[];
++  providers?: { name?: string; roles?: string[] }[];
+   properties?: {
++    updated?: string;
++    'geovisio:status'?: string;
++    'geovisio:visibility'?: string;
++    'panoramax:horizontal_pixel_density'?: number;
++    'quality:horizontal_accuracy'?: number;
+     'view:azimuth'?: number;
+     'geovisio:producer'?: string;
+     'pers:interior_orientation'?: { field_of_view?: number };
+@@ -45,6 +64,65 @@
+   'panoramax.openstreetmap.fr',
+   'panoramax-storage-public-fast.s3.gra.perf.cloud.ovh.net',
+ ]);
++const ign = 'https://panoramax.ign.fr';
++const openLicence = new Set([
++  'https://alliance.numerique.gouv.fr/licence-ouverte-open-licence/',
++  'https://ia.numerique.gouv.fr/licence-ouverte-open-licence/',
++  'https://www.etalab.gouv.fr/licence-ouverte-open-licence/',
++]);
++function validDay(s?: string) {
++  if (!s || typeof s !== 'string' || !Number.isFinite(Date.parse(s)))
++    return false;
++  const day = s.slice(0, 10);
++  return (
++    /^\d{4}-\d\d-\d\d$/.test(day) &&
++    new Date(day).toISOString().slice(0, 10) === day
++  );
++}
++
++// The federated catalogue mirrors several instances. A bucket name alone
++// cannot establish the contributor or the rights to a derivative texture.
++function photoCredits(item: Feature, url: URL) {
++  const p = item.properties;
++  if (
++    !p ||
++    !Array.isArray(item.links) ||
++    typeof p.license !== 'string' ||
++    p.license.toLowerCase() !== 'etalab-2.0'
++  )
++    return;
++  const origin = item.links.filter((link) => link?.rel === 'via');
++  const licence = item.links.filter((link) => link?.rel === 'license');
++  if (
++    origin.length !== 1 ||
++    ![ign, ign + '/'].includes(origin[0].href ?? '') ||
++    (origin[0].instance_name != null && origin[0].instance_name !== 'ign') ||
++    licence.length !== 1 ||
++    !openLicence.has(licence[0].href ?? '') ||
++    url.hostname === 'panoramax.openstreetmap.fr' ||
++    (p['geovisio:status'] != null && p['geovisio:status'] !== 'ready') ||
++    (p['geovisio:visibility'] != null &&
++      p['geovisio:visibility'] !== 'anyone') ||
++    !validDay(p.datetime) ||
++    !validDay(p.updated)
++  )
++    return;
++  const producer =
++    p['geovisio:producer'] ??
++    (Array.isArray(item.providers)
++      ? item.providers.find(
++          (v) => Array.isArray(v?.roles) && v.roles.includes('producer'),
++        )?.name
++      : undefined);
++  if (typeof producer !== 'string' || !producer.trim()) return;
++  return {
++    instance: ign,
++    author: producer.trim(),
++    updated: p.updated!.slice(0, 10),
++    pixelsPerDegree: p['panoramax:horizontal_pixel_density'],
++    accuracy: p['quality:horizontal_accuracy'],
++  };
++}
+ export function cameras(items: Feature[]) {
+   const photos: Camera[] = [];
+   for (const item of items) {
+@@ -94,6 +172,7 @@
+       license,
+       date: String(p.datetime ?? '').slice(0, 10),
+       sequence: item.collection,
++      ...photoCredits(item, u),
+     });
+   }
+   return photos;
+@@ -113,41 +192,195 @@
+       });
+   return parts.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y));
+ }
++type Block = Region['blocks'][number];
++function selected(block: Block, scope: ArchitectureScope) {
++  return (
++    !block.light &&
++    /^BATIMENT/.test(block.id) &&
++    block.height * 0.3048 >= 3 &&
++    (!scope.buildingIds || scope.buildingIds.includes(block.id))
++  );
++}
++
++function withinRadius(site: Region, scope: ArchitectureScope, range: number) {
++  if (scope.long) {
++    const radius = Math.min(site.r, scope.radius ?? site.r, 250);
++    return radius > 0 && range <= radius;
++  }
++  return scope.radius == null || (scope.radius > 0 && range <= scope.radius);
++}
++
++// Restrict each query to the selected wall centres, retaining the usual 34 m
++// camera margin in searchCameras. Empty sectors never leave the device.
++function scopedSector(site: Region, part: Sector, scope: ArchitectureScope) {
++  let left = Infinity,
++    right = -Infinity,
++    south = Infinity,
++    north = -Infinity;
++  for (const block of site.blocks) {
++    if (!selected(block, scope)) continue;
++    for (const ring of scope.courtyard
++      ? block.rings
++      : block.rings.slice(0, 1)) {
++      if (!ring?.length) continue;
++      for (let i = 0; i < ring.length; i++) {
++        const [x, y] = ring[i],
++          [u, v] = ring[(i + 1) % ring.length];
++        const width = Math.hypot(u - x, v - y);
++        if (width < 5 || width > 80) continue;
++        const mx = (x + u) / 2,
++          my = (y + v) / 2;
++        if (
++          Math.max(Math.abs(mx - part.x), Math.abs(my - part.y)) >
++            part.half + 1e-6 ||
++          !withinRadius(site, scope, Math.hypot(mx, my))
++        )
++          continue;
++        left = Math.min(left, mx);
++        right = Math.max(right, mx);
++        south = Math.min(south, my);
++        north = Math.max(north, my);
++      }
++    }
++  }
++  if (left > right) return [];
++  const half = Math.max(right - left, north - south) / 2;
++  const centre = (at: number, mid: number) =>
++    Math.min(at + part.half - half, Math.max(at - part.half + half, mid));
++  return [
++    {
++      x: centre(part.x, (left + right) / 2),
++      y: centre(part.y, (south + north) / 2),
++      half,
++    },
++  ];
++}
++
++function documented(p: Camera) {
++  return (
++    p.instance === ign &&
++    p.license.toLowerCase() === 'etalab-2.0' &&
++    !!p.author.trim() &&
++    validDay(p.date) &&
++    validDay(p.updated)
++  );
++}
++
++// A frame can appear in several catalogue sectors or with different URL
++// query strings. Count each documented capture only once in the long run.
++function localShots(site: Region, shots: Camera[], scope: ArchitectureScope) {
++  const ids = new Set<string>(),
++    images = new Set<string>();
++  return shots.filter((p) => {
++    if (
++      !documented(p) ||
++      !withinRadius(
++        site,
++        scope,
++        Math.hypot(p.east - site.east, p.north - site.north),
++      )
++    )
++      return false;
++    const file = p.url.split(/[?#]/, 1)[0];
++    if (ids.has(p.id) || (file && images.has(file))) return false;
++    ids.add(p.id);
++    if (file) images.add(file);
++    return true;
++  });
++}
++
++function photoPenalty(p: Camera, t: number, d: number, now: number) {
++  // Angular sampling projected onto the wall in pixels per metre. Cap all
++  // adjustments so recency cannot make a poor angle rank ahead of a good one.
++  const density = p.pixelsPerDegree;
++  const ppm =
++    density && Number.isFinite(density) && density > 0
++      ? ((180 / Math.PI) * density * d) / (d * d + t * t)
++      : 0;
++  const age = Math.max(0, (now - Date.parse(p.date)) / 31557600000);
++  const error = p.accuracy;
++  return (
++    0.14 / (1 + ppm / 70) +
++    0.007 * Math.min(age, 10) +
++    (error != null && Number.isFinite(error) && error >= 0
++      ? 0.006 * Math.min(error, 10)
++      : 0.03)
++  );
++}
+ export async function districtTargets(
+   site: Region,
+   signal: AbortSignal,
+   progress: (done: number, total: number) => void,
++  requested?: ArchitectureScope,
+ ) {
+-  const parts = sectors(site.r).filter((part) =>
+-      site.blocks.some((b) => intersectsSector(b.rings[0], part)),
+-    ),
++  // The compact viewer uses the same documented, de-duplicated panoramas
++  // as the long run. Restrict cameras and walls, even on a larger archive.
++  const scope = requested?.quick
++    ? { ...requested, long: true, radius: Math.min(100, requested.radius ?? 100) }
++    : requested;
++  const radius = scope?.quick ? Math.min(100, site.r) : site.r;
++  const parts = scope
++      ? sectors(radius).flatMap((part) => scopedSector(site, part, scope))
++      : sectors(site.r).filter((part) =>
++          site.blocks.some((b) => intersectsSector(b.rings[0], part)),
++        ),
+     todo = [...parts],
+-    byWall = new Map<string, Target>();
++    byWall = new Map<string, Target>(),
++    captures = new Map<Sector, Camera[]>();
+   if (!parts.length) return { queue: [], failed: 0, photos: 0 };
+-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(32000)]);
++  const deadline = AbortSignal.any([signal, AbortSignal.timeout(scope?.long?120000:32000)]);
+   let expired = 0;
++  let partial = 0;
+   let failed = 0,
+     done = 0,
+     photos = 0;
++  function collect(shots: Camera[], part: Sector) {
++    for (const t of targets(site, shots, part, scope)) {
++      const key = JSON.stringify([t.buildingId, t.wall.east, t.wall.north]);
++      if ((byWall.get(key)?.score ?? Infinity) > t.score) byWall.set(key, t);
++    }
++  }
+   async function search() {
+     while (todo.length) {
+       signal.throwIfAborted();
+       const part = todo.shift()!;
+       try {
+         deadline.throwIfAborted();
+-        const shots = await searchCameras(site, deadline, part);
++        const bounds = cameraBounds(site, part);
++        const { shots, full } = await catalogue(bounds, deadline);
++        if (scope?.quick && full) {
++          // Split the exact WGS84 request, including its original margin.
++          // Adding a margin to every sub-sector would enlarge the query.
++          const [west, south, east, north] = bounds;
++          const x = (west + east) / 2, y = (south + north) / 2;
++          const tiles = [
++            [west, south, x, y],
++            [x, south, east, y],
++            [west, y, x, north],
++            [x, y, east, north],
++          ];
++          const pages = await Promise.all(
++            tiles.map(async (box) => {
++              try {
++                deadline.throwIfAborted();
++                return (await catalogue(box, deadline)).shots;
++              } catch {
++                signal.throwIfAborted();
++                partial++;
++                return [];
++              }
++            }),
++          );
++          // Keep the original page first and merge in spatial order, even
++          // when a child is unavailable or also reaches its own cap.
++          for (const page of pages) shots.push(...page);
++        }
+         signal.throwIfAborted();
+-        if (shots.length) {
+-          photos += shots.length;
+-          for (const t of targets(site, shots, part)) {
+-            const key = JSON.stringify([
+-              t.buildingId,
+-              t.wall.east,
+-              t.wall.north,
+-            ]);
+-            if ((byWall.get(key)?.score ?? Infinity) > t.score)
+-              byWall.set(key, t);
+-          }
++        if (scope?.long) {
++          captures.set(part, shots);
++        } else if (shots.length) {
++          photos += scope ? shots.filter(documented).length : shots.length;
++          collect(shots, part);
+         }
+       } catch (error) {
+         signal.throwIfAborted();
+@@ -166,14 +399,41 @@
+     throw expired
+       ? new DOMException('Catalogue hors délai', 'TimeoutError')
+       : Error('Catalogue indisponible');
++  if (scope?.long) {
++    // Merge overlapping sectors in catalogue order, not response order. A
++    // pair or its fallback can span the result limits of two adjacent queries.
++    const all = localShots(
++      site,
++      parts.flatMap((part) => captures.get(part) ?? []),
++      scope,
++    );
++    photos = all.length;
++    for (const part of parts) {
++      await new Promise<void>(resolve=>setTimeout(resolve,0));
++      signal.throwIfAborted();
++      // Max view offset: hypot(32, 1.25 * 32 + 3) < 54 m.
++      const nearby = all.filter(
++        (p) =>
++          Math.max(
++            Math.abs(p.east - site.east - part.x),
++            Math.abs(p.north - site.north - part.y),
++          ) <=
++          part.half + 55,
++      );
++      collect(nearby, part);
++    }
++  }
+   const queue = [...byWall.values()].sort((a, b) => a.score - b.score);
+-  return { queue, failed, photos };
++  return { queue, failed: failed + partial, photos };
+ }
+ export async function searchCameras(
+   site: Region,
+   signal: AbortSignal,
+   part?: Sector,
+ ) {
++  return (await catalogue(cameraBounds(site, part), signal)).shots;
++}
++function cameraBounds(site: Region, part?: Sector) {
+   const x = site.east + (part?.x ?? 0),
+     y = site.north + (part?.y ?? 0);
+   const r = part ? part.half + 34 : Math.min(125, site.r + 12);
+@@ -182,14 +442,15 @@
+   );
+   const lng = corners.map((v) => v[0]),
+     lat = corners.map((v) => v[1]);
+-  const box = [
++  return [
+     Math.min(...lng),
+     Math.min(...lat),
+     Math.max(...lng),
+     Math.max(...lat),
+-  ]
+-    .map((z) => z.toFixed(5))
+-    .join(',');
++  ].map((z) => Number(z.toFixed(5)));
++}
++async function catalogue(bounds: number[], signal: AbortSignal) {
++  const box = bounds.map((z) => z.toFixed(5)).join(',');
+   const response = await fetch(
+     'https://api.panoramax.xyz/api/search?bbox=' + box + '&limit=500',
+     {
+@@ -203,7 +464,12 @@
+   const result = (await response.json()) as { features?: Feature[] };
+   if (!Array.isArray(result.features))
+     throw Error('Réponse Panoramax illisible.');
+-  return cameras(result.features.slice(0, 500));
++  // Count before filtering. The first page may consist entirely of photos
++  // with no attribution or unsupported lenses.
++  return {
++    shots: cameras(result.features.slice(0, 500)),
++    full: result.features.length >= 500,
++  };
+ }
+ type Edge = { x: number; y: number; dx: number; dy: number };
+ function visible(x: number, y: number, a: number, b: number, edges: Edge[]) {
+@@ -247,120 +513,295 @@
+     north >= y - extent
+   );
+ }
+-export function targets(site: Region, photos: Camera[], part?: Sector) {
++
++type View = { p: Camera; t: number; d: number; cost: number; shadow?: Float32Array };
++type Pair = { a: View; b: View; score: number };
++
++// Coarse version of the obstruction test in site-panorama-fusion, before
++// downloading the JPEGs. A tree can hide a wall even when no polygon does.
++// The approximate camera pose and foliage are too uncertain for a hard veto.
++function wallShadow(site: Region, view: View, wall: PanoramaWall, base: number) {
++  if (!site.aboveAt || view.d <= 3 || !Number.isFinite(base)) return;
++  const x = view.p.east - site.east, y = view.p.north - site.north;
++  const eye = site.groundAt(x, y) * 0.3048 + 2.45;
++  if (!Number.isFinite(eye)) return;
++  const shadow = new Float32Array(9);
++  for (let i = 0; i < shadow.length; i++) {
++    const along = (i - 4) * wall.width / 10;
++    const dx = wall.east - view.p.east + along * wall.ux;
++    const dy = wall.north - view.p.north + along * wall.uy;
++    const distance = Math.hypot(dx, dy);
++    // Keep 1.5 m clear of both the camera and the wall itself. Bound the
++    // work to 9 x 48 samples per shortlisted view, even on a long frontage.
++    const from = 1.5 / distance, until = 1 - 1.5 / view.d;
++    const steps = Math.min(48, Math.ceil((until - from) * distance / 0.75));
++    for (let j = 0; j < steps; j++) {
++      const t = from + (until - from) * (j + 0.5) / steps;
++      const a = x + dx * t, b = y + dy * t;
++      if (Math.max(Math.abs(a), Math.abs(b)) > site.r) continue;
++      const h = site.aboveAt(a, b);
++      if (h == null || !Number.isFinite(h) || h < 0) continue;
++      const top = site.groundAt(a, b) * 0.3048 + h;
++      if (!Number.isFinite(top)) continue;
++      const cut = (eye + (top - eye - 0.25) / t - base) / wall.height;
++      if (cut > shadow[i]) shadow[i] = Math.min(1, cut);
++      if (shadow[i] >= 1) break;
++    }
++  }
++  return shadow;
++}
++
++function obstructionPenalty(a: View, b: View) {
++  if (!a.shadow && !b.shadow) return 0;
++  // A column is usable only where both images see it. Two different trees
++  // on opposite sides can hide the entire wall between the two views.
++  let total = 0;
++  const n = (a.shadow ?? b.shadow)!.length;
++  for (let i = 0; i < n; i++)
++    total += Math.max(a.shadow?.[i] ?? 0, b.shadow?.[i] ?? 0);
++  const hidden = total / n;
++  // Prioritise pairs that can plausibly clear the 45% joint coverage check.
++  return hidden * 1.2 + Math.max(0, hidden - 0.5) * 3;
++}
++
++// A retry needs two fresh angles, not adjacent exposures of the same view.
++// The cameras in each pair still belong to one coherent survey sequence.
++function freshView(view: View, primary: Pair) {
++  const { p, t, d } = view;
++  if (Math.abs(t) > d) return false;
++  if (p.accuracy != null && !(p.accuracy >= 0 && p.accuracy <= 8)) return false;
++  if (
++    p.pixelsPerDegree != null &&
++    !((p.pixelsPerDegree * (180 / Math.PI) * d) / (d * d + t * t) >= 20)
++  )
++    return false;
++  for (const other of [primary.a, primary.b]) {
++    if (
++      p.id === other.p.id ||
++      Math.hypot(t - other.t, d - other.d) < 1 ||
++      Math.abs(Math.atan2(t, d) - Math.atan2(other.t, other.d)) < Math.PI / 60
++    )
++      return false;
++  }
++  return true;
++}
++
++function choosePair(
++  views: View[],
++  range: number,
++  width: number,
++  primary?: Pair,
++) {
++  const candidates = primary
++    ? views.filter((v) => freshView(v, primary))
++    : views;
++  let best: Pair | undefined;
++  for (let i = 0; i < candidates.length; i++)
++    for (let j = i + 1; j < candidates.length; j++) {
++      const a = candidates[i],
++        b = candidates[j],
++        delta = Math.abs(a.t - b.t),
++        d = (a.d + b.d) / 2;
++      if (
++        a.p.sequence !== b.p.sequence ||
++        a.p.id === b.p.id ||
++        delta < 1.6 ||
++        delta > d * 1.75 ||
++        Math.abs(a.d - b.d) > d * 0.6
++      )
++        continue;
++      if (primary) {
++        const angle = Math.abs(Math.atan2(a.t, a.d) - Math.atan2(b.t, b.d));
++        if (
++          angle < Math.PI / 18 ||
++          angle > Math.PI / 3 ||
++          Math.abs(a.d - b.d) > d * 0.4
++        )
++          continue;
++      }
++      const score =
++        range / 46 +
++        a.cost * 0.5 +
++        b.cost * 0.5 +
++        (Math.abs(a.t + b.t) / d) * 0.45 +
++        Math.abs(delta / d - 0.53) * 0.6 +
++        Math.max(0, width / d - 2) * 0.5 +
++        obstructionPenalty(a, b);
++      if (primary && score > primary.score + 0.85) continue;
++      if (!best || score < best.score) best = { a, b, score };
++    }
++  return best;
++}
++
++export function targets(
++  site: Region,
++  photos: Camera[],
++  part?: Sector,
++  scope?: ArchitectureScope,
++) {
++  const now = scope ? Date.now() : 0;
++  if (scope) {
++    photos = scope.long
++      ? localShots(site, photos, scope)
++      : photos.filter(documented);
++    if (photos.length < 2) return [];
++    part ??= { x: 0, y: 0, half: Math.min(250, site.r) };
++  }
+   const found: Target[] = [],
+     edges: Edge[] = [];
+   const nearby = site.blocks.filter((b) => intersectsSector(b.rings[0], part));
+   for (const b of nearby) {
+-    const ring = b.rings[0];
+-    ring.forEach(([x, y], i) => {
+-      const [u, v] = ring[(i + 1) % ring.length];
+-      edges.push({ x, y, dx: u - x, dy: v - y });
+-    });
++    for (const ring of scope?.courtyard ? b.rings : b.rings.slice(0, 1)) {
++      ring.forEach(([x, y], i) => {
++        const [u, v] = ring[(i + 1) % ring.length];
++        edges.push({ x, y, dx: u - x, dy: v - y });
++      });
++    }
+   }
++  // Non-selected buildings remain in the occlusion test above.
+   for (const block of nearby) {
+-    if (block.light || !/^BATIMENT/.test(block.id) || block.height * 0.3048 < 3)
++    if (
++      scope
++        ? !selected(block, scope)
++        : block.light ||
++          !/^BATIMENT/.test(block.id) ||
++          block.height * 0.3048 < 3
++    )
+       continue;
+-    const ring = block.rings[0];
+-    const sign = Math.sign(
+-      ring.reduce(
+-        (sum, [x, y], i) =>
+-          sum +
+-          x * ring[(i + 1) % ring.length][1] -
+-          y * ring[(i + 1) % ring.length][0],
+-        0,
+-      ),
+-    );
+-    if (!sign) continue;
+     const sides: Target[] = [];
+-    for (let i = 0; i < ring.length; i++) {
+-      let best: Target | undefined;
+-      const [x, y] = ring[i],
+-        [u, v] = ring[(i + 1) % ring.length],
+-        width = Math.hypot(u - x, v - y);
+-      if (width < 5 || width > 80) continue;
+-      const mx = (x + u) / 2,
+-        my = (y + v) / 2,
+-        range = Math.hypot(mx, my);
+-      if (
+-        part
+-          ? Math.max(Math.abs(mx - part.x), Math.abs(my - part.y)) >
+-            part.half + 1e-6
+-          : range > Math.min(115, site.r)
+-      )
+-        continue;
+-      const ux = ((u - x) * sign) / width,
+-        uy = ((v - y) * sign) / width;
+-      const east = mx + site.east,
+-        north = my + site.north;
+-      const candidates = photos
+-        .map((p) => {
+-          const dx = p.east - east,
+-            dy = p.north - north;
+-          return { p, t: dx * ux + dy * uy, d: dx * uy - dy * ux };
+-        })
+-        .filter(
+-          (q) =>
+-            q.d >= 3 &&
+-            q.d <= 32 &&
+-            Math.abs(q.t) < Math.min(width * 0.55 + 5, q.d * 1.25 + 3),
++    for (const [index, ring] of (scope?.courtyard
++      ? block.rings
++      : block.rings.slice(0, 1)
++    ).entries()) {
++      const sign =
++        (index === 0 ? 1 : -1) *
++        Math.sign(
++          ring.reduce(
++            (sum, [x, y], i) =>
++              sum +
++              x * ring[(i + 1) % ring.length][1] -
++              y * ring[(i + 1) % ring.length][0],
++            0,
++          ),
+         );
+-      const cost = (q: (typeof candidates)[number]) =>
+-        Math.abs(q.t) / q.d +
+-        0.65 *
+-          Math.abs(Math.log(q.d / Math.min(17, Math.max(7, width * 0.62))));
+-      const shortlist = candidates
+-        .sort((a, b) => cost(a) - cost(b))
+-        .slice(0, 18)
+-        .filter(({ p }) =>
+-          visible(p.east - site.east, p.north - site.north, mx, my, edges),
+-        );
+-      for (let i = 0; i < shortlist.length; i++)
+-        for (let j = i + 1; j < shortlist.length; j++) {
+-          const a = shortlist[i],
+-            b = shortlist[j],
+-            delta = Math.abs(a.t - b.t),
+-            d = (a.d + b.d) / 2;
++      if (!sign) continue;
++      for (let i = 0; i < ring.length; i++) {
++        const [x, y] = ring[i],
++          [u, v] = ring[(i + 1) % ring.length],
++          width = Math.hypot(u - x, v - y);
++        if (width < 5 || width > 80) continue;
++        const mx = (x + u) / 2,
++          my = (y + v) / 2,
++          range = Math.hypot(mx, my);
++        if (
++          part
++            ? Math.max(Math.abs(mx - part.x), Math.abs(my - part.y)) >
++              part.half + 1e-6
++            : range > Math.min(115, site.r)
++        )
++          continue;
++        if (scope && !withinRadius(site, scope, range)) continue;
++        const ux = ((u - x) * sign) / width,
++          uy = ((v - y) * sign) / width;
++        const east = mx + site.east,
++          north = my + site.north;
++        const candidates = photos
++          .map((p) => {
++            const dx = p.east - east,
++              dy = p.north - north;
++            return { p, t: dx * ux + dy * uy, d: dx * uy - dy * ux };
++          })
++          .filter(
++            (q) =>
++              q.d >= 3 &&
++              q.d <= 32 &&
++              Math.abs(q.t) < Math.min(width * 0.55 + 5, q.d * 1.25 + 3),
++          );
++        const wallSamples = scope ? [0, -0.4, 0.4, -0.2, 0.2] : [0];
++        if (scope?.long) wallSamples.push(-0.3, 0.3, -0.1, 0.1);
++        const ranked = candidates
++          .map(({ p, t, d }) => ({
++            p,
++            t,
++            d,
++            cost:
++              Math.abs(t) / d +
++              0.65 *
++                Math.abs(
++                  Math.log(d / Math.min(17, Math.max(7, width * 0.62))),
++                ) +
++              (scope ? photoPenalty(p, t, d, now) : 0),
++          }))
++          .sort((a, b) => a.cost - b.cost);
++        // In long mode, hidden views and bursts from a single spot must not
++        // consume all slots before more distant, visible views are considered.
++        const shortlist: View[] = [];
++        for (const view of scope?.long ? ranked : ranked.slice(0, 18)) {
++          const { p } = view;
+           if (
+-            a.p.sequence !== b.p.sequence ||
+-            a.p.id === b.p.id ||
+-            delta < 1.6 ||
+-            delta > d * 1.75 ||
+-            Math.abs(a.d - b.d) > d * 0.6
++            shortlist.length >= 18 &&
++            shortlist.some(
++              (v) =>
++                v.p.sequence === p.sequence &&
++                Math.hypot(v.t - view.t, v.d - view.d) < 0.4,
++            )
+           )
+             continue;
+-          const score =
+-            range / 46 +
+-            cost(a) * 0.5 +
+-            cost(b) * 0.5 +
+-            (Math.abs(a.t + b.t) / d) * 0.45 +
+-            Math.abs(delta / d - 0.53) * 0.6 +
+-            Math.max(0, width / d - 2) * 0.5;
+-          if (best && best.score <= score) continue;
+-          const upper = block.envelope
+-            ?.filter(
+-              ([x, y, h]) =>
+-                h > 0 &&
+-                Math.abs((x - mx) * uy - (y - my) * ux) < 0.01 &&
+-                Math.abs((x - mx) * ux + (y - my) * uy) < width / 2 + 0.02,
++          if (
++            wallSamples.every((s) =>
++              visible(
++                p.east - site.east,
++                p.north - site.north,
++                mx + s * width * ux,
++                my + s * width * uy,
++                edges,
++              ),
+             )
+-            .map((v) => v[2] * 0.3048);
+-          const height = upper?.length
+-            ? Math.min(...upper)
+-            : block.height * 0.3048;
+-          if (height < 4 || height > 70) continue;
+-          best = {
+-            buildingId: block.id,
+-            wall: { east, north, ux, uy, width, height },
+-            base: block.base * 0.3048,
+-            views: [a.p, b.p],
+-            score,
+-          };
++          )
++            shortlist.push(view);
++          if (shortlist.length >= 64) break;
+         }
+-      if (best) sides.push(best);
++        if (shortlist.length < 2) continue;
++        const upper = block.envelope
++          ?.filter(
++            ([x, y, h]) =>
++              h > 0 &&
++              Math.abs((x - mx) * uy - (y - my) * ux) < 0.01 &&
++              Math.abs((x - mx) * ux + (y - my) * uy) < width / 2 + 0.02,
++          )
++          .map((v) => v[2] * 0.3048);
++        const height = upper?.length
++          ? Math.min(...upper)
++          : block.height * 0.3048;
++        if (height < 4 || height > 70) continue;
++        const wall = { east, north, ux, uy, width, height };
++        const base = block.base * 0.3048;
++        if (scope?.quick && site.aboveAt)
++          for (const view of shortlist)
++            view.shadow = wallShadow(site, view, wall, base);
++        const primary = choosePair(shortlist, range, width);
++        if (!primary) continue;
++        const target = ({ a, b, score }: Pair): Target => ({
++          buildingId: block.id,
++          wall: { ...wall },
++          base,
++          views: [a.p, b.p],
++          score,
++        });
++        const best = target(primary);
++        if (scope?.long) {
++          const alternate = choosePair(shortlist, range, width, primary);
++          if (alternate) best.alternate = target(alternate);
++        }
++        sides.push(best);
++      }
+     }
+     // The closest wall can be blind. Keep an alternative on the same building.
+-    found.push(...sides.sort((a, b) => a.score - b.score).slice(0, 2));
++    found.push(
++      ...sides
++        .sort((a, b) => a.score - b.score)
++        .slice(0, scope?.courtyard ? 12 : 2),
++    );
+   }
+   return found.sort((a, b) => a.score - b.score);
+ }
+diff --git a/lib/site-street.worker.ts b/lib/site-street.worker.ts
+--- a/lib/site-street.worker.ts	
++++ b/lib/site-street.worker.ts	
+@@ -1,7 +1,20 @@
+ import { detectPanorama, type PanoramaSurface } from './site-panorama-detect';
+ import type { Target, Camera } from './site-street';
++import type { Proof } from './site-architecture';
++import { compactObservation, observeWall } from './site-facade-photo-auto';
+ 
+-async function readView(camera: Camera) {
++// A single long session reuses nearby cameras. Cache compressed JPEGs only,
++// never decoded RGBA or panoramas from a different session.
++const files = new Map<string, Blob>();
++const maxFile=20*1024*1024,capacity=32*1024*1024;
++let stored=0;
++async function jpeg(camera:Camera) {
++  const cached=files.get(camera.url);
++  if(cached){
++    files.delete(camera.url);
++    files.set(camera.url,cached);
++    return cached;
++  }
+   const response = await fetch(camera.url, {
+     signal: AbortSignal.timeout(35000),
+     credentials: 'omit',
+@@ -9,12 +22,35 @@
+     redirect: 'error',
+   });
+   if (!response.ok) throw Error('Image non disponible');
+-  const file = await response.blob();
+-  if (file.size > 20 * 1024 * 1024) throw Error('Panorama trop lourd');
++  if(Number(response.headers.get('content-length'))>maxFile||!response.body){
++    await response.body?.cancel();
++    throw Error('Panorama indisponible ou trop lourd');
++  }
++  const reader=response.body.getReader(), chunks:BlobPart[]=[];
++  let length=0;
++  for(;;){
++    const {value,done}=await reader.read();
++    if(done)break;
++    length+=value.byteLength;
++    if(length>maxFile){await reader.cancel();throw Error('Panorama trop lourd')}
++    chunks.push(value as Uint8Array<ArrayBuffer>);
++  }
++  const file=new Blob(chunks,{type:'image/jpeg'});
+   // Some public Panoramax buckets serve JPEGs as binary/octet-stream.
+   const header = new Uint8Array(await file.slice(0, 3).arrayBuffer());
+   if (header[0] !== 255 || header[1] !== 216 || header[2] !== 255)
+     throw Error('JPEG attendu');
++  for(const [key,old] of files){
++    if(stored+file.size<=capacity&&files.size<8)break;
++    stored-=old.size;files.delete(key);
++  }
++  stored+=file.size;
++  files.set(camera.url,file);
++  return file;
++}
++
++async function readView(camera: Camera) {
++  const file=await jpeg(camera);
+   const bmp = await createImageBitmap(file.slice(0, file.size, 'image/jpeg'), {
+     resizeWidth: 4096,
+     resizeQuality: 'high',
+@@ -29,6 +65,7 @@
+     canvas.width = canvas.height = 1;
+     return {
+       id: camera.id,
++      sequence: camera.sequence,
+       east: camera.east,
+       north: camera.north,
+       heading: camera.heading,
+@@ -42,14 +79,41 @@
+ }
+ 
+ self.onmessage = async (
+-  e: MessageEvent<{ target: Target; surface?: PanoramaSurface }>,
++  e: MessageEvent<{
++    target: Target;
++    surface?: PanoramaSurface;
++    level?: number;
++    compact?: boolean;
++    robust?:boolean;
++    prior?: Proof;
++  }>,
+ ) => {
+-  const { target, surface } = e.data;
++  const { target, surface, level = 1 } = e.data;
++  let reading=true;
+   try {
+     const views = await Promise.all(target.views.map(readView));
+-    const result = detectPanorama(target.wall, views, surface);
+-    self.postMessage(result);
++    reading=false;
++    const result = detectPanorama(
++      target.wall,
++      views,
++      surface,
++      level >= 2,
++      level === 4,
++      e.data.compact===true,
++      e.data.robust===true,
++    );
++    if(e.data.compact){
++      const observed=observeWall(target,result);
++      self.postMessage(observed?{observation:compactObservation(observed,e.data.prior)}:
++        {observation:null,reason:result.reason??'coverage'});
++      return;
++    }
++    if (result.texture)
++      self.postMessage(result, {
++        transfer: [result.texture.pixels.buffer as ArrayBuffer],
++      });
++    else self.postMessage(result);
+   } catch {
+-    self.postMessage({ error: true });
++    self.postMessage({ error: true, reason:reading?'download':'processing' });
+   }
+ };
+diff --git a/lib/site-windows.ts b/lib/site-windows.ts
+--- a/lib/site-windows.ts	
++++ b/lib/site-windows.ts	
+@@ -35,7 +35,7 @@
+     .normalize('NFD')
+     .replace(/[\u0300-\u036f]/g, '')
+     .toLowerCase();
+-function hasFacade(b: Block) {
++export function hasFacade(b: Block, evidence=false) {
+   if (b.light) return false;
+   const main = normalize(b.usage),
+     other = normalize(b.secondary),
+@@ -48,12 +48,16 @@
+   )
+     return false;
+   const homes = (b.homes ?? 0) > 0;
++  // Counts of storeys and dwellings give no indication of which sides
++  // of a house are blind. Keep actual survey data, including gable lights.
++  if (!evidence && (b.homes ?? 0) <= 2 && (homes || /residentiel|habitation|logement/.test(labels))
++      && (b.levels ? b.levels <= 2 : b.height * .3048 < 7.5)) return false;
+   if (/annexe/.test(main + ' ' + nature)) return false;
+   // An apartment building can include ancillary spaces in usage_2.
+   if (/annexe/.test(other) && !(homes && /residentiel|habitation/.test(main)))
+     return false;
+   return (
+-    homes ||
++    evidence || homes ||
+     /residentiel|habitation|logement|bureau|commercial|service|enseignement|ecole|universit|sante|hospital|hopital|hotel|administrati/.test(
+       labels,
+     ) ||
+@@ -92,14 +96,13 @@
+   return block.base + block.height;
+ }
+ 
+-function neighbours(blocks: Blocks) {
++export function neighbours(blocks: Blocks) {
+   // Index all footprints, including sheds and buildings with no windows.
+   // Pad by one metre so one lookup covers the whole 1.32 m window.
+   const span = 20;
+   const grid = new Map<string, Block[]>();
+   const large: Blocks = [];
+   for (const b of blocks) {
+-    delete b.windowRange;
+     let l = Infinity,
+       r = -Infinity,
+       bottom = Infinity,
+@@ -157,9 +160,16 @@
+   b: number,
+   surveyedOnly = false,
+   mullions = true,
++  infill?: {
++    limit: number;
++    bands: (block: Block, p: T.Vector2, q: T.Vector2) => [number, number][] | false;
++    groundAt?: (x: number, y: number) => number;
++  },
+ ) {
+   const scale = Math.hypot(a, b);
++  const limit = Math.min(30000, infill?.limit ?? 30000);
+   const matrices: T.Matrix4[] = [];
++  for (const b of blocks) delete b.windowRange;
+   const adjacent = neighbours(blocks);
+   const distance = (block: Blocks[number]) => Math.hypot(...block.rings[0][0]);
+   for (const block of [...blocks].sort((x, y) => distance(x) - distance(y))) {
+@@ -185,7 +195,7 @@
+             a * u + b * v,
+             block.base + cy * scale,
+             b * u - a * v,
+-          ).addScaledVector(normal, (0.012 - inset) * scale);
++          ).addScaledVector(normal, (0.012 - (bay.depth ?? inset)) * scale);
+           matrices.push(
+             new T.Matrix4()
+               .makeBasis(tangent, up, normal)
+@@ -198,8 +208,7 @@
+       continue;
+     }
+     if (surveyedOnly || distance(block) > 350 || !hasFacade(block)) continue;
+-    const ring = block.rings[0].map(([x, y]) => new T.Vector2(x, y));
+-    if (T.ShapeUtils.isClockWise(ring)) ring.reverse();
++    const exterior = block.rings[0].map(([x, y]) => new T.Vector2(x, y));
+     let height = block.height;
+     if (block.envelope) {
+       height = Infinity;
+@@ -210,56 +219,81 @@
+     if (
+       !Number.isFinite(h) ||
+       h < 2.6 ||
+-      Math.abs(T.ShapeUtils.area(ring)) < 28
++      Math.abs(T.ShapeUtils.area(exterior)) < 28
+     )
+       continue;
+-    const floors =
+-      block.levels && h / block.levels >= 2.4 && h / block.levels <= 4.6
+-        ? block.levels
+-        : Math.max(1, Math.round(h / 3.1));
+-    const step = h / floors;
+-    const halfHeight = Math.min(1.55, step * 0.49) * scale * 0.5;
+     const first = matrices.length;
+-    for (let i = 0; i < ring.length; i++) {
+-      const p = ring[i],
+-        q = ring[(i + 1) % ring.length],
+-        length = p.distanceTo(q);
+-      if (length < 3) continue;
+-      const cols = Math.floor(length / 2.9);
+-      const dx = (q.x - p.x) / length,
+-        dy = (q.y - p.y) / length;
+-      const tangent = new T.Vector3(
+-        a * dx + b * dy,
+-        0,
+-        b * dx - a * dy,
+-      ).normalize();
+-      const up = new T.Vector3(0, 1, 0),
+-        normal = tangent.clone().cross(up);
+-      const basis = new T.Matrix4()
+-        .makeBasis(tangent, up, normal)
+-        .scale(new T.Vector3(1.32 * scale, 2 * halfHeight, 1));
+-      for (let j = 0; j < cols; j++) {
+-        const pos = p.clone().lerp(q, (j + 0.5) / cols);
+-        const walls = adjacent(block, pos, dx, dy);
+-        for (let k = 0; k < floors && matrices.length < 30000; k++) {
+-          const z = block.base + (k + 0.54) * step * scale;
+-          if (
+-            walls.some(
+-              (wall) => z - halfHeight < wall.high && z + halfHeight > wall.low,
++    for (let loop = 0; loop < (infill ? block.rings.length : 1); loop++) {
++      const ring = loop ? block.rings[loop].map(([x,y]) => new T.Vector2(x,y)) : exterior;
++      if (loop && Math.abs(T.ShapeUtils.area(ring)) < 9) continue;
++      // The outward side of a courtyard wall points into the inner ring.
++      if (T.ShapeUtils.isClockWise(ring) !== (loop > 0)) ring.reverse();
++      for (let i = 0; i < ring.length && matrices.length < limit; i++) {
++        const p = ring[i],
++          q = ring[(i + 1) % ring.length],
++          length = p.distanceTo(q);
++        if (length < 3) continue;
++        const bands = infill?.bands(block, p, q) ?? [];
++        if (bands === false) continue;
++        const cols = Math.floor(length / 2.9);
++        const dx = (q.x - p.x) / length,
++          dy = (q.y - p.y) / length;
++        const ground = infill?.groundAt;
++        const bottom = ground ? Math.max(0, (ground((p.x+q.x)/2+dy, (p.y+q.y)/2-dx) - block.base) / scale) : 0;
++        const clear = h - bottom;
++        if (!(clear >= 2.6)) continue;
++        const floors = block.levels && clear / block.levels >= 2.4 && clear / block.levels <= 4.6
++          ? block.levels : Math.max(1, Math.round(clear / 3.1));
++        const step = clear / floors;
++        const rows: { z: number; halfHeight: number }[] = [];
++        for (let k = 0; k < floors; k++) {
++          const base = bottom + step * k;
++          let lo = base + step * .54 - Math.min(infill ? .92 : .775, step * (infill ? .285 : .245));
++          let hi = 2 * (base + step * .54) - lo;
++          // A measured string course constrains its own storey, not every
++          // window on the elevation. Keep 12 cm clear of the actual relief.
++          for (const [low, high] of bands) {
++            if (hi <= low - .12 || lo >= high + .12) continue;
++            if (low - lo > hi - high) hi = low - .12;
++            else lo = high + .12;
++          }
++          if (hi - lo >= 1.03)
++            rows.push({z:block.base+(lo+hi)*.5*scale, halfHeight:(hi-lo)*.5*scale});
++        }
++        const tangent = new T.Vector3(
++          a * dx + b * dy,
++          0,
++          b * dx - a * dy,
++        ).normalize();
++        const up = new T.Vector3(0, 1, 0),
++          normal = tangent.clone().cross(up);
++        const panels = rows.map(row=>({...row, basis:new T.Matrix4()
++          .makeBasis(tangent, up, normal)
++          .scale(new T.Vector3(1.32 * scale, 2 * row.halfHeight, 1))}));
++        for (let j = 0; j < cols; j++) {
++          const pos = p.clone().lerp(q, (j + 0.5) / cols);
++          const walls = adjacent(block, pos, dx, dy);
++          for (const {z, halfHeight, basis} of panels) {
++            if (matrices.length >= limit) break;
++            if (ground && z - halfHeight < ground(pos.x+dy*.6,pos.y-dx*.6)+.12*scale) continue;
++            if (
++              walls.some(
++                (wall) => z - halfHeight < wall.high && z + halfHeight > wall.low,
++              )
+             )
+-          )
+-            continue;
+-          const center = new T.Vector3(
+-            a * pos.x + b * pos.y,
+-            z,
+-            b * pos.x - a * pos.y,
+-          ).addScaledVector(normal, 0.035 * scale);
+-          matrices.push(basis.clone().setPosition(center));
++              continue;
++            const center = new T.Vector3(
++              a * pos.x + b * pos.y,
++              z,
++              b * pos.x - a * pos.y,
++            ).addScaledVector(normal, 0.035 * scale);
++            matrices.push(basis.clone().setPosition(center));
++          }
+         }
+       }
+     }
+     if (matrices.length > first) block.windowRange = [first, matrices.length];
+-    if (matrices.length >= 30000) break;
++    if (matrices.length >= limit) break;
+   }
+   if (!matrices.length) return null;
+ 
+@@ -276,15 +310,16 @@
+   ) {
+     const c = new T.Color(colour);
+     // Lightweight infill for inferred windows. Reserve 3D joinery for survey data.
++    const solid = surveyedOnly || (infill && y < 0);
+     const box = (
+-      surveyedOnly ? new T.BoxGeometry(w, h, depth) : new T.PlaneGeometry(w, h)
++      solid ? new T.BoxGeometry(w, h, depth) : new T.PlaneGeometry(w, h)
+     ).toNonIndexed();
+     const p = box.attributes.position;
+     for (let i = 0; i < p.count; i++) {
+       xyz.push(
+         x + p.getX(i),
+         y + p.getY(i),
+-        p.getZ(i) + (surveyedOnly ? depth / 2 : depth),
++        p.getZ(i) + (solid ? depth / 2 : depth),
+       );
+       colors.push(c.r, c.g, c.b);
+     }
+@@ -293,9 +328,11 @@
+   part(0, 0, 0.91, 0.91, 0.008 * scale, 0x405e6e);
+   for (const s of [-1, 1]) {
+     part(0.47 * s, 0, 0.06, 0.88, 0.054 * scale, 0x96948e);
+-    part(0, 0.47 * s, 1, 0.06, 0.054 * scale, 0xb6b5ad);
++    if (infill && s < 0) part(0, -0.47, 1.09, 0.06, 0.14 * scale, 0xddd8ca);
++    else part(0, 0.47 * s, 1, 0.06, 0.054 * scale, 0xb6b5ad);
+   }
+   if (mullions) part(0, 0, 0.042, 0.88, 0.042 * scale, 0x8c918f);
++  if (infill) part(0, .262, .88, .032, .046 * scale, 0xb6b5ad);
+   const frame = new T.BufferGeometry();
+   frame.setAttribute('position', new T.Float32BufferAttribute(xyz, 3));
+   frame.setAttribute('color', new T.Float32BufferAttribute(colors, 3));

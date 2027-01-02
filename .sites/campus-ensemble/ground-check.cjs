@@ -1,0 +1,1 @@
+const {ground,quant}=require('./survey.cjs');for(let z=32;z<76;z+=4)console.log(z,Array.from({length:10},(_,i)=>{let x=-123+i*4;const a=ground(x-2,z-2,x+2,z+2).filter(([u,v])=>Math.abs(u-x)<2&&Math.abs(v-z)<2);return quant(a.map(p=>p[2]))?.toFixed(1)??'-'}).join(' '))

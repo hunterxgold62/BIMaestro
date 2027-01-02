@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>BIMaestro · Relevés de façade à Lyon</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#17332f;background:#f8f8f6;font:15px/1.45 "Segoe UI",sans-serif}header,nav,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}header,footer{padding:12px 3vw;background:white}header{border-bottom:1px solid #d5dad6}header strong{font-size:19px;letter-spacing:-.03em}
+main{width:min(1480px,96%);margin:14px auto}h1{font-size:24px;line-height:1.2;letter-spacing:-.025em;margin:0 0 5px}p{margin:2px 0}
+a{color:#155844}button,.download{font:600 14px/1.35 "Segoe UI",sans-serif;background:white;color:#1b423b;border:1px solid #cfd9d4;padding:8px 13px;border-radius:6px;cursor:pointer;text-decoration:none}
+button[aria-pressed=true],.download{background:#145749;color:white;border-color:#145749}button:disabled{opacity:.42;cursor:default}button:hover{border-color:#116351}
+nav{gap:5px}small,.hint{color:#4a625d;font-size:13px}.panes{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.panel{display:flex;flex-direction:column;min-width:0;background:#fff;border:1px solid #d8ded9;border-radius:9px;overflow:hidden}
+.panel .row{padding:9px 14px;min-height:54px}.view{height:clamp(390px,calc(100dvh - 322px),960px);position:relative;background:#e8edeb;overflow:hidden}
+#surface{background:linear-gradient(#f3f5f4,#e2e8e6)}canvas,#preview,svg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+svg rect{fill:none;stroke-width:1.8;vector-effect:non-scaling-stroke}svg rect:hover{fill:#fff4}#photo{background:#263536}
+#key span{display:inline-flex;gap:6px;align-items:center}#key span:before{content:"";width:11px;height:11px;border:2px solid var(--tone);background:#263536}
+footer{border-top:1px solid #d5dad6}#sources{display:flex;gap:9px;flex-wrap:wrap}label{cursor:pointer}input{accent-color:#145749}#info{font-size:14px}
+@media(max-width:850px){.panes{grid-template-columns:1fr}.view{height:60vh}.row{gap:8px}nav button{padding:7px 8px}main{width:94%}#viewTools{gap:4px}}
+</style></head>
+<body><header><strong>BIMaestro <span class="hint"> / Site · Croix-Rousse, Lyon</span></strong>
+<nav id="choices" aria-label="Façades"></nav><a id="download" class="download" download>Enregistrer l’IFC</a></header>
+<main><div class="row"><div><h1 id="name"></h1><p id="info"></p></div><nav id="views" aria-label="Vues du modèle"></nav></div>
+<div class="panes"><section class="panel"><div class="row"><b>Paire Panoramax redressée</b><label><input id="show" type="checkbox" checked> Voir les contours</label></div>
+<div class="view" id="photo"></div><div class="row" id="key"><span id="paired" style="--tone:#3cf3c6"></span><span id="extra" style="--tone:#ffb944"></span></div></section>
+<section class="panel"><div class="row"><b>Géométrie de l’export</b><small id="solids"></small></div>
+<div class="view" id="surface"><img id="preview" alt="Géométrie sans texture de rue"></div>
+<div class="row" id="viewTools"><nav><button id="plain">Modèle blanc</button><button id="lines">Arêtes</button><button id="cut">Coupe</button></nav>
+<small id="caption">Glisser pour tourner · Molette pour zoomer</small></div></section></div>
+<p class="hint">Le vert indique les correspondances retenues par le premier détecteur. L’orange indique les ouvertures estimées par lecture des contours. Profondeurs et profils estimés. Les zones masquées restent incertaines.</p></main>
+<footer><small id="sources"></small><a href="Mesures.json">Mesures des trois façades</a></footer>
+<script id="geometry" type="application/json">__MODELS__</script>
+<script>__SCRIPT__</script></body></html>

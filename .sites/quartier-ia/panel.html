@@ -1,0 +1,17 @@
+<aside id="ai-panel" aria-label="Analyse des façades">
+<div class="airow"><b>Étude sur 250 m</b><button id="hide-ai" aria-label="Réduire le panneau">×</button></div>
+<p class="muted">238 volumes · 402 arbres<br>45 baies du relevé initial, dont 5 estimées<br>1 passage connu · 107 reliefs voisins estimés</p>
+<div class="airow"><button id="back">Arrière des ateliers</button><button id="gate">Porche</button></div>
+<button id="show-diag">Voir les points LiDAR à l’arrière</button>
+<p id="rear-summary" class="muted">Deux murs · 9 sections. Aucune nouvelle baie vérifiée à l’arrière.</p>
+<hr><b>Photos de rue</b>
+<p class="muted">Priorité aux ateliers et au campus, puis aux rues voisines. Les ouvertures exigent deux photos concordantes.</p>
+<button id="launch">Analyser les 250 m</button>
+<p id="note" role="status">Aucune recherche lancée.</p>
+<progress id="progress" hidden max="1" value="0" aria-label="Façades analysées"></progress>
+<div class="airow"><span id="elapsed"></span><span id="eta"></span></div>
+<p id="log"></p>
+<div class="airow"><button id="look" hidden>Voir une baie</button><button id="save" disabled>Rapport JSON</button></div>
+<button id="ifc" hidden>IFC des volumes modifiés</button>
+<p class="muted" id="privacy">Au clic, Panoramax reçoit les secteurs de recherche. Le calcul reste local. Une arche seule ne prouve pas une traversée.</p>
+</aside>

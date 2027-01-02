@@ -1,0 +1,25 @@
+html,body,#root{margin:0;width:100%;height:100%;overflow:hidden;font-family:"Segoe UI",sans-serif}
+#site-time{position:fixed;top:86px;left:16px;z-index:60;padding:14px 15px 12px;width:232px;border-radius:15px;background:#10251ef7;color:#eaf6ef;border:1px solid #567168;font:13px/1.45 "Segoe UI",sans-serif;box-shadow:0 10px 24px #0e221e1c;pointer-events:auto}
+#site-time header,#times div,#site-time footer{display:flex;align-items:center;justify-content:space-between}
+#site-time header{font-size:15px}#site-time header span{font-size:11px;color:#b9d1c8}
+#site-time p{margin:9px 0;color:#80efc1;white-space:pre-line}
+#times{font-variant-numeric:tabular-nums;color:#c1d9cf}
+#times b{color:#fff;font-weight:600}
+#site-time nav{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#site-time button{padding:5px 8px;border:1px solid #506e63;background:#28453d;color:inherit;cursor:pointer;border-radius:7px;font:inherit}
+#site-time nav button[aria-pressed=true]{background:#08775c;border-color:#4ac89b}
+#site-time button:hover{background:#386b57}
+#site-time button:disabled{opacity:.5;cursor:progress}
+#site-time footer{margin-top:7px}
+#site-time footer button{font-size:12px;padding:3px;color:#cae2d7;background:none;border:none;text-decoration:underline;text-underline-offset:3px}
+#site-time #source{margin-top:8px;font-size:12px;color:#c1d9cf}
+#site-time{top:132px;max-height:calc(100vh - 146px);overflow:auto;box-sizing:border-box}
+#site-time #infill{width:100%;margin-bottom:6px;display:flex;align-items:center;gap:7px;cursor:pointer}
+#site-time #infill input{accent-color:#13b683}
+#site-time #infill[hidden]{display:none}
+#read-publication{position:fixed;left:50%;top:46%;transform:translate(-50%,-50%);width:min(430px,90vw);display:grid;gap:14px;color:#19352b;font:15px/1.5 "Segoe UI",sans-serif}
+#read-publication h1{font-size:28px;line-height:1.15;letter-spacing:-.02em;margin:0}
+#read-publication input,#read-publication button{padding:12px;border:1px solid #718a81;border-radius:8px;font:inherit}
+#read-publication button{background:#08775c;color:white;border:0;cursor:pointer}
+#read-publication [role=alert]{color:#a03929}
+@media(max-width:850px){#site-time{top:122px;left:7px;transform:scale(.8);transform-origin:top left}}

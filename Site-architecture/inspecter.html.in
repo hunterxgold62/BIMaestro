@@ -1,0 +1,25 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BIMaestro · Reliefs de façade</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182927;background:#f8f8f4;font:15px/1.5 system-ui,sans-serif}
+header,footer,nav,section{display:flex;align-items:center;gap:12px}
+header,footer{justify-content:space-between;padding:15px 3vw;background:#fff}
+header{border-bottom:1px solid #dadedb}strong{font-size:19px;letter-spacing:-.7px}small{font-size:13px;color:#52635d}nav{gap:4px;flex-wrap:wrap}
+a,button{display:inline-block;font:inherit;font-weight:550;font-size:14px;color:inherit;text-decoration:none;cursor:pointer;border:none;background:transparent;padding:9px 14px;border-radius:6px}
+button:hover{background:#e8ede8}button[aria-pressed=true]{background:#e1eee8;color:#175441}
+a,#choices button[aria-pressed=true]{background:#154f41;color:#fff}
+main{display:grid;grid-template-columns: minmax(0,1fr) clamp(280px,25vw,390px);height:calc(100dvh - 135px);min-height:450px}
+aside{background:white;padding:4vh 2.3vw;overflow:auto;display:flex;flex-direction:column;align-items:flex-start;gap:16px;border-left:1px solid #dadedb}
+h1{font-size:clamp(25px,2.2vw,34px);line-height:1.08;letter-spacing:-1px;margin:0}p{margin:0;color:#465551}
+aside small{font-weight:600;letter-spacing:1.2px;text-transform:uppercase;font-size:11px;color:#32785c}
+#surface{position:relative;overflow:hidden;background:linear-gradient(160deg,#f3f5f4,#dce1e1)}
+canvas,#preview{position:absolute;width:100%;height:100%;object-fit:contain;inset:0}
+#info{border-block:1px solid #e0e5e0;padding:16px 0;font-size:14px;font-variant-numeric:tabular-nums;white-space:pre-line}
+#views{flex-direction:column;align-items:stretch;width:100%}#views button{text-align:left}
+footer{border-top:1px solid #dadedb}
+@media (max-width:760px){header,footer{flex-wrap:wrap}main{display:flex;height:auto;flex-direction:column}#surface{height:55dvh}aside{padding:22px}#views{flex-direction:row}nav button{padding:8px}}
+</style></head>
+<body><header><section><strong>BIMaestro</strong><small>Site / Géométrie 3D</small></section><nav id="choices"></nav></header>
+<main><div id="surface"><img id="preview" alt="Vue du modèle sans texture"></div>
+<aside><small>Étude locale · Reliefs</small><h1 id="name"></h1><p id="note"></p><p id="info"></p><small>Points de vue</small><nav id="views"></nav><a id="download" download>Enregistrer l’IFC ↓</a></aside></main>
+<footer><nav><button id="plain">Maquette blanche</button><button id="lines">Arêtes</button><button id="cut">Coupe verticale</button></nav><small id="caption">Glisser pour tourner · Molette pour zoomer · Clic droit pour déplacer</small></footer>
+<script id="geometry" type="application/json">__MODELS__</script><script>__SCRIPT__</script></body></html>
